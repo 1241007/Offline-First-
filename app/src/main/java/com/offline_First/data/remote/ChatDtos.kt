@@ -82,6 +82,8 @@ data class StreamEventDto(
     val type: String, // "metadata" | "route" | "citations" | "token" | "done" | "error"
     val content: String? = null,
     val detail: String? = null,
+    @SerialName("error_code") val errorCode: String? = null,
+    @SerialName("limit_source") val limitSource: String? = null,
     @SerialName("user_message_id") val userMessageId: String? = null,
     @SerialName("assistant_message_id") val assistantMessageId: String? = null,
     val title: String? = null,

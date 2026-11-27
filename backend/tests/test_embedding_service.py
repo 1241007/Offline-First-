@@ -165,3 +165,28 @@ def test_quantized_onnx_artifact_parity():
     assert EMBEDDING_DIM == 384
 
 
+@pytest.mark.asyncio
+async def test_local_e5_raises_when_model_missing_no_pseudo_vectors():
+    """Verify LocalE5EmbeddingService raises EmbeddingUnavailableError and NEVER returns fake vectors."""
+    from app.services.local_e5_service import LocalE5EmbeddingService, EmbeddingUnavailableError
+    from pathlib import Path
+
+    fake_service = LocalE5EmbeddingService(cache_dir=Path("/nonexistent/directory"))
+    assert not fake_service.is_ready
+    assert not fake_service.is_configured
+
+    with pytest.raises(EmbeddingUnavailableError, match="missing or unverified"):
+        await fake_service.embed_query("test chemical reaction")
+
+
+@pytest.mark.asyncio
+async def test_embedding_service_reports_not_configured_when_local_e5_not_ready():
+    """EmbeddingService.is_configured must be False when local E5 files are missing."""
+    from app.services.local_e5_service import local_e5_service
+
+    service = EmbeddingService(provider="local_e5", dimensions=384)
+    with patch.object(local_e5_service, "ensure_quantized_model_cached", return_value=False):
+        assert not service.is_configured
+
+
+

@@ -5,7 +5,7 @@ from typing import List, Optional
 import httpx
 
 from app.core.config import settings
-from app.services.local_e5_service import local_e5_service
+from app.services.local_e5_service import local_e5_service, EmbeddingUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -79,9 +79,11 @@ class EmbeddingService:
 
     @property
     def is_configured(self) -> bool:
-        """Check if embedding service has valid credentials or local engine."""
+        """Check if embedding service has valid credentials or verified local engine."""
         if not self.api_key:
             return False
+        if self.provider in ["local_e5", "onnx", "local"]:
+            return local_e5_service.is_ready
         if "api.openai.com" in self.base_url and self.api_key.startswith("sk-or-v1-"):
             return False
         return True
@@ -98,7 +100,12 @@ class EmbeddingService:
             )
 
         if self.provider in ["local_e5", "onnx", "local"]:
-            return await local_e5_service.embed_query(text)
+            vec = await local_e5_service.embed_query(text)
+            if len(vec) != self.dimensions:
+                raise EmbeddingDimensionMismatchError(
+                    f"Embedding dimension mismatch: expected {self.dimensions}, got {len(vec)}"
+                )
+            return vec
 
         input_text = text.strip()
         if "e5" in self.model.lower() and not input_text.startswith("query: "):
@@ -118,7 +125,12 @@ class EmbeddingService:
             )
 
         if self.provider in ["local_e5", "onnx", "local"]:
-            return await local_e5_service.embed_passage(text)
+            vec = await local_e5_service.embed_passage(text)
+            if len(vec) != self.dimensions:
+                raise EmbeddingDimensionMismatchError(
+                    f"Embedding dimension mismatch: expected {self.dimensions}, got {len(vec)}"
+                )
+            return vec
 
         input_text = text.strip()
         if "e5" in self.model.lower() and not input_text.startswith("passage: "):

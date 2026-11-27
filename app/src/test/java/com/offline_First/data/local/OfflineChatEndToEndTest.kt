@@ -100,12 +100,15 @@ class OfflineChatEndToEndTest {
     // Configurable OfflineSyllabusRepository test double
     private class ConfigurableOfflineSyllabusRepository(
         var chunksToReturn: List<RetrievedChunk> = emptyList(),
-        var outcomeToReturn: EvidenceOutcome = EvidenceOutcome.MISSING
+        var outcomeToReturn: EvidenceOutcome = EvidenceOutcome.MISSING,
+        var coverageComplete: Boolean = true
     ) : OfflineSyllabusRepository() {
         var lastQuery: String? = null
         var lastContext: RAGRequestContext? = null
         var lastQueryEmbedding: FloatArray? = null
         var retrieveCallCount = 0
+
+        override fun isCurriculumCoverageComplete(board: String?): Boolean = coverageComplete
 
         override fun retrieve(
             query: String,
@@ -394,5 +397,61 @@ class OfflineChatEndToEndTest {
 
         assertTrue(abstentionResponse.contains("This topic was not found in the official curriculum corpus"))
         assertFalse(abstentionResponse.contains("Here is the relevant excerpt"))
+    }
+
+    // ==============================================================================
+    // Requirement 4: CURRICULUM_COVERAGE_INCOMPLETE
+    // Scenario: Student in Class 12 asks about Class 10 topic without Class 10 pack downloaded
+    // ==============================================================================
+    @Test
+    fun test_curriculum_coverage_incomplete_guidance() = runBlocking {
+        val class12Profile = UserProfile(
+            fullName = "Senior Student",
+            email = "senior@edunova.ai",
+            mobile = "9876543210",
+            interests = "Science",
+            level = "Grade 12",
+            educationMode = EducationMode.SCHOOL,
+            board = "CBSE",
+            classGrade = "12",
+            subject = "Science"
+        )
+
+        val delegate = LocalAIRepository()
+        delegate.setConnectionMode(ConnectionMode.OFFLINE)
+
+        // Class 12 pack is downloaded, but Class 10 is NOT downloaded (coverageComplete = false)
+        val fakeRepo = ConfigurableOfflineSyllabusRepository(
+            chunksToReturn = emptyList(),
+            outcomeToReturn = EvidenceOutcome.MISSING,
+            coverageComplete = false
+        )
+
+        val readyE5Service = object : E5EmbeddingService(readyOverride = true) {
+            override suspend fun embedQuery(text: String): FloatArray = FloatArray(384) { 0.1f }
+        }
+
+        val testSession5 = ChatSession(id = "test-session-005", title = "Coverage Incomplete Test", lastUpdated = System.currentTimeMillis())
+        val repository = OnlineAIRepository(
+            context = null,
+            delegate = delegate,
+            userIdProvider = { "senior_user" },
+            offlineSyllabusRepositoryProvider = { fakeRepo },
+            e5EmbeddingServiceProvider = { readyE5Service },
+            profileProvider = { class12Profile },
+            initialSession = testSession5
+        )
+
+        // Student asks about chemical reaction (Class 10 topic) from Class 12 context
+        val tokens = repository.streamMessage("What is a chemical reaction?").toList()
+        val response = tokens.joinToString("")
+
+        // Must NOT incorrectly report verified missing topic when local coverage is incomplete
+        assertFalse("Must never incorrectly report verified missing topic", response.contains("This topic was not found in the official curriculum corpus for CBSE Class 12"))
+
+        // Must explain that topic may belong to another class whose pack is not available locally
+        assertTrue("Must explain topic may belong to another class", response.contains("It may belong to another class or syllabus (such as Class 10 Science)"))
+        assertTrue("Must mention curriculum pack is not currently downloaded on this device", response.contains("not currently downloaded on this device for offline verification"))
+        assertTrue("Must offer option to download syllabus pack from Settings", response.contains("download additional syllabus packs from Settings"))
     }
 }

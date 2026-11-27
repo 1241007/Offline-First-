@@ -26,6 +26,8 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 from app.core.database import get_db, get_session_factory
@@ -268,11 +270,12 @@ async def test_live_supabase_retrieval_curriculum_isolation():
     """
     orig_timeout = settings.retrieval_timeout_seconds
     settings.retrieval_timeout_seconds = 15.0
+    live_engine = create_async_engine(settings.async_database_url, poolclass=NullPool)
     try:
         last_err = None
         for attempt in range(3):
             try:
-                factory = get_session_factory()
+                factory = async_sessionmaker(live_engine, expire_on_commit=False)
                 async with factory() as live_db:
                     await live_db.execute(text("SELECT 1;"))
                     await embedding_service.embed_query("warmup")
@@ -304,12 +307,13 @@ async def test_live_supabase_retrieval_curriculum_isolation():
                     assert top_chunk.similarity_score >= DENSE_ONLY_MIN_SIMILARITY
                     assert top_chunk.normalized_score >= DENSE_ONLY_SUFFICIENT_NORMALIZED_THRESHOLD
                     return
-            except (ConnectionError, OSError, asyncio.TimeoutError) as err:
+            except (ConnectionError, OSError, asyncio.TimeoutError, RuntimeError) as err:
                 last_err = err
                 await asyncio.sleep(1.5)
         if last_err:
             pytest.skip(f"Live Supabase remote network connection unavailable: {last_err}")
     finally:
+        await live_engine.dispose()
         settings.retrieval_timeout_seconds = orig_timeout
 
 

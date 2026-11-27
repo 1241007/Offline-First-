@@ -17,15 +17,26 @@ class Settings(BaseSettings):
     environment: str = "development"
     database_url: str
     openrouter_api_key: str = ""
+    # OpenRouter LLM configuration
+    # Note on OpenRouter rate limits for accounts without qualifying purchased credits:
+    # - Free tier models (openrouter/free or *:free): 20 requests/minute, 50 requests/day (resets daily at 00:00 UTC).
+    # - Paid models: require purchased credits; 0-credit accounts return HTTP 402 PAYMENT_REQUIRED.
+    # - HTTP 429 represents rate limit / quota exhaustion, distinguished from HTTP 402 credit exhaustion.
     openrouter_model: str = "google/gemini-3.8-flash"
+    openrouter_fallback_models: list[str] = [
+        "google/gemini-2.5-flash",
+        "openrouter/free",
+    ]
+    openrouter_free_model: str = "openrouter/free"
+    allow_free_fallback_on_payment_error: bool = False
     openrouter_roadmap_model: str = "anthropic/claude-sonnet-4.5"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_max_tokens: int = 2048
     openrouter_temperature: float = 0.0
     openrouter_seed: int = 42
     openrouter_provider_order: list[str] = ["Google"]
-    openrouter_provider_allow_fallbacks: bool = False
-    openrouter_require_parameters: bool = True
+    openrouter_provider_allow_fallbacks: bool = True
+    openrouter_require_parameters: bool = False
     gemini_api_key: Optional[str] = None
     gemini_model: str = "gemini-3.5-flash"
     chat_context_messages: int = 12
@@ -54,8 +65,8 @@ class Settings(BaseSettings):
     smtp_use_tls: bool = True
     backend_public_url: str = "http://localhost:8000"
 
-    # Embedding and RAG configuration
-    embedding_provider: str = "openai"  # "local_e5", "openai", "openrouter", "custom"
+    # Embedding and RAG configuration (default to local_e5 per project architecture)
+    embedding_provider: str = "local_e5"  # "local_e5", "openai", "openrouter", "custom"
     embedding_api_key: Optional[str] = None
     embedding_base_url: str = "https://api.openai.com/v1"
     embedding_model: str = "intfloat/multilingual-e5-small"
@@ -65,6 +76,21 @@ class Settings(BaseSettings):
     embedding_passage_prefix: str = "passage: "
     router_timeout_seconds: float = 2.0
     retrieval_timeout_seconds: float = 3.0
+
+    @field_validator("openrouter_api_key", mode="before")
+    @classmethod
+    def clean_openrouter_api_key(cls, v: Any) -> str:
+        if isinstance(v, str):
+            return v.strip().strip('"').strip("'")
+        return ""
+
+    @field_validator("embedding_api_key", mode="before")
+    @classmethod
+    def clean_embedding_api_key(cls, v: Any) -> Optional[str]:
+        if isinstance(v, str):
+            cleaned = v.strip().strip('"').strip("'")
+            return cleaned if cleaned else None
+        return v
 
     @field_validator("cors_origins", mode="before")
     @classmethod

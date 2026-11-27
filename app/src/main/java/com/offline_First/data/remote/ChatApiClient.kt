@@ -293,12 +293,21 @@ object ChatApiClient {
             val response: Response = call.execute()
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string().orEmpty()
-                android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed HTTP ${response.code}")
+                android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed HTTP ${response.code} $errorBody")
                 val errorMsg = when (response.code) {
-                    401 -> "HTTP 401: Authentication required. Please log in to your account."
-                    403 -> "HTTP 403: Access denied. Please check your account permissions."
-                    502 -> "HTTP 502: AI service temporarily unavailable. Please try again."
-                    else -> "HTTP ${response.code}: $errorBody"
+                    401 -> "AI service authentication failed (HTTP 401). Please verify API credentials or login."
+                    402 -> "AI provider account credits or key spending limit exhausted (HTTP 402). Please check your OpenRouter account."
+                    403 -> "Access denied (HTTP 403). Please check your account permissions."
+                    404 -> "The selected AI model is currently unavailable (HTTP 404)."
+                    429 -> {
+                        if (errorBody.contains("daily", ignoreCase = true) || errorBody.contains("50 requests", ignoreCase = true)) {
+                            "Daily free AI limit reached (50 requests/day). Resets at 00:00 UTC. Check back tomorrow or switch to offline mode."
+                        } else {
+                            "AI service is temporarily rate limited (max 20 requests/minute). Please try again shortly."
+                        }
+                    }
+                    502, 503, 504 -> "AI service temporarily unavailable (HTTP ${response.code}). Please try again."
+                    else -> "AI service returned HTTP ${response.code}."
                 }
                 close(java.io.IOException(errorMsg))
                 return@callbackFlow
@@ -309,7 +318,7 @@ object ChatApiClient {
             val body = response.body
             if (body == null) {
                 android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed Empty response body")
-                close(java.io.IOException("Empty response body"))
+                close(java.io.IOException("Empty response body from AI service."))
                 return@callbackFlow
             }
 
@@ -325,7 +334,20 @@ object ChatApiClient {
                             val event = json.decodeFromString<StreamEventDto>(data)
                             if (event.type == "error") {
                                 android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed ${event.detail}")
-                                close(java.io.IOException(event.detail ?: "Streaming error from AI service"))
+                                val friendlyMessage = when (event.errorCode) {
+                                    "PAYMENT_REQUIRED" -> event.detail ?: "AI provider account credits or spending limit exhausted. Please check your OpenRouter account."
+                                    "AUTH_FAILED" -> "AI service authentication failed. Please verify API configuration."
+                                    "RATE_LIMIT_EXCEEDED" -> {
+                                        if (event.detail?.contains("daily", ignoreCase = true) == true || event.detail?.contains("50 requests", ignoreCase = true) == true) {
+                                            "Daily free AI limit reached (50 requests/day). Resets at 00:00 UTC. Check back tomorrow or switch to offline mode."
+                                        } else {
+                                            event.detail ?: "AI service is temporarily rate limited (max 20 requests/minute). Please try again shortly."
+                                        }
+                                    }
+                                    "MODEL_UNAVAILABLE" -> "Requested AI model is currently unavailable."
+                                    else -> event.detail ?: "Streaming error from AI service"
+                                }
+                                close(java.io.IOException(friendlyMessage))
                                 return@callbackFlow
                             }
                             if (event.type == "token" && !hasLoggedFirstToken) {

@@ -33,6 +33,8 @@ open class OfflineSyllabusRepository(
             "determine", "identify", "discuss"
         )
 
+        private val WORD_REGEX = Regex("\\b[a-zA-Z]{3,}\\b")
+
         /**
          * Verifies lexical and domain corroboration between query and retrieved content.
          * Prevents dense-vector nearest-neighbor distractors (such as out-of-syllabus
@@ -40,8 +42,7 @@ open class OfflineSyllabusRepository(
          */
         fun checkLexicalCorroboration(query: String?, content: String): Boolean {
             if (query.isNullOrBlank() || content.isBlank()) return false
-            val wordRegex = Regex("\\b[a-zA-Z]{3,}\\b")
-            val words = wordRegex.findAll(query.lowercase()).map { it.value }.toList()
+            val words = WORD_REGEX.findAll(query.lowercase()).map { it.value }.toList()
             val contentLower = content.lowercase()
             val domainWords = words.filter { it !in CORROBORATION_STOPWORDS }
             if (domainWords.isEmpty()) return true
@@ -114,7 +115,18 @@ open class OfflineSyllabusRepository(
     }
 
     open fun hasPack(board: String?, classGrade: String?, subject: String?): Boolean {
-        return database?.hasPack(board, classGrade, subject) ?: false
+        val db = database ?: return true
+        return db.hasPack(board, classGrade, subject)
+    }
+
+    open fun getInstalledClasses(board: String? = null): List<String> {
+        val db = database ?: return emptyList()
+        return db.getInstalledClasses(board)
+    }
+
+    open fun isCurriculumCoverageComplete(board: String? = null): Boolean {
+        val db = database ?: return true
+        return db.isCurriculumCoverageComplete(board)
     }
 
     open fun retrieve(

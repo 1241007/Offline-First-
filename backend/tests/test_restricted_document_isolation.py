@@ -87,6 +87,10 @@ async def test_syllabus_sync_packs_exclude_restricted_ncert_chapters(client: Asy
     except Exception:
         pass
 
+    await db_session.execute(text("DELETE FROM syllabus_chunks"))
+    await db_session.execute(text("DELETE FROM syllabus_documents"))
+    await db_session.commit()
+
     # Insert 1 authorized CBSE curriculum document and 1 restricted NCERT chapter
     auth_doc_id = "doc-auth-cbse-10"
     restr_doc_id = "doc-restr-ncert-10"

@@ -12,7 +12,9 @@ enum class EvidenceOutcome {
     UNCERTAIN,
     MISSING,
     RETRIEVAL_ERROR,
-    CORPUS_NOT_CONFIGURED
+    CORPUS_NOT_CONFIGURED,
+    CROSS_CURRICULUM_MATCH,
+    CURRICULUM_COVERAGE_INCOMPLETE
 }
 
 /** Application mode context */

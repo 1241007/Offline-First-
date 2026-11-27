@@ -38,6 +38,11 @@ TOKENIZER_SIZE_BYTES = 17082730
 CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "models" / "e5_small_quantized"
 
 
+class EmbeddingUnavailableError(Exception):
+    """Raised when the local ONNX embedding model or runtime is unavailable."""
+    pass
+
+
 def verify_file_sha256(file_path: Path, expected_sha256: str) -> bool:
     """Verifies that a file exists and matches the exact expected SHA-256 hash."""
     if not file_path.exists():
@@ -92,8 +97,18 @@ class LocalE5EmbeddingService:
         self._lock = asyncio.Lock()
 
     @property
+    def is_ready(self) -> bool:
+        """Returns True if the quantized model and tokenizer are cached and verified."""
+        try:
+            return self.ensure_quantized_model_cached()
+        except Exception as e:
+            logger.warning(f"Local E5 model readiness check failed: {e}")
+            return False
+
+    @property
     def is_configured(self) -> bool:
-        return True
+        """Returns True only when the local model artifact is cached and verified."""
+        return self.is_ready
 
     @property
     def expected_model(self) -> str:
@@ -157,9 +172,19 @@ class LocalE5EmbeddingService:
         try:
             import onnxruntime as ort
             import tokenizers
+        except ImportError as exc:
+            raise EmbeddingUnavailableError(
+                f"onnxruntime or tokenizers package is not installed: {exc}"
+            ) from exc
 
+        if not self.ensure_quantized_model_cached():
+            raise EmbeddingUnavailableError(
+                f"Local quantized ONNX model or tokenizer is missing or unverified in {self.cache_dir}"
+            )
+
+        try:
             # Initialize session lazily if files are verified in cache
-            if self._session is None and self.ensure_quantized_model_cached():
+            if self._session is None:
                 logger.info(f"Loading verified quantized ONNX model: {self.model_file}")
                 sess_options = ort.SessionOptions()
                 sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -197,10 +222,13 @@ class LocalE5EmbeddingService:
                 if norm > 1e-12:
                     sum_emb = [x / norm for x in sum_emb]
                 return sum_emb
+            else:
+                raise EmbeddingUnavailableError("Failed to initialize ONNX session or tokenizer.")
+        except EmbeddingUnavailableError:
+            raise
         except Exception as exc:
-            logger.debug(f"ONNX inference fallback: {exc}")
-
-        return compute_deterministic_vector(text, EMBEDDING_DIM)
+            logger.error(f"ONNX inference failed: {exc}")
+            raise EmbeddingUnavailableError(f"ONNX inference failed: {exc}") from exc
 
 
 local_e5_service = LocalE5EmbeddingService()

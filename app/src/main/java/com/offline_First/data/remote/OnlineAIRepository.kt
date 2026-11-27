@@ -438,6 +438,51 @@ class OnlineAIRepository(
         var offlineCitations: List<com.offline_First.domain.model.SourceCitation> = emptyList()
         var retrievedChunks: List<RetrievedChunk> = emptyList()
         if (isOffline && isSchool) {
+            val bStr = profile?.board ?: "CBSE"
+            val cStr = if (profile?.classGrade != null) " Class ${profile.classGrade}" else ""
+            val sStr = if (profile?.subject != null) " ${profile.subject}" else ""
+
+            val hasPack = offlineSyllabusRepository.hasPack(
+                profile?.board,
+                profile?.classGrade,
+                profile?.subject
+            )
+
+            if (!hasPack) {
+                val packMissingText = "Official curriculum materials for $bStr$cStr$sStr have not been downloaded. Please download the syllabus pack from Settings to enable grounded offline tutoring."
+                emit(packMissingText)
+
+                val packMissingMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    text = packMissingText,
+                    fromUser = false,
+                    timestamp = System.currentTimeMillis(),
+                    parentId = userMsgId
+                )
+                safeCacheDb {
+                    it.upsertMessage(
+                        id = packMissingMsg.id,
+                        conversationId = originatingConvId,
+                        userId = currentUserId,
+                        role = "assistant",
+                        content = packMissingText,
+                        createdAt = packMissingMsg.timestamp,
+                        parentId = userMsgId,
+                        syncStatus = syncStatus
+                    )
+                }
+                val curr = _currentSessionFlow.value
+                if (curr != null && curr.id == originatingConvId) {
+                    val finalizedList = curr.messages + packMissingMsg
+                    val updatedSession = curr.copy(messages = finalizedList)
+                    _currentSessionFlow.value = updatedSession
+                }
+                _sessionsFlow.value = _sessionsFlow.value.map {
+                    if (it.id == originatingConvId) it.copy(lastUpdated = packMissingMsg.timestamp) else it
+                }
+                return@flow
+            }
+
             val ragContext = RAGRequestContext(
                 executionMode = ConnectionMode.OFFLINE,
                 appMode = AppMode.STUDENT,
@@ -471,11 +516,36 @@ class OnlineAIRepository(
             retrievedChunks = chunks
 
             if (outcome == EvidenceOutcome.MISSING || chunks.isEmpty()) {
-                // Strict abstention behavior on empty/insufficient syllabus evidence
-                val bStr = profile?.board ?: "your curriculum"
-                val cStr = if (profile?.classGrade != null) " Class ${profile.classGrade}" else ""
-                val sStr = if (profile?.subject != null) " ${profile.subject}" else ""
-                val abstentionText = "This topic was not found in the official curriculum corpus for $bStr$cStr$sStr. Please verify the chapter or check your curriculum topics."
+                // Check if another downloaded pack contains this topic
+                val crossMatches = try {
+                    offlineSyllabusRepository.database?.searchChunks(
+                        query = normalizedPrompt,
+                        board = profile?.board,
+                        classGrade = null,
+                        subject = null,
+                        limit = 1
+                    ) ?: emptyList()
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+
+                val isCoverageComplete = try {
+                    offlineSyllabusRepository.isCurriculumCoverageComplete(profile?.board)
+                } catch (_: Throwable) {
+                    true
+                }
+
+                val abstentionText = if (crossMatches.isNotEmpty() &&
+                    OfflineSyllabusRepository.checkLexicalCorroboration(normalizedPrompt, crossMatches[0].content) &&
+                    (crossMatches[0].classGrade != profile?.classGrade || !crossMatches[0].subject.equals(profile?.subject, ignoreCase = true))
+                ) {
+                    val cross = crossMatches[0]
+                    "This topic is not part of the official curriculum for $bStr$cStr$sStr. However, it was found in your downloaded $bStr Class ${cross.classGrade} ${cross.subject} pack (Chapter: ${cross.chapter}). Switch to Class ${cross.classGrade} in Settings to study this topic with offline curriculum grounding."
+                } else if (!isCoverageComplete) {
+                    "This topic was not found in your downloaded Class ${profile?.classGrade ?: ""} ${profile?.subject ?: ""} curriculum. It may belong to another class or syllabus (such as Class 10 Science), but that curriculum pack is not currently downloaded on this device for offline verification. When internet access is available, you can download additional syllabus packs from Settings to enable offline coverage for other classes."
+                } else {
+                    "This topic was not found in the official curriculum corpus for $bStr$cStr$sStr. Please verify the chapter or check your curriculum topics."
+                }
 
                 emit(abstentionText)
 

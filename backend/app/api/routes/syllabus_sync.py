@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user_id, get_db
+from app.core.curriculum_manifest import curriculum_manifest_registry
 from app.repositories.profile_repository import ProfileRepository
 from app.schemas.syllabus_sync import (
     SyllabusChunkDTO,
@@ -59,11 +60,18 @@ async def list_available_packs(
     sql = """
         SELECT sc.board, sc.class_grade, sc.subject, sc.language, sc.corpus_version,
                sc.embedding_model, sc.embedding_version,
+               sd.source_url, sd.ingestion_status, sd.title,
                COUNT(*) as chunk_count, MAX(sc.updated_at) as last_updated
         FROM syllabus_chunks sc
         JOIN syllabus_documents sd ON sc.document_id = sd.id
-        WHERE sd.source_url LIKE '%cbseacademic.nic.in%'
-        GROUP BY sc.board, sc.class_grade, sc.subject, sc.language, sc.corpus_version, sc.embedding_model, sc.embedding_version
+        WHERE sd.source_url IS NOT NULL AND sd.source_url != ''
+          AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+          AND sd.source_url NOT LIKE '%ncert.nic.in%'
+          AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+          AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+          AND sd.title IS NOT NULL AND sd.title != ''
+        GROUP BY sc.board, sc.class_grade, sc.subject, sc.language, sc.corpus_version, sc.embedding_model, sc.embedding_version,
+                 sd.source_url, sd.ingestion_status, sd.title
         ORDER BY sc.board, sc.class_grade, sc.subject;
     """
 
@@ -74,11 +82,21 @@ async def list_available_packs(
         logger.debug(f"Syllabus chunks table not yet queried or empty: {exc}")
         return SyllabusPackListResponse(packs=[], total_count=0)
 
-    packs: List[SyllabusPackSummary] = []
+    packs_map: dict[str, SyllabusPackSummary] = {}
     for r in rows:
+        if not curriculum_manifest_registry.is_authorized(
+            board=r.board,
+            class_grade=r.class_grade,
+            subject=r.subject,
+            source_url=r.source_url,
+            ingestion_status=r.ingestion_status,
+            title=r.title,
+        ):
+            continue
+
         pack_id = format_pack_id(r.board, r.class_grade, r.subject)
-        packs.append(
-            SyllabusPackSummary(
+        if pack_id not in packs_map:
+            packs_map[pack_id] = SyllabusPackSummary(
                 pack_id=pack_id,
                 board=r.board,
                 class_grade=r.class_grade,
@@ -91,7 +109,22 @@ async def list_available_packs(
                 embedding_version=r.embedding_version or "1.0",
                 last_updated=r.last_updated,
             )
-        )
+        else:
+            existing = packs_map[pack_id]
+            packs_map[pack_id] = SyllabusPackSummary(
+                pack_id=pack_id,
+                board=existing.board,
+                class_grade=existing.class_grade,
+                subject=existing.subject,
+                academic_year="2026-27",
+                language=existing.language,
+                chunk_count=existing.chunk_count + r.chunk_count,
+                corpus_version=existing.corpus_version,
+                embedding_model=existing.embedding_model,
+                embedding_version=existing.embedding_version,
+                last_updated=max(existing.last_updated or "", r.last_updated or ""),
+            )
+    packs = list(packs_map.values())
 
     # Enforce trusted curriculum profile gating
     if profile and profile.education_mode == "school":
@@ -179,26 +212,44 @@ async def get_pack_manifest(
     sql = """
         SELECT sc.board, sc.class_grade, sc.subject, sc.language, sc.corpus_version,
                sc.embedding_model, sc.embedding_version,
+               sd.source_url, sd.ingestion_status, sd.title,
                COUNT(*) as chunk_count, MAX(sc.updated_at) as last_updated
         FROM syllabus_chunks sc
         JOIN syllabus_documents sd ON sc.document_id = sd.id
-        WHERE sd.source_url LIKE '%cbseacademic.nic.in%'
-        GROUP BY sc.board, sc.class_grade, sc.subject, sc.language, sc.corpus_version, sc.embedding_model, sc.embedding_version;
+        WHERE sd.source_url IS NOT NULL AND sd.source_url != ''
+          AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+          AND sd.source_url NOT LIKE '%ncert.nic.in%'
+          AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+          AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+          AND sd.title IS NOT NULL AND sd.title != ''
+        GROUP BY sc.board, sc.class_grade, sc.subject, sc.language, sc.corpus_version, sc.embedding_model, sc.embedding_version,
+                 sd.source_url, sd.ingestion_status, sd.title;
     """
     res = await db.execute(text(sql))
     rows = res.fetchall()
 
-    matched_row = None
+    matched_rows = []
     for r in rows:
         if format_pack_id(r.board, r.class_grade, r.subject) == pack_id.lower().strip():
-            matched_row = r
-            break
+            if curriculum_manifest_registry.is_authorized(
+                board=r.board,
+                class_grade=r.class_grade,
+                subject=r.subject,
+                source_url=r.source_url,
+                ingestion_status=r.ingestion_status,
+                title=r.title,
+            ):
+                matched_rows.append(r)
 
-    if not matched_row:
+    if not matched_rows:
         raise HTTPException(
             status_code=404,
             detail=f"Syllabus pack '{pack_id}' not found or has no authorized ingested chunks.",
         )
+
+    matched_row = matched_rows[0]
+    total_chunk_count = sum(r.chunk_count for r in matched_rows)
+    latest_update = max((r.last_updated for r in matched_rows if r.last_updated), default=matched_row.last_updated)
 
     # Enforce trusted curriculum profile authorization
     profile_repo = ProfileRepository(db)
@@ -207,18 +258,33 @@ async def get_pack_manifest(
 
     # Compute deterministic SHA-256 content hash across all authorized chunks in pack
     hash_sql = """
-        SELECT sc.content_hash
+        SELECT sc.content_hash, sd.source_url, sd.ingestion_status, sd.title
         FROM syllabus_chunks sc
         JOIN syllabus_documents sd ON sc.document_id = sd.id
         WHERE sc.board = :board AND sc.class_grade = :class_grade AND sc.subject = :subject
-          AND sd.source_url LIKE '%cbseacademic.nic.in%'
+          AND sd.source_url IS NOT NULL AND sd.source_url != ''
+          AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+          AND sd.source_url NOT LIKE '%ncert.nic.in%'
+          AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+          AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+          AND sd.title IS NOT NULL AND sd.title != ''
         ORDER BY sc.id ASC;
     """
     hash_res = await db.execute(
         text(hash_sql),
         {"board": matched_row.board, "class_grade": matched_row.class_grade, "subject": matched_row.subject}
     )
-    hash_rows = hash_res.fetchall()
+    hash_rows = [
+        h for h in hash_res.fetchall()
+        if curriculum_manifest_registry.is_authorized(
+            board=matched_row.board,
+            class_grade=matched_row.class_grade,
+            subject=matched_row.subject,
+            source_url=h.source_url,
+            ingestion_status=h.ingestion_status,
+            title=h.title,
+        )
+    ]
     joined_hashes = "".join([h.content_hash or "" for h in hash_rows])
     pack_content_hash = hashlib.sha256(joined_hashes.encode("utf-8")).hexdigest() if joined_hashes else None
 
@@ -229,13 +295,13 @@ async def get_pack_manifest(
         subject=matched_row.subject,
         academic_year="2026-27",
         language=matched_row.language or "en",
-        chunk_count=matched_row.chunk_count,
+        chunk_count=total_chunk_count,
         corpus_version=matched_row.corpus_version or "1.0",
         embedding_model=matched_row.embedding_model or "intfloat/multilingual-e5-small",
         embedding_version=matched_row.embedding_version or "1.0",
         embedding_dimension=384,
         content_hash=pack_content_hash,
-        last_updated=matched_row.last_updated,
+        last_updated=latest_update,
     )
 
 
@@ -253,11 +319,18 @@ async def get_pack_chunks(
     """
     # Find matching curriculum parameters
     manifest_sql = """
-        SELECT sc.board, sc.class_grade, sc.subject, sc.corpus_version, sc.embedding_model, sc.embedding_version, COUNT(*) as total
+        SELECT sc.board, sc.class_grade, sc.subject, sc.corpus_version, sc.embedding_model, sc.embedding_version,
+               sd.source_url, sd.ingestion_status, sd.title, COUNT(*) as total
         FROM syllabus_chunks sc
         JOIN syllabus_documents sd ON sc.document_id = sd.id
-        WHERE sd.source_url LIKE '%cbseacademic.nic.in%'
-        GROUP BY sc.board, sc.class_grade, sc.subject, sc.corpus_version, sc.embedding_model, sc.embedding_version;
+        WHERE sd.source_url IS NOT NULL AND sd.source_url != ''
+          AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+          AND sd.source_url NOT LIKE '%ncert.nic.in%'
+          AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+          AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+          AND sd.title IS NOT NULL AND sd.title != ''
+        GROUP BY sc.board, sc.class_grade, sc.subject, sc.corpus_version, sc.embedding_model, sc.embedding_version,
+                 sd.source_url, sd.ingestion_status, sd.title;
     """
     res = await db.execute(text(manifest_sql))
     rows = res.fetchall()
@@ -265,8 +338,16 @@ async def get_pack_chunks(
     matched = None
     for r in rows:
         if format_pack_id(r.board, r.class_grade, r.subject) == pack_id.lower().strip():
-            matched = r
-            break
+            if curriculum_manifest_registry.is_authorized(
+                board=r.board,
+                class_grade=r.class_grade,
+                subject=r.subject,
+                source_url=r.source_url,
+                ingestion_status=r.ingestion_status,
+                title=r.title,
+            ):
+                matched = r
+                break
 
     if not matched:
         raise HTTPException(
@@ -285,11 +366,17 @@ async def get_pack_chunks(
         SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
                sc.language, sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
                sc.content_hash, sc.embedding_model, sc.embedding_version,
-               CAST(sc.embedding AS text) as embedding_text
+               CAST(sc.embedding AS text) as embedding_text,
+               sd.source_url, sd.ingestion_status, sd.title
         FROM syllabus_chunks sc
         JOIN syllabus_documents sd ON sc.document_id = sd.id
         WHERE sc.board = :board AND sc.class_grade = :class_grade AND sc.subject = :subject
-          AND sd.source_url LIKE '%cbseacademic.nic.in%'
+          AND sd.source_url IS NOT NULL AND sd.source_url != ''
+          AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+          AND sd.source_url NOT LIKE '%ncert.nic.in%'
+          AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+          AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+          AND sd.title IS NOT NULL AND sd.title != ''
         """
     ]
     params: dict = {
@@ -309,8 +396,21 @@ async def get_pack_chunks(
     chunk_res = await db.execute(text(sql), params)
     chunk_rows = chunk_res.fetchall()
 
-    has_more = len(chunk_rows) > limit
-    returned_rows = chunk_rows[:limit]
+    # Filter by manifest authorization
+    auth_chunk_rows = [
+        r for r in chunk_rows
+        if curriculum_manifest_registry.is_authorized(
+            board=r.board,
+            class_grade=r.class_grade,
+            subject=r.subject,
+            source_url=r.source_url,
+            ingestion_status=r.ingestion_status,
+            title=r.title,
+        )
+    ]
+
+    has_more = len(auth_chunk_rows) > limit
+    returned_rows = auth_chunk_rows[:limit]
     next_cursor = str(returned_rows[-1].id) if has_more and returned_rows else None
 
     dtos: List[SyllabusChunkDTO] = []
