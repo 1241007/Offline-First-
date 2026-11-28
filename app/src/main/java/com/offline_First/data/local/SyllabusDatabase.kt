@@ -405,6 +405,33 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     /**
+     * Returns the distinct class grades installed in the local curriculum chunks table.
+     */
+    open fun getInstalledClasses(board: String? = null): List<String> {
+        val db = readableDatabase
+        val args = if (!board.isNullOrBlank()) arrayOf(board.trim()) else emptyArray()
+        val where = if (!board.isNullOrBlank()) "WHERE board = ?" else ""
+        val cursor = db.rawQuery("SELECT DISTINCT class_grade FROM $TABLE_CHUNKS $where", args)
+        val list = mutableListOf<String>()
+        cursor.use {
+            while (it.moveToNext()) {
+                list.add(it.getString(0))
+            }
+        }
+        return list
+    }
+
+    /**
+     * Determines whether the local curriculum coverage contains all core grade packs
+     * (e.g. Classes 9, 10, 11, 12 for CBSE secondary/senior secondary).
+     */
+    open fun isCurriculumCoverageComplete(board: String? = null): Boolean {
+        val installed = getInstalledClasses(board).toSet()
+        val standardGrades = setOf("9", "10", "11", "12")
+        return standardGrades.all { it in installed }
+    }
+
+    /**
      * Records successful syllabus pack synchronization with its deterministic content hash.
      */
     open fun recordPackSync(

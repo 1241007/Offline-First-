@@ -419,3 +419,60 @@ async def test_retrieve_clears_chunks_on_missing_outcome():
         assert res.chunks == [], "Candidate chunks must be emptied when evidence_outcome is MISSING."
 
 
+@pytest.mark.asyncio
+async def test_cross_class_curriculum_match_detected():
+    """
+    Verifies that when a student asks a question whose topic belongs to another class
+    (e.g., 'what is chemical reaction' asked in Class 12, but present in Class 10 Science),
+    the service identifies CROSS_CURRICULUM_MATCH with suggested class/subject/chapter metadata.
+    """
+    # Active query returns empty (not found in Class 12 Science)
+    empty_result = MagicMock()
+    empty_result.fetchall.return_value = []
+
+    # Cross-class query returns Class 10 Science Chapter 1
+    cross_row = MagicMock()
+    cross_row.id = "chunk_c10_chem_1"
+    cross_row.content = "Chemical reactions involve breaking and making of bonds between atoms to produce new substances. Balanced chemical equations represent reactions."
+    cross_row.board = "CBSE"
+    cross_row.class_grade = "10"
+    cross_row.subject = "Science"
+    cross_row.chapter = "Chemical Reactions and Equations"
+    cross_row.section = "1.1"
+    cross_row.textbook_title = "Science Class 10"
+    cross_row.page_reference = "1-4"
+    cross_row.source_id = "doc_cbse_10_sci"
+    cross_row.corpus_version = "1.0"
+    cross_row.vector_rank = 1
+    cross_row.keyword_rank = 1
+    cross_row.similarity_score = 0.88
+
+    cross_result = MagicMock()
+    cross_result.fetchall.return_value = [cross_row]
+
+    mock_db = AsyncMock()
+    # First execute is table existence check (if unflagged), second is active class, third is cross-class
+    mock_table_check = MagicMock()
+    mock_table_check.scalar.return_value = True
+
+    mock_db.execute.side_effect = [empty_result, cross_result]
+
+    svc = SupabaseRetrievalService(db=mock_db)
+
+    ctx = RAGRequestContext(
+        app_mode=AppMode.STUDENT,
+        board="CBSE",
+        class_grade="12",
+        subject="Science",
+    )
+
+    with patch.object(embedding_service, "embed_query", return_value=[0.1] * 384):
+        res = await svc.retrieve("what is chemical reaction and equation", context=ctx)
+        assert res.evidence_outcome == EvidenceOutcome.CROSS_CURRICULUM_MATCH
+        assert res.suggested_class == "10"
+        assert res.suggested_subject == "Science"
+        assert res.suggested_chapter == "Chemical Reactions and Equations"
+        assert res.chunks == [], "Cross-curriculum chunks must not be directly injected into active prompt"
+
+
+

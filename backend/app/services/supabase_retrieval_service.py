@@ -15,6 +15,7 @@ from app.schemas.rag import (
     RAGRequestContext,
     RetrieveResponse,
 )
+from app.core.curriculum_manifest import curriculum_manifest_registry
 from app.services.embedding_service import embedding_service, EmbeddingConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -265,8 +266,14 @@ class SupabaseRetrievalService:
         start_time: float
     ) -> RetrieveResponse:
         """Internal retrieval worker querying embedding and database."""
-        # 1. Generate query embedding with consistent provider
-        query_embedding = await embedding_service.embed_query(query)
+        # 1. Generate query embedding with consistent provider, fallback to degraded keyword if unavailable
+        query_embedding = None
+        is_degraded_keyword = False
+        try:
+            query_embedding = await embedding_service.embed_query(query)
+        except Exception as emb_exc:
+            logger.warning(f"Embedding generation failed: {emb_exc}. Degrading to keyword-only retrieval.")
+            is_degraded_keyword = True
 
         if not self.db:
             return RetrieveResponse(
@@ -280,12 +287,10 @@ class SupabaseRetrievalService:
         # Check if syllabus_chunks table exists in DB (cached to avoid redundant catalog scans)
         global _TABLE_EXISTS_CACHE
         if not _TABLE_EXISTS_CACHE:
-            table_check = await self.db.execute(
-                text("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'syllabus_chunks');")
-            )
-            has_table = table_check.scalar()
-            if not has_table:
-                # Knowledge base has not been provisioned with authorized curriculum data
+            try:
+                await self.db.execute(text("SELECT 1 FROM syllabus_chunks LIMIT 1;"))
+                _TABLE_EXISTS_CACHE = True
+            except Exception:
                 return RetrieveResponse(
                     chunks=[],
                     evidence_outcome=EvidenceOutcome.MISSING,
@@ -293,70 +298,116 @@ class SupabaseRetrievalService:
                     search_time_ms=(time.perf_counter() - start_time) * 1000,
                     error_detail="No authorized syllabus curriculum chunks table found in database."
                 )
-            _TABLE_EXISTS_CACHE = True
 
-        # Build parameterized hybrid query strictly gated to authorized curriculum documents (cbseacademic.nic.in)
-        # Prevents unverified legacy NCERT textbook documents from being served in online RAG
-        sql = """
-            WITH vector_matches AS (
+        if not is_degraded_keyword and query_embedding is not None:
+            sql = """
+                WITH vector_matches AS (
+                    SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
+                           sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
+                           sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
+                           (1.0 - (sc.embedding <=> CAST(:embedding AS vector))) AS similarity_score,
+                           ROW_NUMBER() OVER (ORDER BY sc.embedding <=> CAST(:embedding AS vector)) AS rank
+                    FROM syllabus_chunks sc
+                    JOIN syllabus_documents sd ON sc.document_id = sd.id
+                    WHERE (sc.embedding <=> CAST(:embedding AS vector)) < :max_cosine_distance
+                      AND sd.source_url IS NOT NULL AND sd.source_url != ''
+                      AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+                      AND sd.source_url NOT LIKE '%ncert.nic.in%'
+                      AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+                      AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+                      AND sd.title IS NOT NULL AND sd.title != ''
+                      AND (CAST(:board AS text) IS NULL OR sc.board = CAST(:board AS varchar))
+                      AND (CAST(:class_grade AS text) IS NULL OR sc.class_grade = CAST(:class_grade AS varchar))
+                      AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar))
+                    LIMIT 20
+                ),
+                keyword_matches AS (
+                    SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
+                           sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
+                           sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
+                           ROW_NUMBER() OVER (ORDER BY ts_rank_cd(to_tsvector('english', sc.content), plainto_tsquery('english', :query)) DESC) AS rank
+                    FROM syllabus_chunks sc
+                    JOIN syllabus_documents sd ON sc.document_id = sd.id
+                    WHERE to_tsvector('english', sc.content) @@ plainto_tsquery('english', :query)
+                      AND sd.source_url IS NOT NULL AND sd.source_url != ''
+                      AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+                      AND sd.source_url NOT LIKE '%ncert.nic.in%'
+                      AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+                      AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+                      AND sd.title IS NOT NULL AND sd.title != ''
+                      AND (CAST(:board AS text) IS NULL OR sc.board = CAST(:board AS varchar))
+                      AND (CAST(:class_grade AS text) IS NULL OR sc.class_grade = CAST(:class_grade AS varchar))
+                      AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar))
+                    LIMIT 20
+                )
+                SELECT 
+                    COALESCE(v.id, k.id) as id,
+                    COALESCE(v.content, k.content) as content,
+                    COALESCE(v.board, k.board) as board,
+                    COALESCE(v.class_grade, k.class_grade) as class_grade,
+                    COALESCE(v.subject, k.subject) as subject,
+                    COALESCE(v.chapter, k.chapter) as chapter,
+                    COALESCE(v.section, k.section) as section,
+                    COALESCE(v.textbook_title, k.textbook_title) as textbook_title,
+                    COALESCE(v.page_reference, k.page_reference) as page_reference,
+                    COALESCE(v.source_id, k.source_id) as source_id,
+                    COALESCE(v.corpus_version, k.corpus_version) as corpus_version,
+                    COALESCE(v.doc_source_url, k.doc_source_url) as doc_source_url,
+                    COALESCE(v.doc_ingestion_status, k.doc_ingestion_status) as doc_ingestion_status,
+                    COALESCE(v.doc_title, k.doc_title) as doc_title,
+                    v.rank as vector_rank,
+                    k.rank as keyword_rank,
+                    v.similarity_score as similarity_score
+                FROM vector_matches v
+                FULL OUTER JOIN keyword_matches k ON v.id = k.id;
+            """
+            params = {
+                "embedding": str(query_embedding),
+                "query": query,
+                "max_cosine_distance": DENSE_MAX_COSINE_DISTANCE,
+                "board": context.board,
+                "class_grade": context.class_grade,
+                "subject": f"%{context.subject}%" if context.subject else None,
+            }
+        else:
+            sql = """
                 SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
                        sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
-                       (1.0 - (sc.embedding <=> CAST(:embedding AS vector))) AS similarity_score,
-                       ROW_NUMBER() OVER (ORDER BY sc.embedding <=> CAST(:embedding AS vector)) AS rank
-                FROM syllabus_chunks sc
-                JOIN syllabus_documents sd ON sc.document_id = sd.id
-                WHERE (sc.embedding <=> CAST(:embedding AS vector)) < :max_cosine_distance
-                  AND sd.source_url LIKE '%cbseacademic.nic.in%'
-                  AND (CAST(:board AS text) IS NULL OR sc.board = CAST(:board AS varchar))
-                  AND (CAST(:class_grade AS text) IS NULL OR sc.class_grade = CAST(:class_grade AS varchar))
-                  AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar))
-                LIMIT 20
-            ),
-            keyword_matches AS (
-                SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
-                       sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
-                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(to_tsvector('english', sc.content), plainto_tsquery('english', :query)) DESC) AS rank
+                       sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
+                       NULL as vector_rank,
+                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(to_tsvector('english', sc.content), plainto_tsquery('english', :query)) DESC) AS keyword_rank,
+                       NULL as similarity_score
                 FROM syllabus_chunks sc
                 JOIN syllabus_documents sd ON sc.document_id = sd.id
                 WHERE to_tsvector('english', sc.content) @@ plainto_tsquery('english', :query)
-                  AND sd.source_url LIKE '%cbseacademic.nic.in%'
+                  AND sd.source_url IS NOT NULL AND sd.source_url != ''
+                  AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+                  AND sd.source_url NOT LIKE '%ncert.nic.in%'
+                  AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+                  AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+                  AND sd.title IS NOT NULL AND sd.title != ''
                   AND (CAST(:board AS text) IS NULL OR sc.board = CAST(:board AS varchar))
                   AND (CAST(:class_grade AS text) IS NULL OR sc.class_grade = CAST(:class_grade AS varchar))
                   AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar))
-                LIMIT 20
-            )
-            SELECT 
-                COALESCE(v.id, k.id) as id,
-                COALESCE(v.content, k.content) as content,
-                COALESCE(v.board, k.board) as board,
-                COALESCE(v.class_grade, k.class_grade) as class_grade,
-                COALESCE(v.subject, k.subject) as subject,
-                COALESCE(v.chapter, k.chapter) as chapter,
-                COALESCE(v.section, k.section) as section,
-                COALESCE(v.textbook_title, k.textbook_title) as textbook_title,
-                COALESCE(v.page_reference, k.page_reference) as page_reference,
-                COALESCE(v.source_id, k.source_id) as source_id,
-                COALESCE(v.corpus_version, k.corpus_version) as corpus_version,
-                v.rank as vector_rank,
-                k.rank as keyword_rank,
-                v.similarity_score as similarity_score
-            FROM vector_matches v
-            FULL OUTER JOIN keyword_matches k ON v.id = k.id;
-        """
-
-        params = {
-            "embedding": str(query_embedding),
-            "query": query,
-            "max_cosine_distance": DENSE_MAX_COSINE_DISTANCE,
-            "board": context.board,
-            "class_grade": context.class_grade,
-            "subject": f"%{context.subject}%" if context.subject else None,
-        }
+                LIMIT 20;
+            """
+            params = {
+                "query": query,
+                "board": context.board,
+                "class_grade": context.class_grade,
+                "subject": f"%{context.subject}%" if context.subject else None,
+            }
 
         result = await self.db.execute(text(sql), params)
         rows = result.fetchall()
 
         if not rows:
+            # Check for cross-class curriculum match before concluding MISSING
+            if context.class_grade:
+                cross_resp = await self._execute_cross_class_search(query, context, query_embedding, start_time)
+                if cross_resp is not None:
+                    return cross_resp
+
             return RetrieveResponse(
                 chunks=[],
                 evidence_outcome=EvidenceOutcome.MISSING,
@@ -366,6 +417,21 @@ class SupabaseRetrievalService:
 
         scored_chunks: List[ChunkResult] = []
         for row in rows:
+            # Validate document against authoritative curriculum manifest
+            doc_url = getattr(row, "doc_source_url", None)
+            doc_status = getattr(row, "doc_ingestion_status", None)
+            doc_title = getattr(row, "doc_title", None)
+            if doc_url is not None and isinstance(doc_url, str):
+                if not curriculum_manifest_registry.is_authorized(
+                    board=row.board,
+                    class_grade=row.class_grade,
+                    subject=row.subject,
+                    source_url=doc_url,
+                    ingestion_status=doc_status,
+                    title=doc_title,
+                ):
+                    continue
+
             v_rank = row.vector_rank
             k_rank = row.keyword_rank
             raw_rrf, normalized = compute_rrf_score(v_rank, k_rank)
@@ -392,6 +458,20 @@ class SupabaseRetrievalService:
                 )
             )
 
+        if not scored_chunks:
+            # All candidates were rejected by manifest authorization gating. Check cross-class fallback
+            if context.class_grade:
+                cross_resp = await self._execute_cross_class_search(query, context, query_embedding, start_time)
+                if cross_resp is not None:
+                    return cross_resp
+
+            return RetrieveResponse(
+                chunks=[],
+                evidence_outcome=EvidenceOutcome.MISSING,
+                query_used=query,
+                search_time_ms=(time.perf_counter() - start_time) * 1000,
+            )
+
         # Sort descending by normalized score, with similarity_score and chunk_id as deterministic tie-breakers
         scored_chunks.sort(
             key=lambda c: (
@@ -402,7 +482,21 @@ class SupabaseRetrievalService:
             reverse=True,
         )
         top_chunks = scored_chunks[:top_k]
-        outcome = assess_evidence_outcome(top_chunks, query=query)
+
+        if is_degraded_keyword:
+            top_c = top_chunks[0]
+            if len(top_c.content.strip()) >= MIN_CONTENT_LENGTH_BYTES and (top_c.normalized_score or 0.0) >= UNCERTAIN_NORMALIZED_THRESHOLD:
+                outcome = EvidenceOutcome.DEGRADED_KEYWORD_ONLY
+            else:
+                outcome = EvidenceOutcome.MISSING
+        else:
+            outcome = assess_evidence_outcome(top_chunks, query=query)
+
+        # If outcome is MISSING for this class, check for cross-class match
+        if outcome == EvidenceOutcome.MISSING and context.class_grade:
+            cross_resp = await self._execute_cross_class_search(query, context, query_embedding, start_time)
+            if cross_resp is not None:
+                return cross_resp
 
         # When evidence outcome is MISSING, clear candidate chunks so downstream prompt assembly
         # and evaluation metrics correctly observe zero evidence rather than ungrounded distractors.
@@ -414,4 +508,192 @@ class SupabaseRetrievalService:
             query_used=query,
             search_time_ms=(time.perf_counter() - start_time) * 1000,
         )
+
+    async def _execute_cross_class_search(
+        self,
+        query: str,
+        context: RAGRequestContext,
+        query_embedding: Optional[List[float]],
+        start_time: float,
+    ) -> Optional[RetrieveResponse]:
+        """
+        Executes cross-class curriculum search when the topic is missing from the active class/subject.
+        Discovers if the requested topic belongs to another class or subject within the authorized syllabus.
+        """
+        if not self.db or not context.board:
+            return None
+
+        try:
+            if query_embedding is not None:
+                cross_sql = """
+                    WITH vector_matches AS (
+                        SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
+                               sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
+                               sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
+                               (1.0 - (sc.embedding <=> CAST(:embedding AS vector))) AS similarity_score,
+                               ROW_NUMBER() OVER (ORDER BY sc.embedding <=> CAST(:embedding AS vector)) AS rank
+                        FROM syllabus_chunks sc
+                        JOIN syllabus_documents sd ON sc.document_id = sd.id
+                        WHERE (sc.embedding <=> CAST(:embedding AS vector)) < :max_cosine_distance
+                          AND sd.source_url IS NOT NULL AND sd.source_url != ''
+                          AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+                          AND sd.source_url NOT LIKE '%ncert.nic.in%'
+                          AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+                          AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+                          AND sd.title IS NOT NULL AND sd.title != ''
+                          AND sc.board = CAST(:board AS varchar)
+                          AND NOT (sc.class_grade = CAST(:class_grade AS varchar) AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar)))
+                        LIMIT 10
+                    ),
+                    keyword_matches AS (
+                        SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
+                               sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
+                               sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
+                               ROW_NUMBER() OVER (ORDER BY ts_rank_cd(to_tsvector('english', sc.content), plainto_tsquery('english', :query)) DESC) AS rank
+                        FROM syllabus_chunks sc
+                        JOIN syllabus_documents sd ON sc.document_id = sd.id
+                        WHERE to_tsvector('english', sc.content) @@ plainto_tsquery('english', :query)
+                          AND sd.source_url IS NOT NULL AND sd.source_url != ''
+                          AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+                          AND sd.source_url NOT LIKE '%ncert.nic.in%'
+                          AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+                          AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+                          AND sd.title IS NOT NULL AND sd.title != ''
+                          AND sc.board = CAST(:board AS varchar)
+                          AND NOT (sc.class_grade = CAST(:class_grade AS varchar) AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar)))
+                        LIMIT 10
+                    )
+                    SELECT 
+                        COALESCE(v.id, k.id) as id,
+                        COALESCE(v.content, k.content) as content,
+                        COALESCE(v.board, k.board) as board,
+                        COALESCE(v.class_grade, k.class_grade) as class_grade,
+                        COALESCE(v.subject, k.subject) as subject,
+                        COALESCE(v.chapter, k.chapter) as chapter,
+                        COALESCE(v.section, k.section) as section,
+                        COALESCE(v.textbook_title, k.textbook_title) as textbook_title,
+                        COALESCE(v.page_reference, k.page_reference) as page_reference,
+                        COALESCE(v.source_id, k.source_id) as source_id,
+                        COALESCE(v.corpus_version, k.corpus_version) as corpus_version,
+                        COALESCE(v.doc_source_url, k.doc_source_url) as doc_source_url,
+                        COALESCE(v.doc_ingestion_status, k.doc_ingestion_status) as doc_ingestion_status,
+                        COALESCE(v.doc_title, k.doc_title) as doc_title,
+                        v.rank as vector_rank,
+                        k.rank as keyword_rank,
+                        v.similarity_score as similarity_score
+                    FROM vector_matches v
+                    FULL OUTER JOIN keyword_matches k ON v.id = k.id;
+                """
+                cross_params = {
+                    "embedding": str(query_embedding),
+                    "query": query,
+                    "max_cosine_distance": DENSE_MAX_COSINE_DISTANCE,
+                    "board": context.board,
+                    "class_grade": context.class_grade or "",
+                    "subject": f"%{context.subject}%" if context.subject else None,
+                }
+            else:
+                cross_sql = """
+                    SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
+                           sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
+                           sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
+                           NULL as vector_rank,
+                           ROW_NUMBER() OVER (ORDER BY ts_rank_cd(to_tsvector('english', sc.content), plainto_tsquery('english', :query)) DESC) AS keyword_rank,
+                           NULL as similarity_score
+                    FROM syllabus_chunks sc
+                    JOIN syllabus_documents sd ON sc.document_id = sd.id
+                    WHERE to_tsvector('english', sc.content) @@ plainto_tsquery('english', :query)
+                      AND sd.source_url IS NOT NULL AND sd.source_url != ''
+                      AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
+                      AND sd.source_url NOT LIKE '%ncert.nic.in%'
+                      AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
+                      AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
+                      AND sd.title IS NOT NULL AND sd.title != ''
+                      AND sc.board = CAST(:board AS varchar)
+                      AND NOT (sc.class_grade = CAST(:class_grade AS varchar) AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar)))
+                    LIMIT 10;
+                """
+                cross_params = {
+                    "query": query,
+                    "board": context.board,
+                    "class_grade": context.class_grade or "",
+                    "subject": f"%{context.subject}%" if context.subject else None,
+                }
+
+            res = await self.db.execute(text(cross_sql), cross_params)
+            rows = res.fetchall()
+            if not rows:
+                return None
+
+            cross_chunks: List[ChunkResult] = []
+            for row in rows:
+                # Validate against authoritative manifest
+                doc_url = getattr(row, "doc_source_url", None)
+                doc_status = getattr(row, "doc_ingestion_status", None)
+                doc_title = getattr(row, "doc_title", None)
+                if doc_url is not None and isinstance(doc_url, str):
+                    if not curriculum_manifest_registry.is_authorized(
+                        board=row.board,
+                        class_grade=row.class_grade,
+                        subject=row.subject,
+                        source_url=doc_url,
+                        ingestion_status=doc_status,
+                        title=doc_title,
+                    ):
+                        continue
+                v_rank = row.vector_rank
+                k_rank = row.keyword_rank
+                raw_rrf, normalized = compute_rrf_score(v_rank, k_rank)
+                cross_chunks.append(
+                    ChunkResult(
+                        chunk_id=str(row.id),
+                        content=row.content,
+                        board=row.board,
+                        class_grade=row.class_grade,
+                        subject=row.subject,
+                        chapter=row.chapter,
+                        section=row.section,
+                        textbook_title=row.textbook_title,
+                        page_reference=row.page_reference,
+                        source_id=row.source_id,
+                        corpus_version=row.corpus_version,
+                        relevance_score=normalized,
+                        raw_rrf_score=raw_rrf,
+                        normalized_score=normalized,
+                        similarity_score=float(row.similarity_score) if row.similarity_score is not None else None,
+                        vector_rank=v_rank,
+                        sparse_rank=k_rank,
+                    )
+                )
+
+            if not cross_chunks:
+                return None
+
+            cross_chunks.sort(
+                key=lambda c: (c.normalized_score or 0.0, c.similarity_score or 0.0),
+                reverse=True
+            )
+
+            top_cross = cross_chunks[0]
+            is_relevant = (top_cross.normalized_score or 0.0) >= UNCERTAIN_NORMALIZED_THRESHOLD
+            if (top_cross.similarity_score or 0.0) >= 0.70:
+                is_relevant = True
+
+            if is_relevant and check_lexical_corroboration(query, top_cross.content):
+                logger.info(
+                    f"Cross-class curriculum match found: query='{query}' -> Class {top_cross.class_grade} "
+                    f"{top_cross.subject} (Chapter: {top_cross.chapter})"
+                )
+                return RetrieveResponse(
+                    chunks=[],
+                    evidence_outcome=EvidenceOutcome.CROSS_CURRICULUM_MATCH,
+                    query_used=query,
+                    search_time_ms=(time.perf_counter() - start_time) * 1000,
+                    suggested_class=top_cross.class_grade,
+                    suggested_subject=top_cross.subject,
+                    suggested_chapter=top_cross.chapter,
+                )
+        except Exception as e:
+            logger.warning(f"Cross-class search encountered an exception: {e}")
+        return None
 

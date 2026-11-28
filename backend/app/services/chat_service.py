@@ -7,7 +7,14 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.chat_repository import ChatRepository
 from app.repositories.profile_repository import ProfileRepository
-from app.services.openrouter_service import openrouter_service, clean_fallback_title
+from app.services.openrouter_service import (
+    openrouter_service,
+    clean_fallback_title,
+    OpenRouterError,
+    OpenRouterPaymentError,
+    OpenRouterAuthError,
+    OpenRouterRateLimitError,
+)
 gemini_service = openrouter_service  # Backwards compatibility alias
 from app.services.memory_service import MemoryService
 from app.services.routing_service import routing_service
@@ -198,6 +205,18 @@ class ChatService:
                 explanation_mode=explanation_mode,
                 **gen_kwargs
             )
+        except OpenRouterPaymentError as pay_err:
+            logger.error(f"OpenRouter payment error: {pay_err}")
+            raise HTTPException(
+                status_code=402,
+                detail=str(pay_err),
+            ) from pay_err
+        except OpenRouterAuthError as auth_err:
+            logger.error(f"OpenRouter auth error: {auth_err}")
+            raise HTTPException(
+                status_code=401,
+                detail="AI service authentication failed. Please check server configuration.",
+            ) from auth_err
         except Exception as exc:
             logger.error(f"OpenRouter call failed for conv={conversation_id}: {type(exc).__name__}")
             raise HTTPException(
@@ -373,6 +392,31 @@ class ChatService:
                     accumulated_chunks.append(msg)
                     yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
 
+                elif retrieval_resp.evidence_outcome == EvidenceOutcome.CROSS_CURRICULUM_MATCH:
+                    b_str = eff_board or "CBSE"
+                    curr_c = f"Class {eff_class}" if eff_class else "your class"
+                    curr_s = f" {eff_subject}" if eff_subject else ""
+                    s_class = retrieval_resp.suggested_class or ""
+                    s_sub = retrieval_resp.suggested_subject or ""
+                    s_chap = retrieval_resp.suggested_chapter or ""
+
+                    details = []
+                    if s_class:
+                        details.append(f"Class {s_class}")
+                    if s_sub:
+                        details.append(s_sub)
+                    if s_chap:
+                        details.append(f"Chapter '{s_chap}'")
+                    loc_str = " ".join(details) if details else "another class in the official curriculum"
+
+                    msg = (
+                        f"This topic is not part of the official curriculum for {b_str} {curr_c}{curr_s}. "
+                        f"However, it is covered in the official {b_str} curriculum under **{loc_str}**. "
+                        f"To study this topic with verified curriculum grounding, please update your class or subject in Settings."
+                    )
+                    accumulated_chunks.append(msg)
+                    yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
+
                 elif retrieval_resp.evidence_outcome == EvidenceOutcome.MISSING:
                     b_str = eff_board or "your"
                     c_str = f" Class {eff_class}" if eff_class else ""
@@ -382,7 +426,7 @@ class ChatService:
                     yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
 
                 else:
-                    # SUFFICIENT or UNCERTAIN evidence
+                    # SUFFICIENT, UNCERTAIN, or DEGRADED_KEYWORD_ONLY evidence
                     citations = [
                         {
                             "chunk_id": c.chunk_id,
@@ -400,6 +444,10 @@ class ChatService:
                         uncertain_disclaimer = "\n> [!NOTE]\n> Limited curriculum evidence was found for this specific query. If needed, please clarify the exact chapter or topic name.\n\n"
                         accumulated_chunks.append(uncertain_disclaimer)
                         yield f"data: {json.dumps({'type': 'token', 'content': uncertain_disclaimer})}\n\n"
+                    elif retrieval_resp.evidence_outcome == EvidenceOutcome.DEGRADED_KEYWORD_ONLY:
+                        degraded_disclaimer = "\n> [!WARNING]\n> Semantic vector search is operating in degraded keyword-only mode. Content was matched via lexical keywords.\n\n"
+                        accumulated_chunks.append(degraded_disclaimer)
+                        yield f"data: {json.dumps({'type': 'token', 'content': degraded_disclaimer})}\n\n"
 
                     # Build grounded prompt with syllabus chunks
                     grounded_context = "\nOfficial Curriculum References:\n"
@@ -426,10 +474,22 @@ class ChatService:
                     accumulated_chunks.append(token)
                     yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
 
+        except OpenRouterPaymentError as pay_err:
+            stream_interrupted = True
+            logger.error(f"OpenRouter payment error in stream conv={conversation_id}: {pay_err}")
+            yield f"data: {json.dumps({'type': 'error', 'error_code': 'PAYMENT_REQUIRED', 'limit_source': pay_err.limit_source, 'reason': pay_err.reason, 'detail': str(pay_err)})}\n\n"
+        except OpenRouterAuthError as auth_err:
+            stream_interrupted = True
+            logger.error(f"OpenRouter auth error in stream conv={conversation_id}: {auth_err}")
+            yield f"data: {json.dumps({'type': 'error', 'error_code': 'AUTH_FAILED', 'detail': 'AI service authentication failed. Please verify API configuration.'})}\n\n"
+        except OpenRouterRateLimitError as rate_err:
+            stream_interrupted = True
+            logger.warning(f"OpenRouter rate limit in stream conv={conversation_id}: {rate_err}")
+            yield f"data: {json.dumps({'type': 'error', 'error_code': 'RATE_LIMIT_EXCEEDED', 'detail': 'AI service is temporarily rate limited. Please try again in a moment.'})}\n\n"
         except Exception as exc:
             stream_interrupted = True
             logger.warning(f"Stream interrupted or cancelled for conv={conversation_id}: {exc}")
-            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error_code': 'STREAM_ERROR', 'detail': str(exc)})}\n\n"
         finally:
             # End-to-end Stop generation handling: persist accumulated content (even if partial)
             final_text = "".join(accumulated_chunks).strip()
@@ -452,10 +512,9 @@ class ChatService:
                 title=new_title,
             )
 
-            if not stream_interrupted:
-                finish_reason = getattr(openrouter_service, "last_finish_reason", "stop")
-                is_truncated = (finish_reason == "length")
-                yield f"data: {json.dumps({'type': 'done', 'assistant_message_id': assistant_id, 'title': new_title or initial_title, 'finish_reason': finish_reason, 'truncated': is_truncated})}\n\n"
+            finish_reason = "error" if stream_interrupted else getattr(openrouter_service, "last_finish_reason", "stop")
+            is_truncated = (finish_reason in ("length", "error") or stream_interrupted)
+            yield f"data: {json.dumps({'type': 'done', 'assistant_message_id': assistant_id, 'title': new_title or initial_title, 'finish_reason': finish_reason, 'truncated': is_truncated})}\n\n"
 
     async def update_conversation(
         self,

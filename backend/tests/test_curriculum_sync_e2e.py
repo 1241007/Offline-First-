@@ -55,6 +55,7 @@ async def sync_test_setup(db_session):
         language="en",
         source_url="https://cbseacademic.nic.in/curriculum_2026/sec_science.pdf",
         corpus_version="1.0",
+        ingestion_status="completed",
         chunk_count=3,
     )
     db_session.add(doc_science)
@@ -69,6 +70,7 @@ async def sync_test_setup(db_session):
         language="en",
         source_url="https://cbseacademic.nic.in/curriculum_2026/sec_math.pdf",
         corpus_version="1.0",
+        ingestion_status="completed",
         chunk_count=2,
     )
     db_session.add(doc_math)
@@ -83,6 +85,7 @@ async def sync_test_setup(db_session):
         language="en",
         source_url="https://cbseacademic.nic.in/curriculum_2026/sr_physics.pdf",
         corpus_version="1.0",
+        ingestion_status="completed",
         chunk_count=2,
     )
     db_session.add(doc_physics)

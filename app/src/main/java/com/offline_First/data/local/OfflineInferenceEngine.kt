@@ -104,7 +104,7 @@ class LlamaCppInferenceEngine : OfflineInferenceEngine {
                 append("<|im_start|>system\n")
                 append(systemPrompt.trim())
                 append("<|im_end|>\n<|im_start|>user\n")
-                append(QueryNormalizer.normalize(userPrompt))
+                append(userPrompt.trim())
                 append("<|im_end|>\n<|im_start|>assistant\n")
             }
         }

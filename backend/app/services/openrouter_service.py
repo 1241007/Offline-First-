@@ -2,12 +2,193 @@ import os
 import asyncio
 import json
 import logging
+import math
 from typing import Optional, AsyncIterator
 import httpx
 from app.core.config import settings
 from app.core.query_normalizer import normalize_query
 
 logger = logging.getLogger(__name__)
+
+# --- Structured OpenRouter Exception Hierarchy ---
+
+class OpenRouterError(RuntimeError):
+    """Base exception for OpenRouter API failures."""
+    def __init__(self, message: str, status_code: int = 500, error_code: Optional[str] = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code or "OPENROUTER_ERROR"
+
+
+class OpenRouterPaymentError(OpenRouterError):
+    """Raised when OpenRouter returns HTTP 402 (credit depletion, key limit, workspace limit, budget limit)."""
+    def __init__(
+        self,
+        message: str,
+        limit_source: Optional[str] = None,
+        reason: Optional[str] = None,
+        remedy_hint: Optional[str] = None,
+        retry_after: Optional[float] = None,
+        raw_error: Optional[dict] = None,
+    ):
+        super().__init__(message, status_code=402, error_code="PAYMENT_REQUIRED")
+        self.limit_source = limit_source
+        self.reason = reason
+        self.remedy_hint = remedy_hint
+        self.retry_after = retry_after
+        self.raw_error = raw_error or {}
+
+
+class OpenRouterAuthError(OpenRouterError):
+    """Raised when OpenRouter rejects credentials (HTTP 401/403)."""
+    def __init__(self, message: str, status_code: int = 401):
+        super().__init__(message, status_code=status_code, error_code="AUTH_FAILED")
+
+
+class OpenRouterRateLimitError(OpenRouterError):
+    """Raised when OpenRouter rate limit is exceeded (HTTP 429).
+
+    Documented OpenRouter free-tier rate limits for accounts without qualifying purchased credits:
+    - 20 requests per minute.
+    - 50 requests per day (resets daily at 00:00 UTC).
+
+    Differentiates daily quota exhaustion (non-retryable) from transient per-minute throttling.
+    """
+    def __init__(self, message: str, retry_after: Optional[float] = None, is_daily_limit: bool = False):
+        super().__init__(message, status_code=429, error_code="RATE_LIMIT_EXCEEDED")
+        self.retry_after = retry_after
+        self.is_daily_limit = is_daily_limit
+
+
+class OpenRouterModelError(OpenRouterError):
+    """Raised when requested model is invalid, missing, or deprecated (HTTP 400/404)."""
+    def __init__(self, message: str, model_name: str, status_code: int = 404):
+        super().__init__(message, status_code=status_code, error_code="MODEL_UNAVAILABLE")
+        self.model_name = model_name
+
+
+class OpenRouterProviderError(OpenRouterError):
+    """Raised when upstream provider experiences internal failure (HTTP 5xx)."""
+    def __init__(self, message: str, status_code: int = 502):
+        super().__init__(message, status_code=status_code, error_code="PROVIDER_ERROR")
+
+
+def parse_openrouter_error_payload(
+    status_code: int,
+    body_bytes: bytes,
+    headers: Optional[httpx.Headers] = None,
+    model_name: str = "",
+) -> OpenRouterError:
+    """
+    Parses OpenRouter error response body and headers into a structured OpenRouterError.
+    Extracts limit_source, reason, remedy_hint, and Retry-After without crashing on unknown metadata.
+    """
+    raw_text = body_bytes.decode("utf-8", errors="replace") if body_bytes else ""
+    error_data = {}
+    err_msg = f"OpenRouter returned HTTP {status_code}"
+    limit_source = None
+    reason = None
+    remedy_hint = None
+
+    try:
+        data = json.loads(raw_text)
+        if isinstance(data, dict):
+            error_data = data.get("error", {})
+            if isinstance(error_data, dict):
+                err_msg = error_data.get("message") or err_msg
+                meta = error_data.get("metadata", {})
+                if isinstance(meta, dict):
+                    limit_source = meta.get("limit_source")
+                    reason = meta.get("reason")
+                    remedy_hint = meta.get("remedy_hint")
+            elif isinstance(data.get("message"), str):
+                err_msg = data["message"]
+    except Exception:
+        pass
+
+    retry_after: Optional[float] = None
+    if headers:
+        header_val = None
+        if hasattr(headers, "get"):
+            header_val = headers.get("retry-after") or headers.get("Retry-After")
+        elif isinstance(headers, dict):
+            header_val = headers.get("retry-after") or headers.get("Retry-After")
+        if header_val is not None:
+            try:
+                val = float(header_val)
+                if val > 0 and math.isfinite(val):
+                    retry_after = val
+            except (ValueError, TypeError):
+                retry_after = None
+
+    if status_code in (401, 403):
+        return OpenRouterAuthError(
+            f"OpenRouter authentication failed (HTTP {status_code}): please verify OPENROUTER_API_KEY configuration.",
+            status_code=status_code,
+        )
+
+    if status_code == 402:
+        ls_str = str(limit_source or "").lower()
+        rs_str = str(reason or "").lower()
+        if "in_flight" in rs_str or "in_flight" in ls_str:
+            friendly = "Temporary in-flight spending budget exhausted. Please try again shortly."
+        elif "key" in ls_str:
+            friendly = "OpenRouter API key spending limit reached. Please adjust the key limit in your OpenRouter dashboard."
+        elif "workspace" in ls_str:
+            friendly = "OpenRouter workspace spending limit reached. Please check your workspace spending configuration."
+        elif "weight_exceeds_budget" in rs_str or "weight" in ls_str:
+            friendly = "Requested model token usage exceeds available credit balance."
+        else:
+            friendly = "OpenRouter account credits exhausted. Please recharge credits at https://openrouter.ai/settings/credits."
+
+        return OpenRouterPaymentError(
+            message=friendly,
+            limit_source=limit_source,
+            reason=reason,
+            remedy_hint=remedy_hint,
+            retry_after=retry_after,
+            raw_error=error_data,
+        )
+
+    if status_code == 429:
+        err_lower = err_msg.lower()
+        meta_str = str(limit_source or "") + " " + str(reason or "")
+        is_daily = (
+            "daily" in err_lower
+            or "day" in err_lower
+            or "quota" in err_lower
+            or "daily" in meta_str.lower()
+            or "50" in err_lower
+        )
+        if is_daily:
+            friendly = (
+                "OpenRouter free-tier daily quota reached (50 requests/day). "
+                "Daily quota resets at 00:00 UTC."
+            )
+        else:
+            friendly = (
+                f"OpenRouter free-tier rate limit exceeded (HTTP 429, max 20 requests/minute): {err_msg}"
+            )
+        return OpenRouterRateLimitError(
+            friendly,
+            retry_after=retry_after,
+            is_daily_limit=is_daily,
+        )
+
+    if status_code in (400, 404):
+        return OpenRouterModelError(
+            f"Model '{model_name}' unavailable on OpenRouter (HTTP {status_code}): {err_msg}",
+            model_name=model_name,
+            status_code=status_code,
+        )
+
+    if status_code >= 500:
+        return OpenRouterProviderError(
+            f"OpenRouter upstream provider error (HTTP {status_code}): {err_msg}",
+            status_code=status_code,
+        )
+
+    return OpenRouterError(f"OpenRouter error (HTTP {status_code}): {err_msg}", status_code=status_code)
 
 _SYSTEM_INSTRUCTIONS = {
     "teacher": (
@@ -54,6 +235,7 @@ def _format_messages_for_openrouter(
     Transforms conversation history into standard OpenAI/OpenRouter message list.
     Supports both legacy Gemini format ({"role": "user"|"model", "parts": [...]})
     and standard chat format ({"role": "user"|"assistant", "content": "..."}).
+    Preserves original casing, punctuation, and syntax of natural conversation turns.
     """
     messages: list[dict] = []
     if system_instruction:
@@ -83,16 +265,22 @@ def _format_messages_for_openrouter(
 
 class OpenRouterService:
     def __init__(self):
-        self._api_key = (
+        raw_key = (
             getattr(settings, "openrouter_api_key", None)
             or getattr(settings, "gemini_api_key", "")
             or ""
-        ).strip()
+        )
+        self._api_key = raw_key.strip().strip('"').strip("'")
         raw_model = (
             getattr(settings, "openrouter_model", None)
             or getattr(settings, "gemini_model", "google/gemini-3.8-flash")
         )
         self._model_name = _normalize_model_name(raw_model)
+        self._fallback_models = [
+            _normalize_model_name(m) for m in (
+                getattr(settings, "openrouter_fallback_models", None) or _FALLBACK_MODELS
+            )
+        ]
         self._base_url = (
             getattr(settings, "openrouter_base_url", None)
             or "https://openrouter.ai/api/v1"
@@ -176,7 +364,7 @@ class OpenRouterService:
             "temperature": temperature if temperature is not None else self._temperature,
             "seed": seed if seed is not None else self._seed,
         }
-        if self._provider_order:
+        if self._provider_order and target_model != "openrouter/free" and not target_model.endswith(":free"):
             payload["provider"] = {
                 "order": list(self._provider_order),
                 "allow_fallbacks": self._provider_allow_fallbacks,
@@ -196,17 +384,21 @@ class OpenRouterService:
     ) -> str:
         """
         Sends request to OpenRouter and returns full assistant response.
-        Falls back across models if transient or quota errors occur.
+        Intelligently handles HTTP 402 payment errors and falls back across models where appropriate.
         """
         if not self._api_key:
-            raise RuntimeError("OPENROUTER_API_KEY is not configured")
+            raise OpenRouterAuthError("OPENROUTER_API_KEY is not configured", status_code=401)
 
         models_to_try = [self._model_name] + [
-            m for m in _FALLBACK_MODELS if m != self._model_name
+            m for m in self._fallback_models if m != self._model_name
         ]
         last_error = None
 
-        for model_name in models_to_try:
+        model_idx = 0
+        while model_idx < len(models_to_try):
+            model_name = models_to_try[model_idx]
+            model_idx += 1
+
             _, payload = self._build_payload(
                 history=history,
                 explanation_mode=explanation_mode,
@@ -228,42 +420,66 @@ class OpenRouterService:
                         json=payload,
                     )
 
-                    # Fatal auth errors: do not retry or cycle models
-                    if response.status_code in (401, 403):
-                        logger.error(
-                            f"OpenRouter authentication error HTTP {response.status_code}"
+                    if response.status_code != 200:
+                        err_bytes = response.content
+                        parsed_err = parse_openrouter_error_payload(
+                            response.status_code, err_bytes, response.headers, model_name=model_name
                         )
-                        raise RuntimeError(
-                            f"OpenRouter authentication failed (HTTP {response.status_code})"
+                        logger.warning(
+                            f"OpenRouter non-200 on {model_name} (HTTP {response.status_code}): {parsed_err}"
                         )
 
-                    # Model not found or invalid model: try fallback model immediately
-                    if response.status_code in (400, 404):
-                        logger.warning(
-                            f"OpenRouter model error for {model_name} (HTTP {response.status_code}): {response.text[:200]}"
-                        )
-                        last_error = RuntimeError(
-                            f"Model {model_name} unavailable (HTTP {response.status_code})"
-                        )
-                        break
+                        # Fatal auth error (401/403): do not retry or cycle models
+                        if isinstance(parsed_err, OpenRouterAuthError):
+                            raise parsed_err
 
-                    # Transient errors (429 rate limit or 5xx server error): retry or switch model
-                    if response.status_code in (429, 500, 502, 503, 504):
-                        logger.warning(
-                            f"OpenRouter transient error HTTP {response.status_code} for {model_name} (attempt {attempt + 1})"
-                        )
-                        last_error = RuntimeError(
-                            f"OpenRouter transient failure (HTTP {response.status_code})"
-                        )
+                        # Payment error (402):
+                        if isinstance(parsed_err, OpenRouterPaymentError):
+                            is_in_flight = "in_flight" in str(parsed_err.reason or "").lower() or "in_flight" in str(parsed_err.limit_source or "").lower()
+
+                            # Temporary in-flight budget exhaustion: wait at most 2.0s and retry once only
+                            if is_in_flight and attempt == 0:
+                                delay = min(parsed_err.retry_after if (parsed_err.retry_after is not None and parsed_err.retry_after > 0) else 1.0, 2.0)
+                                logger.info(f"Retrying in-flight budget lock after {delay:.2f}s (retry 1 of 1)...")
+                                await asyncio.sleep(delay)
+                                continue
+
+                            # Account credit exhaustion: NEVER attempt paid fallback models
+                            if getattr(settings, "allow_free_fallback_on_payment_error", False):
+                                free_model = _normalize_model_name(getattr(settings, "openrouter_free_model", ""))
+                                if free_model and free_model != model_name:
+                                    logger.warning(
+                                        f"Payment error on {model_name}; bypassing paid fallbacks directly to free model {free_model}"
+                                    )
+                                    models_to_try = [free_model]
+                                    model_idx = 0
+                                    break
+
+                            # Fatal credit/key exhaustion: abort immediately without cycling models
+                            raise parsed_err
+
+                        # Invalid / deprecated model (400/404): try next fallback model
+                        if isinstance(parsed_err, OpenRouterModelError):
+                            last_error = parsed_err
+                            break
+
+                        # Rate limit (429):
+                        if isinstance(parsed_err, OpenRouterRateLimitError):
+                            last_error = parsed_err
+                            # Daily quota reached: do not retry, raise immediately
+                            if parsed_err.is_daily_limit:
+                                raise parsed_err
+                            # Per-minute throttling: retry once only if Retry-After is short (<= 2.0s)
+                            if attempt == 0 and parsed_err.retry_after and parsed_err.retry_after <= 2.0:
+                                await asyncio.sleep(parsed_err.retry_after)
+                                continue
+                            break
+
+                        # Server errors (5xx): retry once, then try fallback model
                         if attempt == 0:
                             await asyncio.sleep(1.5)
                             continue
-                        break
-
-                    if response.status_code != 200:
-                        last_error = RuntimeError(
-                            f"OpenRouter returned unexpected status HTTP {response.status_code}"
-                        )
+                        last_error = parsed_err
                         break
 
                     data = response.json()
@@ -290,9 +506,14 @@ class OpenRouterService:
                         await asyncio.sleep(1.5)
                         continue
                     break
-                except Exception as exc:
-                    if "authentication failed" in str(exc).lower():
+                except (OpenRouterAuthError, OpenRouterPaymentError):
+                    raise
+                except OpenRouterRateLimitError as rle:
+                    if rle.is_daily_limit:
                         raise
+                    last_error = rle
+                    break
+                except Exception as exc:
                     last_error = exc
                     logger.warning(f"Error calling OpenRouter with {model_name}: {exc}")
                     break
@@ -310,17 +531,21 @@ class OpenRouterService:
         max_tokens: Optional[int] = None,
     ) -> AsyncIterator[str]:
         """
-        Streams response tokens from OpenRouter asynchronously with automatic fallback across models.
+        Streams response tokens from OpenRouter asynchronously with intelligent HTTP 402 and quota handling.
         """
         if not self._api_key:
-            raise RuntimeError("OPENROUTER_API_KEY is not configured")
+            raise OpenRouterAuthError("OPENROUTER_API_KEY is not configured", status_code=401)
 
         models_to_try = [self._model_name] + [
-            m for m in _FALLBACK_MODELS if m != self._model_name
+            m for m in self._fallback_models if m != self._model_name
         ]
         last_error = None
 
-        for model_name in models_to_try:
+        model_idx = 0
+        while model_idx < len(models_to_try):
+            model_name = models_to_try[model_idx]
+            model_idx += 1
+
             _, payload = self._build_payload(
                 history=history,
                 explanation_mode=explanation_mode,
@@ -343,87 +568,107 @@ class OpenRouterService:
                         headers=self._get_headers(),
                         json=payload,
                     ) as response:
-                            if response.status_code in (401, 403):
-                                logger.error(
-                                    f"OpenRouter stream authentication error HTTP {response.status_code}"
-                                )
-                                raise RuntimeError(
-                                    f"OpenRouter authentication failed (HTTP {response.status_code})"
-                                )
+                        if response.status_code != 200:
+                            err_bytes = await response.aread()
+                            parsed_err = parse_openrouter_error_payload(
+                                response.status_code, err_bytes, response.headers, model_name=model_name
+                            )
+                            logger.warning(
+                                f"OpenRouter stream error on {model_name} (HTTP {response.status_code}): {parsed_err}"
+                            )
 
-                            if response.status_code in (400, 404):
-                                logger.warning(
-                                    f"OpenRouter stream model error for {model_name} HTTP {response.status_code}"
-                                )
-                                last_error = RuntimeError(
-                                    f"Model {model_name} unavailable (HTTP {response.status_code})"
-                                )
-                                break
+                            if isinstance(parsed_err, OpenRouterAuthError):
+                                raise parsed_err
 
-                            if response.status_code in (429, 500, 502, 503, 504):
-                                logger.warning(
-                                    f"OpenRouter stream transient error HTTP {response.status_code} for {model_name} (attempt {attempt + 1})"
-                                )
-                                last_error = RuntimeError(
-                                    f"OpenRouter transient failure (HTTP {response.status_code})"
-                                )
-                                if attempt == 0:
-                                    await asyncio.sleep(1.5)
+                            if isinstance(parsed_err, OpenRouterPaymentError):
+                                is_in_flight = "in_flight" in str(parsed_err.reason or "").lower() or "in_flight" in str(parsed_err.limit_source or "").lower()
+
+                                # Temporary in-flight budget exhaustion: wait at most 2.0s and retry once only
+                                if is_in_flight and attempt == 0:
+                                    delay = min(parsed_err.retry_after if (parsed_err.retry_after is not None and parsed_err.retry_after > 0) else 1.0, 2.0)
+                                    logger.info(f"Retrying in-flight budget lock in stream after {delay:.2f}s (retry 1 of 1)...")
+                                    await asyncio.sleep(delay)
                                     continue
-                                break
 
-                            if response.status_code != 200:
-                                last_error = RuntimeError(
-                                    f"OpenRouter stream returned unexpected HTTP {response.status_code}"
-                                )
-                                break
-
-                            async for line in response.aiter_lines():
-                                line_clean = line.strip()
-                                if not line_clean:
-                                    continue
-                                if line_clean.startswith("data: "):
-                                    data_str = line_clean[6:].strip()
-                                    if data_str == "[DONE]":
+                                # Account credit exhaustion: NEVER attempt paid fallback models
+                                if getattr(settings, "allow_free_fallback_on_payment_error", False):
+                                    free_model = _normalize_model_name(getattr(settings, "openrouter_free_model", ""))
+                                    if free_model and free_model != model_name:
+                                        logger.warning(
+                                            f"Payment error in stream on {model_name}; bypassing paid fallbacks directly to free model {free_model}"
+                                        )
+                                        models_to_try = [free_model]
+                                        model_idx = 0
                                         break
-                                    try:
-                                        chunk_data = json.loads(data_str)
-                                    except json.JSONDecodeError:
-                                        continue
 
-                                    if "error" in chunk_data:
-                                        err_detail = chunk_data["error"].get(
-                                            "message", "OpenRouter stream error"
-                                        )
-                                        logger.error(
-                                            f"Error chunk from OpenRouter stream: {err_detail}"
-                                        )
-                                        raise RuntimeError(err_detail)
+                                raise parsed_err
 
-                                    choices = chunk_data.get("choices", [])
-                                    if choices:
-                                        delta = choices[0].get("delta", {})
-                                        content = delta.get("content")
-                                        finish_reason = choices[0].get("finish_reason")
-                                        if finish_reason:
-                                            self.last_finish_reason = finish_reason
-                                        actual_model = chunk_data.get("model") or model_name
-                                        self.last_model_used = actual_model
-                                        if content:
-                                            yielded_any = True
-                                            yield content
+                            if isinstance(parsed_err, OpenRouterModelError):
+                                last_error = parsed_err
+                                break
+
+                            if isinstance(parsed_err, OpenRouterRateLimitError):
+                                last_error = parsed_err
+                                # Daily quota reached: do not retry, raise immediately
+                                if parsed_err.is_daily_limit:
+                                    raise parsed_err
+                                # Per-minute throttling: retry once only if Retry-After is short (<= 2.0s)
+                                if attempt == 0 and parsed_err.retry_after and parsed_err.retry_after <= 2.0:
+                                    await asyncio.sleep(parsed_err.retry_after)
+                                    continue
+                                break
+
+                            if attempt == 0:
+                                await asyncio.sleep(1.5)
+                                continue
+                            last_error = parsed_err
+                            break
+
+                        async for line in response.aiter_lines():
+                            line_clean = line.strip()
+                            if not line_clean:
+                                continue
+                            if line_clean.startswith("data: "):
+                                data_str = line_clean[6:].strip()
+                                if data_str == "[DONE]":
+                                    break
+                                try:
+                                    chunk_data = json.loads(data_str)
+                                except json.JSONDecodeError:
+                                    continue
+
+                                if "error" in chunk_data:
+                                    err_detail = chunk_data["error"].get(
+                                        "message", "OpenRouter stream error"
+                                    )
+                                    logger.error(
+                                        f"Error chunk from OpenRouter stream: {err_detail}"
+                                    )
+                                    raise OpenRouterError(err_detail)
+
+                                choices = chunk_data.get("choices", [])
+                                if choices:
+                                    delta = choices[0].get("delta", {})
+                                    content = delta.get("content")
+                                    finish_reason = choices[0].get("finish_reason")
+                                    if finish_reason:
+                                        self.last_finish_reason = finish_reason
+                                    actual_model = chunk_data.get("model") or model_name
+                                    self.last_model_used = actual_model
+                                    if content:
+                                        yielded_any = True
+                                        yield content
 
                     if yielded_any:
                         logger.info(
                             f"OpenRouter stream completed from {self.last_model_used}, finish_reason={self.last_finish_reason}"
                         )
                         return
-                    return
+                    break
 
                 except (httpx.TimeoutException, httpx.NetworkError) as net_err:
                     last_error = net_err
                     if yielded_any:
-                        # Partial stream already sent to client, cannot switch model midway
                         raise
                     logger.warning(
                         f"Network/timeout error in OpenRouter stream ({type(net_err).__name__}) on attempt {attempt + 1}"
@@ -432,14 +677,19 @@ class OpenRouterService:
                         await asyncio.sleep(1.5)
                         continue
                     break
-                except Exception as exc:
-                    if "authentication failed" in str(exc).lower():
+                except (OpenRouterAuthError, OpenRouterPaymentError):
+                    raise
+                except OpenRouterRateLimitError as rle:
+                    if rle.is_daily_limit:
                         raise
+                    last_error = rle
+                    break
+                except Exception as exc:
                     if yielded_any:
                         raise
                     last_error = exc
                     logger.warning(
-                        f"Error in OpenRouter stream with {model_name}: {exc}"
+                        f"Error in OpenRouter stream with {model_name}: {type(exc).__name__}: {exc}"
                     )
                     break
 

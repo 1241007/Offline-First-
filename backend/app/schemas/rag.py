@@ -22,6 +22,9 @@ class EvidenceOutcome(str, Enum):
     MISSING = "MISSING"
     RETRIEVAL_ERROR = "RETRIEVAL_ERROR"
     CORPUS_NOT_CONFIGURED = "CORPUS_NOT_CONFIGURED"
+    CROSS_CURRICULUM_MATCH = "CROSS_CURRICULUM_MATCH"
+    DEGRADED_KEYWORD_ONLY = "DEGRADED_KEYWORD_ONLY"
+    CURRICULUM_COVERAGE_INCOMPLETE = "CURRICULUM_COVERAGE_INCOMPLETE"
 
 
 class AppMode(str, Enum):
@@ -78,6 +81,9 @@ class RetrieveResponse(BaseModel):
     query_used: str = ""
     search_time_ms: Optional[float] = None
     error_detail: Optional[str] = None
+    suggested_class: Optional[str] = None
+    suggested_subject: Optional[str] = None
+    suggested_chapter: Optional[str] = None
 
 
 class RetrievalMissRecord(BaseModel):

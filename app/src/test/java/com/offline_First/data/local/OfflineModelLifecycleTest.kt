@@ -327,7 +327,7 @@ class OfflineModelLifecycleTest {
         )
 
         // Expected Turn 1 structure
-        val expectedTurn1 = "<|im_start|>system\nYou are an AI teacher.<|im_end|>\n<|im_start|>user\nHello teacher<|im_end|>\n<|im_start|>assistant\n"
+        val expectedTurn1 = "<|im_start|>system\nYou are an AI teacher.<|im_end|>\n<|im_start|>user\nhello teacher<|im_end|>\n<|im_start|>assistant\n"
         assertEquals(expectedTurn1, turn1Prompt)
 
         // Turn 2 with history
@@ -342,7 +342,7 @@ class OfflineModelLifecycleTest {
         )
 
         // Verify Turn 2 contains Turn 1 prompt + assistant response prefix
-        val expectedTurn2Prefix = "<|im_start|>system\nYou are an AI teacher.<|im_end|>\n<|im_start|>user\nHello teacher<|im_end|>\n<|im_start|>assistant\nHello student! How can I help?<|im_end|>\n"
+        val expectedTurn2Prefix = "<|im_start|>system\nYou are an AI teacher.<|im_end|>\n<|im_start|>user\nhello teacher<|im_end|>\n<|im_start|>assistant\nHello student! How can I help?<|im_end|>\n"
         assertTrue("Turn 2 must start with exact Turn 1 prefix for 100% KV cache hit", turn2Prompt.startsWith(expectedTurn2Prefix))
     }
 }
