@@ -39,6 +39,18 @@ interface AIRepository {
         clientMessageId: String? = null
     ): Flow<String>
 
+    fun streamMessage(
+        prompt: String,
+        sendTimestamp: Long
+    ): Flow<String> = streamMessage(prompt, null, null, sendTimestamp)
+
+    fun streamMessage(
+        prompt: String,
+        parentId: String?,
+        clientMessageId: String?,
+        sendTimestamp: Long
+    ): Flow<String> = streamMessage(prompt, parentId, clientMessageId)
+
     suspend fun stopGeneration(): Result<Unit>
     fun regenerateLastResponse(): Flow<String>
     fun editMessageAndRegenerate(messageId: String, newContent: String): Flow<String>

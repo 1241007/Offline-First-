@@ -30,7 +30,7 @@ open class E5EmbeddingService(
     private val readyOverride: Boolean? = null
 ) : AutoCloseable {
 
-    private val modelDir: File = modelDirParam ?: resolveDefaultModelDir(context)
+    val modelDir: File = modelDirParam ?: resolveDefaultModelDir(context)
 
     companion object {
         const val MODEL_ID = "intfloat/multilingual-e5-small"
@@ -125,6 +125,7 @@ open class E5EmbeddingService(
     private var ortSession: OrtSession? = null
     private var tokenizer: E5Tokenizer? = null
     private val initLock = Any()
+    private val inferenceLock = Any()
 
     /**
      * Checks if the quantized model and tokenizer files are downloaded and match SHA-256.
@@ -145,7 +146,9 @@ open class E5EmbeddingService(
         synchronized(initLock) {
             if (ortSession == null) {
                 val env = OrtEnvironment.getEnvironment()
-                val sessionOpts = OrtSession.SessionOptions()
+                val sessionOpts = OrtSession.SessionOptions().apply {
+                    setIntraOpNumThreads(2)
+                }
                 val session = env.createSession(modelFile.absolutePath, sessionOpts)
                 ortEnvironment = env
                 ortSession = session
@@ -172,7 +175,7 @@ open class E5EmbeddingService(
         runInference(prefixed)
     }
 
-    open fun runInference(text: String): FloatArray {
+    open fun runInference(text: String): FloatArray = synchronized(inferenceLock) {
         ensureSessionLoaded()
         val session = ortSession ?: throw IllegalStateException("OrtSession not initialized")
         val env = ortEnvironment ?: throw IllegalStateException("OrtEnvironment not initialized")
@@ -229,17 +232,35 @@ open class E5EmbeddingService(
         }
     }
 
+    /**
+     * Closes the active OrtSession and releases tokenizers without shutting down OrtEnvironment.
+     * Thread-safe with inference lock so active inference finishes before teardown.
+     */
+    open fun closeSessionOnly() {
+        synchronized(inferenceLock) {
+            synchronized(initLock) {
+                try {
+                    ortSession?.close()
+                } catch (_: Throwable) {}
+                ortSession = null
+                tokenizer = null
+            }
+        }
+    }
+
     override fun close() {
-        synchronized(initLock) {
-            try {
-                ortSession?.close()
-            } catch (_: Throwable) {}
-            ortSession = null
-            try {
-                ortEnvironment?.close()
-            } catch (_: Throwable) {}
-            ortEnvironment = null
-            tokenizer = null
+        synchronized(inferenceLock) {
+            synchronized(initLock) {
+                try {
+                    ortSession?.close()
+                } catch (_: Throwable) {}
+                ortSession = null
+                try {
+                    ortEnvironment?.close()
+                } catch (_: Throwable) {}
+                ortEnvironment = null
+                tokenizer = null
+            }
         }
     }
 }

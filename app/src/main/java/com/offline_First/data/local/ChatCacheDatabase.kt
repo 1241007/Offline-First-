@@ -1,6 +1,7 @@
 package com.offline_First.data.local
 
 import android.content.Context
+import android.util.Log
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.content.ContentValues
@@ -32,8 +33,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 
+private const val TAG = "ChatCacheDatabase"
 private const val DB_NAME = "edunova_chat_cache.db"
-private const val DB_VERSION = 5
+private const val DB_VERSION = 6
 
 data class LocalSavedCourse(
     val userId: String,
@@ -106,6 +108,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                 parent_id TEXT DEFAULT NULL,
                 created_at INTEGER NOT NULL,
                 sync_status TEXT NOT NULL DEFAULT 'synced',
+                action_type TEXT DEFAULT NULL,
                 FOREIGN KEY (conversation_id) REFERENCES local_conversations(id) ON DELETE CASCADE
             )
         """.trimIndent())
@@ -519,6 +522,30 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
             """.trimIndent())
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_saved_roadmaps_user ON local_saved_roadmaps(user_id, is_offline_ready)")
         }
+
+        if (oldVersion < 6) {
+            try {
+                if (!hasColumn(db, "local_messages", "action_type")) {
+                    db.execSQL("ALTER TABLE local_messages ADD COLUMN action_type TEXT DEFAULT NULL")
+                }
+            } catch (e: Exception) {
+                Log.e("ChatCacheDatabase", "Failed to migrate local_messages to v6 with action_type: ${e.message}", e)
+                throw e
+            }
+        }
+    }
+
+    private fun hasColumn(db: SQLiteDatabase, tableName: String, columnName: String): Boolean {
+        val cursor = db.rawQuery("PRAGMA table_info($tableName)", null)
+        cursor.use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx).equals(columnName, ignoreCase = true)) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -712,7 +739,8 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         content: String,
         createdAt: Long,
         parentId: String? = null,
-        syncStatus: String = "synced"
+        syncStatus: String = "synced",
+        actionType: String? = null
     ) {
         val values = ContentValues().apply {
             put("id", id)
@@ -723,6 +751,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
             put("parent_id", parentId)
             put("created_at", createdAt)
             put("sync_status", syncStatus)
+            put("action_type", actionType)
         }
         writableDatabase.insertWithOnConflict(
             "local_messages", null, values, SQLiteDatabase.CONFLICT_REPLACE
@@ -747,6 +776,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                     put("parent_id", msg.parentId)
                     put("created_at", msg.timestamp)
                     put("sync_status", msg.syncStatus)
+                    put("action_type", msg.actionType)
                 }
                 db.insertWithOnConflict("local_messages", null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
@@ -765,7 +795,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         val result = mutableListOf<ChatMessage>()
         val selectionArgs = mutableListOf<String>()
         val queryBuilder = StringBuilder(
-            "SELECT id, role, content, created_at, parent_id, sync_status FROM local_messages WHERE conversation_id = ? AND user_id = ?"
+            "SELECT id, role, content, created_at, parent_id, sync_status, action_type FROM local_messages WHERE conversation_id = ? AND user_id = ?"
         )
         selectionArgs.add(conversationId)
         selectionArgs.add(userId)
@@ -780,6 +810,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
 
         val cursor = readableDatabase.rawQuery(queryBuilder.toString(), selectionArgs.toTypedArray())
         cursor.use {
+            val hasActionType = it.columnCount > 6
             while (it.moveToNext()) {
                 result.add(
                     ChatMessage(
@@ -788,7 +819,8 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                         text = it.getString(2),
                         timestamp = it.getLong(3),
                         parentId = it.getString(4),
-                        syncStatus = it.getString(5).orEmpty()
+                        syncStatus = it.getString(5).orEmpty(),
+                        actionType = if (hasActionType) it.getString(6) else null
                     )
                 )
             }
@@ -800,10 +832,11 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
     fun getUnsyncedMessages(userId: String): List<Pair<ChatMessage, String>> {
         val result = mutableListOf<Pair<ChatMessage, String>>()
         val cursor = readableDatabase.rawQuery(
-            "SELECT id, role, content, created_at, parent_id, sync_status, conversation_id FROM local_messages WHERE user_id = ? AND sync_status = 'pending_sync' ORDER BY created_at ASC",
+            "SELECT id, role, content, created_at, parent_id, sync_status, conversation_id, action_type FROM local_messages WHERE user_id = ? AND sync_status = 'pending_sync' ORDER BY created_at ASC",
             arrayOf(userId)
         )
         cursor.use {
+            val hasActionType = it.columnCount > 7
             while (it.moveToNext()) {
                 val role = it.getString(1)
                 val msg = ChatMessage(
@@ -812,7 +845,8 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                     text = it.getString(2),
                     timestamp = it.getLong(3),
                     parentId = it.getString(4),
-                    syncStatus = it.getString(5).orEmpty()
+                    syncStatus = it.getString(5).orEmpty(),
+                    actionType = if (hasActionType) it.getString(7) else null
                 )
                 val convId = it.getString(6)
                 result.add(Pair(msg, convId))

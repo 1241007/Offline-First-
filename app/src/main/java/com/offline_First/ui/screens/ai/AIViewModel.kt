@@ -366,7 +366,7 @@ class AIViewModel(
         currentStreamingJob = viewModelScope.launch(coroutineContext) {
             try {
                 var firstTokenUi = false
-                aiRepository.streamMessage(promptToSend).collect {
+                aiRepository.streamMessage(promptToSend, sendTimestamp = sendTimestamp).collect {
                     if (!firstTokenUi) {
                         firstTokenUi = true
                         val uiReceived = com.offline_First.data.local.MonotonicClock.elapsedMillis()

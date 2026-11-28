@@ -215,12 +215,17 @@ class SupabaseRetrievalService:
 
         # Check embedding service credentials
         if not embedding_service.is_configured:
+            err_msg = (
+                "Embedding service is not configured: Local E5 model is initializing or downloading weights. Please retry in a moment."
+                if embedding_service.provider in ["local_e5", "onnx", "local"]
+                else "Embedding service is not configured with authorized credentials. Online retrieval requires EMBEDDING_API_KEY."
+            )
             return RetrieveResponse(
                 chunks=[],
                 evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
                 query_used=query,
                 search_time_ms=(time.perf_counter() - start_time) * 1000,
-                error_detail="Embedding service is not configured with authorized credentials. Online retrieval requires EMBEDDING_API_KEY."
+                error_detail=err_msg
             )
 
         try:

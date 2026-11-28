@@ -38,11 +38,21 @@ sealed class SyllabusSyncState {
  * the local SQLite database for offline RAG retrieval.
  */
 class SyllabusSyncRepository(
-    private val syncClient: SyllabusSyncClient,
+    val syncClient: SyllabusSyncClient,
     private val database: SyllabusDatabase
 ) {
     private val _syncState = MutableStateFlow<SyllabusSyncState>(SyllabusSyncState.Idle)
     val syncState: StateFlow<SyllabusSyncState> = _syncState.asStateFlow()
+
+    private fun normalizeGrade(grade: String): String {
+        val trimmed = grade.trim()
+        val digits = trimmed.filter { it.isDigit() }
+        return if (digits.isNotEmpty()) digits else trimmed.lowercase()
+    }
+
+    suspend fun getAvailablePacks(): List<com.offline_First.data.remote.SyllabusPackSummaryDto> = withContext(Dispatchers.IO) {
+        syncClient.fetchAvailablePacks()
+    }
 
     /**
      * Synchronizes a syllabus curriculum pack matching user's board, class grade, and subject.
@@ -59,7 +69,7 @@ class SyllabusSyncRepository(
             val packs = syncClient.fetchAvailablePacks()
             val matchedPack = packs.firstOrNull { p ->
                 p.board.equals(board.trim(), ignoreCase = true) &&
-                p.classGrade.equals(classGrade.trim(), ignoreCase = true) &&
+                normalizeGrade(p.classGrade) == normalizeGrade(classGrade) &&
                 p.subject.contains(subject.trim(), ignoreCase = true)
             }
 

@@ -100,7 +100,7 @@ class LocalE5EmbeddingService:
     def is_ready(self) -> bool:
         """Returns True if the quantized model and tokenizer are cached and verified."""
         try:
-            return self.ensure_quantized_model_cached()
+            return self.ensure_quantized_model_cached(download_if_missing=False)
         except Exception as e:
             logger.warning(f"Local E5 model readiness check failed: {e}")
             return False
@@ -127,22 +127,62 @@ class LocalE5EmbeddingService:
         """Returns True if the verified quantized ONNX session is active in memory."""
         return self._session is not None
 
-    def ensure_quantized_model_cached(self) -> bool:
+    def _download_file(self, url: str, destination: Path, expected_sha256: str) -> bool:
+        """Download artifact from URL and verify SHA-256."""
+        temp_dest = destination.with_suffix(".tmp")
+        try:
+            logger.info(f"Downloading required E5 artifact from {url} to {destination}...")
+            req = urllib.request.Request(url, headers={"User-Agent": "EduNova/1.0"})
+            with urllib.request.urlopen(req, timeout=120) as response, open(temp_dest, "wb") as out_file:
+                chunk_size = 1024 * 1024  # 1MB chunks
+                while True:
+                    chunk = response.read(chunk_size)
+                    if not chunk:
+                        break
+                    out_file.write(chunk)
+
+            if verify_file_sha256(temp_dest, expected_sha256):
+                temp_dest.replace(destination)
+                logger.info(f"Successfully downloaded and verified {destination.name}")
+                return True
+            else:
+                logger.error(f"Downloaded artifact {destination.name} failed SHA-256 verification.")
+                if temp_dest.exists():
+                    temp_dest.unlink()
+                return False
+        except Exception as e:
+            logger.error(f"Failed to download {destination.name} from {url}: {e}")
+            if temp_dest.exists():
+                temp_dest.unlink()
+            return False
+
+    def ensure_quantized_model_cached(self, download_if_missing: bool = False) -> bool:
         """
         Ensures that model_quantized.onnx and tokenizer.json exist in cache_dir
         and strictly match their verified SHA-256 checksums.
+        If missing and download_if_missing is True, downloads them automatically.
         """
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-        # Check model file
+        # Check / download model file
         if not verify_file_sha256(self.model_file, ONNX_QUANTIZED_SHA256):
-            logger.info("Quantized ONNX model missing or checksum mismatch in cache.")
-            return False
+            if download_if_missing:
+                logger.info("Quantized ONNX model missing from cache. Downloading from HuggingFace...")
+                if not self._download_file(ONNX_QUANTIZED_URL, self.model_file, ONNX_QUANTIZED_SHA256):
+                    return False
+            else:
+                logger.info("Quantized ONNX model missing or checksum mismatch in cache.")
+                return False
 
-        # Check tokenizer file
+        # Check / download tokenizer file
         if not verify_file_sha256(self.tokenizer_file, TOKENIZER_SHA256):
-            logger.info("Tokenizer missing or checksum mismatch in cache.")
-            return False
+            if download_if_missing:
+                logger.info("Tokenizer missing from cache. Downloading from HuggingFace...")
+                if not self._download_file(TOKENIZER_URL, self.tokenizer_file, TOKENIZER_SHA256):
+                    return False
+            else:
+                logger.info("Tokenizer missing or checksum mismatch in cache.")
+                return False
 
         return True
 
@@ -231,4 +271,32 @@ class LocalE5EmbeddingService:
             raise EmbeddingUnavailableError(f"ONNX inference failed: {exc}") from exc
 
 
+    def initialize(self, download_if_missing: bool = True) -> bool:
+        """
+        Pre-warms the local E5 service by ensuring the model files are cached
+        (optionally downloading if missing) and initializing the ONNX runtime session.
+        """
+        try:
+            if not self.ensure_quantized_model_cached(download_if_missing=download_if_missing):
+                return False
+            import onnxruntime as ort
+            import tokenizers
+            if self._session is None:
+                sess_options = ort.SessionOptions()
+                sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                self._session = ort.InferenceSession(str(self.model_file), sess_options, providers=["CPUExecutionProvider"])
+            if self._tokenizer is None:
+                self._tokenizer = tokenizers.Tokenizer.from_file(str(self.tokenizer_file))
+            return True
+        except Exception as exc:
+            logger.error(f"Failed to initialize LocalE5EmbeddingService: {exc}")
+            return False
+
+
 local_e5_service = LocalE5EmbeddingService()
+
+
+def get_local_e5_service() -> LocalE5EmbeddingService:
+    """Returns the singleton instance of LocalE5EmbeddingService."""
+    return local_e5_service
+

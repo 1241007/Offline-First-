@@ -476,10 +476,18 @@ class LocalAIRepository(
         prompt: String,
         parentId: String?,
         clientMessageId: String?
+    ): Flow<String> = streamMessage(prompt, parentId, clientMessageId, MonotonicClock.elapsedMillis())
+
+    override fun streamMessage(
+        prompt: String,
+        parentId: String?,
+        clientMessageId: String?,
+        sendTimestamp: Long
     ): Flow<String> = streamOfflineInference(
         systemPrompt = systemPromptFor(explanationMode.value),
         history = currentSession.value?.messages ?: emptyList(),
-        prompt = prompt
+        prompt = prompt,
+        sendTimestamp = sendTimestamp
     )
 
     override suspend fun stopGeneration(): Result<Unit> {

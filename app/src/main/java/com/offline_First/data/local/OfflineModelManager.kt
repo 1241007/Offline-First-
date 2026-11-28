@@ -182,16 +182,20 @@ class OfflineModelManager(
                 val promptProcTime = if (firstTokenReceived) tFirstToken - tInferenceStarted else 0L
                 val ttft = if (firstTokenReceived) tFirstToken - tInferenceStarted else 0L
 
-                logInfo(TAG, "OFFLINE_LATENCY: generation_completed, +${tCompleted - sendTimestamp}ms")
+                logInfo(TAG, "OFFLINE_LATENCY: generation_completed, +${tCompleted - sendTimestamp}ms from send_clicked")
                 logInfo(TAG, """
 OFFLINE_LATENCY:
-model_ready=+${timeToModelReady}ms
+send_clicked=0ms
+model_ready=+${tReady - sendTimestamp}ms (load_time=${timeToModelReady}ms)
+inference_started=+${tInferenceStarted - sendTimestamp}ms
 prompt_processing=+${promptProcTime}ms
-first_token=+${if (firstTokenReceived) tFirstToken - sendTimestamp else 0}ms
+first_token=+${if (firstTokenReceived) tFirstToken - sendTimestamp else 0}ms (TTFT=${ttft}ms)
 generation_complete=+${totalResponseTime}ms
-total=${totalResponseTime}ms
-                """.trimIndent())
-                logInfo(TAG, "OFFLINE_METRICS: message_number=$msgNum, prompt_chars=${userPrompt.length}, prompt_tokens=${userPrompt.length / 4}, context_tokens=${(userPrompt.length + history.sumOf { it.text.length }) / 4}, generated_tokens=$tokenCount, ttft_ms=$ttft, gen_time_ms=$tokenGenTime, tok_per_sec=%.2f".format(tokPerSec))
+total_elapsed=${totalResponseTime}ms
+tok_per_sec=%.2f
+                """.trimIndent().format(tokPerSec))
+                val totalPromptTokens = (systemPrompt.length + userPrompt.length + history.sumOf { it.text.length }) / 4
+                logInfo(TAG, "OFFLINE_METRICS: message_number=$msgNum, prompt_chars=${userPrompt.length}, prompt_tokens=${userPrompt.length / 4}, total_context_tokens=$totalPromptTokens, generated_tokens=$tokenCount, ttft_ms=$ttft, gen_time_ms=$tokenGenTime, tok_per_sec=%.2f".format(tokPerSec))
 
                 mutex.withLock {
                     generationActive = false

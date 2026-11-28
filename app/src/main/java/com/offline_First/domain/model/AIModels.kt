@@ -67,7 +67,8 @@ data class ChatMessage(
     val parentId: String? = null,
     val isEdited: Boolean = false,
     val syncStatus: String = "synced",
-    val citations: List<SourceCitation> = emptyList()
+    val citations: List<SourceCitation> = emptyList(),
+    val actionType: String? = null
 )
 
 /**

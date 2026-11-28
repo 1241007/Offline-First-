@@ -62,6 +62,18 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error during startup database auto-migration check: {e}", exc_info=True)
 
+    # Pre-cache or verify local E5 ONNX model for online RAG retrieval
+    try:
+        from app.services.local_e5_service import local_e5_service
+        logger.info("Verifying local E5 ONNX embedding model readiness...")
+        is_ready = await asyncio.to_thread(local_e5_service.ensure_quantized_model_cached, True)
+        if is_ready:
+            logger.info("✅ E5 ONNX embedding model verified and ready for online RAG retrieval.")
+        else:
+            logger.warning("⚠️ E5 ONNX embedding model could not be verified.")
+    except Exception as e:
+        logger.error(f"Error during E5 ONNX readiness check: {e}")
+
     yield
     from app.services.openrouter_service import openrouter_service
     await openrouter_service.close()

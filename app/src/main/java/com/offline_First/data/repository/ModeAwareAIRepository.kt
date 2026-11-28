@@ -66,6 +66,13 @@ class ModeAwareAIRepository(
         clientMessageId: String?
     ): Flow<String> = online.streamMessage(prompt, parentId, clientMessageId)
 
+    override fun streamMessage(
+        prompt: String,
+        parentId: String?,
+        clientMessageId: String?,
+        sendTimestamp: Long
+    ): Flow<String> = online.streamMessage(prompt, parentId, clientMessageId, sendTimestamp)
+
     override suspend fun stopGeneration(): Result<Unit> = online.stopGeneration()
 
     override fun regenerateLastResponse(): Flow<String> = online.regenerateLastResponse()

@@ -132,19 +132,18 @@ async def list_available_packs(
         if not profile.board or not profile.class_grade:
             return SyllabusPackListResponse(packs=[], total_count=0)
 
+        def norm_grade(g: Optional[str]) -> str:
+            if not g:
+                return ""
+            digits = "".join([c for c in g if c.isdigit()])
+            return digits if digits else g.lower().strip()
+
         # Strictly restrict to student's enrolled board and class grade
         filtered_packs = [
             p for p in packs
             if p.board.lower() == profile.board.lower()
-            and p.class_grade.lower() == profile.class_grade.lower()
+            and norm_grade(p.class_grade) == norm_grade(profile.class_grade)
         ]
-        # Further restrict if a specific subject is assigned to the student's profile
-        if profile.subject and profile.subject.strip():
-            subj_lower = profile.subject.strip().lower()
-            filtered_packs = [
-                p for p in filtered_packs
-                if p.subject.lower() in subj_lower or subj_lower in p.subject.lower()
-            ]
         packs = filtered_packs
     elif profile:
         # General mode or unconstrained profile: prioritize matching packs
@@ -183,20 +182,17 @@ def verify_pack_authorization(
             detail="Access forbidden: Curriculum profile metadata incomplete.",
         )
 
-    if board.lower() != p_board.lower() or class_grade.lower() != p_class.lower():
+    def norm_grade(g: Optional[str]) -> str:
+        if not g:
+            return ""
+        digits = "".join([c for c in g if c.isdigit()])
+        return digits if digits else g.lower().strip()
+
+    if board.lower() != p_board.lower() or norm_grade(class_grade) != norm_grade(p_class):
         raise HTTPException(
             status_code=403,
             detail=f"Access forbidden: Pack '{pack_id}' is outside your authorized curriculum profile ({p_board} Class {p_class}).",
         )
-
-    p_subject = getattr(profile, "subject", None)
-    if p_subject and p_subject.strip():
-        s_lower = p_subject.strip().lower()
-        if subject.lower() not in s_lower and s_lower not in subject.lower():
-            raise HTTPException(
-                status_code=403,
-                detail=f"Access forbidden: Pack subject '{subject}' is outside your authorized curriculum profile ({p_subject}).",
-            )
 
 
 @router.get("/packs/{pack_id}/manifest", response_model=SyllabusManifestResponse)

@@ -26,6 +26,22 @@ interface LLMProvider {
     ): Flow<String>
 
     /**
+     * Overload accepting an end-to-end monotonic timestamp origin for latency tracking.
+     */
+    fun streamInference(
+        prompt: String,
+        conversationId: String,
+        clientMessageId: String,
+        parentId: String?,
+        explanationMode: ExplanationMode,
+        history: List<ChatMessage>,
+        systemPrompt: String,
+        sendTimestamp: Long
+    ): Flow<String> = streamInference(
+        prompt, conversationId, clientMessageId, parentId, explanationMode, history, systemPrompt
+    )
+
+    /**
      * Immediately cancels or halts ongoing generation.
      */
     suspend fun stopInference()

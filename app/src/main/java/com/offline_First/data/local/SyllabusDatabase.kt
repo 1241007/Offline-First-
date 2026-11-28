@@ -15,7 +15,20 @@ private const val TAG = "SyllabusDatabase"
 private const val SYLLABUS_DB_NAME = "edunova_syllabus.db"
 // Bumped from version 1 to 2 to safely migrate away from unsupported SQLite FTS5 module
 // on Android and enable safe LIKE-based search plus 384-dimensional vector embeddings.
-private const val SYLLABUS_DB_VERSION = 2
+private const val SYLLABUS_DB_VERSION = 3
+
+/** Data class representing a locally installed syllabus pack record. */
+data class InstalledPackRecord(
+    val packId: String,
+    val board: String,
+    val classGrade: String,
+    val subject: String,
+    val academicYear: String? = "2026-27",
+    val corpusVersion: String? = "1.0",
+    val chunkCount: Int = 0,
+    val contentHash: String? = null,
+    val lastSyncedAt: Long = 0L
+)
 
 /** Data class for inserting or syncing syllabus chunks with precomputed embeddings. */
 data class SyllabusChunkRecord(
@@ -33,7 +46,8 @@ data class SyllabusChunkRecord(
     val contentHash: String? = null,
     val embedding: FloatArray? = null,
     val embeddingModel: String? = null,
-    val embeddingVersion: String? = null
+    val embeddingVersion: String? = null,
+    val packId: String? = null
 )
 
 /**
@@ -117,6 +131,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             CREATE TABLE IF NOT EXISTS $TABLE_CHUNKS (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 chunk_id TEXT UNIQUE NOT NULL,
+                pack_id TEXT,
                 board TEXT NOT NULL,
                 class_grade TEXT NOT NULL,
                 subject TEXT NOT NULL,
@@ -161,8 +176,22 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_subject ON $TABLE_CHUNKS(subject)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_chapter ON $TABLE_CHUNKS(chapter_title)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_chunk_id ON $TABLE_CHUNKS(chunk_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_pack_id ON $TABLE_CHUNKS(pack_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_hash ON $TABLE_CHUNKS(content_hash)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sp_pack_id ON $TABLE_PACKS(pack_id)")
+    }
+
+    private fun hasColumn(db: SQLiteDatabase, tableName: String, columnName: String): Boolean {
+        val cursor = db.rawQuery("PRAGMA table_info($tableName)", null)
+        cursor.use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx).equals(columnName, ignoreCase = true)) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -221,6 +250,36 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
 
             // 4. Ensure indexes exist
             createIndexes(db)
+        }
+
+        if (oldVersion < 3) {
+            try {
+                if (!hasColumn(db, TABLE_CHUNKS, "pack_id")) {
+                    db.execSQL("ALTER TABLE $TABLE_CHUNKS ADD COLUMN pack_id TEXT DEFAULT NULL")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_pack_id ON $TABLE_CHUNKS(pack_id)")
+                }
+                // Backfill existing chunks only when exactly one installed pack matches (board, class_grade, subject)
+                db.execSQL("""
+                    UPDATE $TABLE_CHUNKS
+                    SET pack_id = (
+                        SELECT sp.pack_id FROM $TABLE_PACKS sp
+                        WHERE sp.board = $TABLE_CHUNKS.board
+                          AND sp.class_grade = $TABLE_CHUNKS.class_grade
+                          AND sp.subject = $TABLE_CHUNKS.subject
+                    )
+                    WHERE pack_id IS NULL
+                      AND (
+                        SELECT COUNT(*) FROM $TABLE_PACKS sp
+                        WHERE sp.board = $TABLE_CHUNKS.board
+                          AND sp.class_grade = $TABLE_CHUNKS.class_grade
+                          AND sp.subject = $TABLE_CHUNKS.subject
+                      ) = 1
+                """.trimIndent())
+                Log.i(TAG, "Successfully migrated $TABLE_CHUNKS to v3 with pack_id and unambiguous backfill")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to migrate $TABLE_CHUNKS to v3: ${e.message}", e)
+                throw e
+            }
         }
     }
 
@@ -481,17 +540,34 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            // 1. Delete previous chunks for this specific curriculum pack
-            db.delete(
+            // 1. Delete previous chunks for this exact pack_id
+            val deletedByPackId = db.delete(
                 TABLE_CHUNKS,
-                "board = ? AND class_grade = ? AND subject = ?",
-                arrayOf(board, classGrade, subject)
+                "pack_id = ?",
+                arrayOf(packId)
             )
 
-            // 2. Insert all new staged records
+            // If no chunks were tagged with this pack_id (e.g. legacy records),
+            // verify that ownership is unambiguous before deleting by board/class/subject
+            if (deletedByPackId == 0) {
+                val matchingPacksCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM $TABLE_PACKS WHERE board = ? AND class_grade = ? AND subject = ?",
+                    arrayOf(board, classGrade, subject)
+                ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                if (matchingPacksCount <= 1) {
+                    db.delete(
+                        TABLE_CHUNKS,
+                        "pack_id IS NULL AND board = ? AND class_grade = ? AND subject = ?",
+                        arrayOf(board, classGrade, subject)
+                    )
+                }
+            }
+
+            // 2. Insert all new staged records tagged with the exact pack_id
             for (rec in records) {
                 val cv = ContentValues().apply {
                     put("chunk_id", rec.chunkId)
+                    put("pack_id", packId)
                     put("board", rec.board)
                     put("class_grade", rec.classGrade)
                     put("subject", rec.subject)
@@ -536,6 +612,130 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             Log.i(TAG, "Atomically replaced pack '$packId' with ${records.size} chunks (hash: $contentHash)")
         } finally {
             db.endTransaction()
+        }
+    }
+
+    /**
+     * Safely and atomically deletes a single syllabus pack and its associated chunks,
+     * strictly preserving all other packs, chat history, user memories, and model files.
+     */
+    open fun deletePack(packId: String): Boolean {
+        val db = writableDatabase
+        val cursor = db.rawQuery(
+            "SELECT board, class_grade, subject FROM $TABLE_PACKS WHERE pack_id = ?",
+            arrayOf(packId)
+        )
+        val packInfo = cursor.use { c ->
+            if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getString(2)) else null
+        } ?: return false
+
+        db.beginTransaction()
+        try {
+            // Delete chunks tagged with this pack_id
+            db.delete(TABLE_CHUNKS, "pack_id = ?", arrayOf(packId))
+
+            // If legacy chunks with null pack_id exist, delete only if unambiguous
+            val matchingPacksCount = db.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_PACKS WHERE board = ? AND class_grade = ? AND subject = ?",
+                arrayOf(packInfo.first, packInfo.second, packInfo.third)
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (matchingPacksCount <= 1) {
+                db.delete(
+                    TABLE_CHUNKS,
+                    "pack_id IS NULL AND board = ? AND class_grade = ? AND subject = ?",
+                    arrayOf(packInfo.first, packInfo.second, packInfo.third)
+                )
+            }
+
+            // Delete pack metadata
+            db.delete(TABLE_PACKS, "pack_id = ?", arrayOf(packId))
+            db.setTransactionSuccessful()
+            Log.i(TAG, "Safely deleted syllabus pack '$packId' and its associated chunks")
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Returns all locally installed syllabus packs.
+     */
+    open fun getInstalledPacks(): List<InstalledPackRecord> {
+        val db = readableDatabase
+        val cursor = db.rawQuery(
+            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at FROM $TABLE_PACKS ORDER BY board, class_grade, subject",
+            null
+        )
+        val list = mutableListOf<InstalledPackRecord>()
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    InstalledPackRecord(
+                        packId = c.getString(0),
+                        board = c.getString(1),
+                        classGrade = c.getString(2),
+                        subject = c.getString(3),
+                        academicYear = c.getString(4),
+                        corpusVersion = c.getString(5),
+                        chunkCount = c.getInt(6),
+                        contentHash = c.getString(7),
+                        lastSyncedAt = c.getLong(8)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    /**
+     * Retrieves an installed pack by its unique pack_id.
+     */
+    open fun getInstalledPack(packId: String): InstalledPackRecord? {
+        val db = readableDatabase
+        val cursor = db.rawQuery(
+            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at FROM $TABLE_PACKS WHERE pack_id = ?",
+            arrayOf(packId)
+        )
+        return cursor.use { c ->
+            if (c.moveToFirst()) {
+                InstalledPackRecord(
+                    packId = c.getString(0),
+                    board = c.getString(1),
+                    classGrade = c.getString(2),
+                    subject = c.getString(3),
+                    academicYear = c.getString(4),
+                    corpusVersion = c.getString(5),
+                    chunkCount = c.getInt(6),
+                    contentHash = c.getString(7),
+                    lastSyncedAt = c.getLong(8)
+                )
+            } else null
+        }
+    }
+
+    /**
+     * Retrieves an installed pack matching exact board, class grade, and subject.
+     */
+    open fun getInstalledPack(board: String, classGrade: String, subject: String): InstalledPackRecord? {
+        val db = readableDatabase
+        val cursor = db.rawQuery(
+            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at FROM $TABLE_PACKS WHERE board = ? AND class_grade = ? AND subject = ?",
+            arrayOf(board.trim(), classGrade.trim(), subject.trim())
+        )
+        return cursor.use { c ->
+            if (c.moveToFirst()) {
+                InstalledPackRecord(
+                    packId = c.getString(0),
+                    board = c.getString(1),
+                    classGrade = c.getString(2),
+                    subject = c.getString(3),
+                    academicYear = c.getString(4),
+                    corpusVersion = c.getString(5),
+                    chunkCount = c.getInt(6),
+                    contentHash = c.getString(7),
+                    lastSyncedAt = c.getLong(8)
+                )
+            } else null
         }
     }
 
@@ -885,15 +1085,21 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         subject: String? = null,
         limit: Int = 5
     ): List<RetrievedChunk> {
+        val tKwStart = System.currentTimeMillis()
         val keywordResults = searchChunks(query, board, classGrade, subject, limit = limit * 2)
+        val kwDuration = System.currentTimeMillis() - tKwStart
 
         if (queryEmbedding == null || queryEmbedding.isEmpty()) {
+            android.util.Log.i("SyllabusDatabase", "OFFLINE_LATENCY: sqlite_keyword_completed, time=${kwDuration}ms, count=${keywordResults.size}")
             return keywordResults.take(limit).mapIndexed { idx, chunk ->
                 chunk.copy(sparseRank = idx + 1)
             }
         }
 
+        val tVecStart = System.currentTimeMillis()
         val vectorResults = searchByVector(queryEmbedding, board, classGrade, subject, limit = limit * 2)
+        val vecDuration = System.currentTimeMillis() - tVecStart
+        android.util.Log.i("SyllabusDatabase", "OFFLINE_LATENCY: sqlite_retrieval_breakdown: keyword=${kwDuration}ms (${keywordResults.size} matches), vector=${vecDuration}ms (${vectorResults.size} matches)")
         if (vectorResults.isEmpty()) {
             return keywordResults.take(limit).mapIndexed { idx, chunk ->
                 chunk.copy(sparseRank = idx + 1)

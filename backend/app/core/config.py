@@ -71,11 +71,11 @@ class Settings(BaseSettings):
     embedding_base_url: str = "https://api.openai.com/v1"
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_dimensions: int = 384
-    embedding_timeout_seconds: float = 3.0
+    embedding_timeout_seconds: float = 8.0
     embedding_query_prefix: str = "query: "
     embedding_passage_prefix: str = "passage: "
     router_timeout_seconds: float = 2.0
-    retrieval_timeout_seconds: float = 3.0
+    retrieval_timeout_seconds: float = 12.0
 
     @field_validator("openrouter_api_key", mode="before")
     @classmethod

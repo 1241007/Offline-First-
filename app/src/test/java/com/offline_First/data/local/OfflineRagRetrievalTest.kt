@@ -198,7 +198,7 @@ class OfflineRagRetrievalTest {
         // Table names must use standard syllabus_chunks and syllabus_packs
         assertEquals("syllabus_chunks", SyllabusDatabase.TABLE_CHUNKS)
         assertEquals("syllabus_packs", SyllabusDatabase.TABLE_PACKS)
-        assertEquals(2, SyllabusDatabase.DATABASE_VERSION)
+        assertEquals(3, SyllabusDatabase.DATABASE_VERSION)
     }
 
     // ==============================================================================

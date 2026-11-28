@@ -417,10 +417,9 @@ class OfflineChatEndToEndTest {
             subject = "Science"
         )
 
-        val delegate = FakeLocalAIRepository(
-            initialConnectionMode = ConnectionMode.OFFLINE,
-            initialExplanationMode = ExplanationMode.GENERAL
-        )
+        val delegate = LocalAIRepository()
+        delegate.setConnectionMode(ConnectionMode.OFFLINE)
+        delegate.setExplanationMode(ExplanationMode.GENERAL)
 
         // Class 12 pack is downloaded, but Class 10 is NOT downloaded (coverageComplete = false)
         val fakeRepo = ConfigurableOfflineSyllabusRepository(

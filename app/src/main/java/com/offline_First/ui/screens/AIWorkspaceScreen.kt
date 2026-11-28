@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
@@ -124,12 +126,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.offline_First.domain.model.ChatMessage
 import com.offline_First.domain.model.ChatSession
 import com.offline_First.domain.model.ConnectionMode
+import com.offline_First.domain.model.EducationMode
 import com.offline_First.domain.model.ExplanationMode
 import com.offline_First.domain.model.OfflineAIStatus
 import com.offline_First.domain.model.UserMemoryItem
 import com.offline_First.ui.components.LazyListPrefetchEffect
 import com.offline_First.ui.screens.ai.AIScreen
 import com.offline_First.ui.screens.ai.AIViewModel
+import com.offline_First.ui.screens.ai.EmbeddingModelStatus
+import com.offline_First.ui.screens.ai.StudentEmbeddingUiState
+import com.offline_First.ui.screens.ai.StudentOfflineResourcesViewModel
+import com.offline_First.ui.screens.ai.StudentSyllabusUiState
+import com.offline_First.ui.screens.ai.SyllabusStatus
 import com.offline_First.ui.theme.EduNovaAccent
 import com.offline_First.ui.theme.EduNovaBackground
 import com.offline_First.ui.theme.EduNovaBorder
@@ -152,7 +160,8 @@ fun AIWorkspaceScreen(
     openToolsOnStart: Boolean = false,
     viewModel: AIViewModel = viewModel(
         factory = AIViewModel.provideFactory(LocalContext.current.applicationContext as Application)
-    )
+    ),
+    studentResourcesViewModel: StudentOfflineResourcesViewModel? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -160,6 +169,20 @@ fun AIWorkspaceScreen(
         initialValue = if (uiState.isDrawerOpen) DrawerValue.Open else DrawerValue.Closed
     )
     val coroutineScope = rememberCoroutineScope()
+
+    val profile = remember {
+        try { com.offline_First.data.AppContainer.profileRepository.currentProfile } catch (_: Throwable) { null }
+    }
+    val isActuallyStudent = (profile?.educationMode == EducationMode.SCHOOL) || (profile == null && isClass912Student)
+
+    val effectiveStudentViewModel: StudentOfflineResourcesViewModel? = if (isActuallyStudent) {
+        studentResourcesViewModel ?: viewModel()
+    } else {
+        null
+    }
+
+    val syllabusUiState by (effectiveStudentViewModel?.syllabusUiState?.collectAsState() ?: remember { mutableStateOf(StudentSyllabusUiState()) })
+    val embeddingUiState by (effectiveStudentViewModel?.embeddingUiState?.collectAsState() ?: remember { mutableStateOf(StudentEmbeddingUiState()) })
 
     LaunchedEffect(uiState.errorMessage) {
         uiState.errorMessage?.let {
@@ -320,6 +343,14 @@ fun AIWorkspaceScreen(
                             downloadProgress = uiState.downloadProgress,
                             downloadSize = uiState.downloadSize,
                             estimatedTimeRemaining = uiState.estimatedTimeRemaining,
+                            isStudentMode = isActuallyStudent,
+                            syllabusUiState = syllabusUiState,
+                            embeddingUiState = embeddingUiState,
+                            onSelectSubject = { effectiveStudentViewModel?.selectSubject(it) },
+                            onDownloadSyllabus = { effectiveStudentViewModel?.downloadSyllabus() },
+                            onDeleteSyllabus = { effectiveStudentViewModel?.deleteSyllabus() },
+                            onDownloadEmbeddingModel = { effectiveStudentViewModel?.downloadEmbeddingModel() },
+                            onDeleteEmbeddingModel = { effectiveStudentViewModel?.deleteEmbeddingModel() },
                             onBack = {
                                 val destination = if (uiState.previousScreen == AIScreen.CHAT || uiState.currentSession != null) AIScreen.CHAT else AIScreen.LANDING
                                 viewModel.setScreen(destination)
@@ -685,8 +716,95 @@ private fun AISettingsScreenView(
     onSelectExplanationMode: (ExplanationMode) -> Unit,
     onSetupOfflineAI: () -> Unit,
     onOpenDownloadState: () -> Unit,
-    onRequestDeleteOfflineAI: () -> Unit
+    onRequestDeleteOfflineAI: () -> Unit,
+    isStudentMode: Boolean = false,
+    syllabusUiState: StudentSyllabusUiState = StudentSyllabusUiState(),
+    embeddingUiState: StudentEmbeddingUiState = StudentEmbeddingUiState(),
+    onSelectSubject: (String) -> Unit = {},
+    onDownloadSyllabus: () -> Unit = {},
+    onDeleteSyllabus: () -> Unit = {},
+    onDownloadEmbeddingModel: () -> Unit = {},
+    onDeleteEmbeddingModel: () -> Unit = {}
 ) {
+    var showDeleteSyllabusDialog by remember { mutableStateOf(false) }
+    var showDeleteEmbeddingDialog by remember { mutableStateOf(false) }
+
+    if (showDeleteSyllabusDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteSyllabusDialog = false },
+            title = {
+                Text(
+                    text = "Delete Syllabus?",
+                    fontWeight = FontWeight.Bold,
+                    color = EduNovaTextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "This will remove the downloaded syllabus from this device. You can download it again when internet is available.",
+                    color = EduNovaTextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteSyllabusDialog = false
+                        onDeleteSyllabus()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSyllabusDialog = false }) {
+                    Text("Cancel", color = EduNovaTextPrimary)
+                }
+            },
+            containerColor = EduNovaSurface,
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+
+    if (showDeleteEmbeddingDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteEmbeddingDialog = false },
+            title = {
+                Text(
+                    text = "Delete Embedding Model?",
+                    fontWeight = FontWeight.Bold,
+                    color = EduNovaTextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes the local embedding model and tokenizer. Offline semantic syllabus search will be unavailable until they are downloaded again.",
+                    color = EduNovaTextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteEmbeddingDialog = false
+                        onDeleteEmbeddingModel()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteEmbeddingDialog = false }) {
+                    Text("Cancel", color = EduNovaTextPrimary)
+                }
+            },
+            containerColor = EduNovaSurface,
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+
     Scaffold(
         containerColor = EduNovaBackground,
         contentWindowInsets = WindowInsets(0),
@@ -908,6 +1026,355 @@ private fun AISettingsScreenView(
                                     Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Delete Offline AI", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isStudentMode) {
+                HorizontalDivider(color = EduNovaBorder)
+
+                // SECTION 4: Offline Syllabus
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Offline Syllabus",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = EduNovaTextPrimary
+                            )
+                            Text(
+                                text = "Curriculum for ${syllabusUiState.board} Class ${syllabusUiState.classGrade}",
+                                fontSize = 12.sp,
+                                color = EduNovaTextSecondary
+                            )
+                        }
+                    }
+
+                    // Subject selector chips
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
+                        items(syllabusUiState.availableSubjects) { subject ->
+                            val isSelected = subject == syllabusUiState.selectedSubject
+                            Surface(
+                                color = if (isSelected) EduNovaPrimary else EduNovaSurface,
+                                shape = RoundedCornerShape(20.dp),
+                                border = BorderStroke(1.dp, if (isSelected) EduNovaPrimary else EduNovaBorder),
+                                modifier = Modifier.clickable { onSelectSubject(subject) }
+                            ) {
+                                Text(
+                                    text = subject,
+                                    color = if (isSelected) Color.White else EduNovaTextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, EduNovaBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${syllabusUiState.selectedSubject} Syllabus",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EduNovaTextPrimary
+                                )
+                                when (syllabusUiState.status) {
+                                    SyllabusStatus.DOWNLOADED -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = EduNovaSuccess,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Ready",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = EduNovaSuccess
+                                            )
+                                        }
+                                    }
+                                    SyllabusStatus.DOWNLOADING -> {
+                                        Text(
+                                            text = "Downloading...",
+                                            fontSize = 13.sp,
+                                            color = EduNovaPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    SyllabusStatus.UPDATE_AVAILABLE -> {
+                                        Text(
+                                            text = "Update available",
+                                            fontSize = 13.sp,
+                                            color = EduNovaPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    SyllabusStatus.FAILED -> {
+                                        Text(
+                                            text = "Failed",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    SyllabusStatus.NOT_DOWNLOADED -> {
+                                        Text(
+                                            text = "Not downloaded",
+                                            fontSize = 13.sp,
+                                            color = EduNovaTextSecondary
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (syllabusUiState.status == SyllabusStatus.DOWNLOADING) {
+                                LinearProgressIndicator(
+                                    progress = { syllabusUiState.progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                    color = EduNovaPrimary,
+                                    trackColor = EduNovaBorder
+                                )
+                                Text(
+                                    text = syllabusUiState.statusMessage,
+                                    fontSize = 12.sp,
+                                    color = EduNovaTextSecondary
+                                )
+                            } else if (syllabusUiState.status == SyllabusStatus.DOWNLOADED) {
+                                Text(
+                                    text = "${syllabusUiState.chunkCount} curriculum chunks ready for offline retrieval.",
+                                    fontSize = 13.sp,
+                                    color = EduNovaTextSecondary
+                                )
+                                OutlinedButton(
+                                    onClick = { showDeleteSyllabusDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Delete Syllabus", fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                if (syllabusUiState.status == SyllabusStatus.FAILED) {
+                                    Text(
+                                        text = syllabusUiState.statusMessage,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Download NCERT/CBSE curriculum materials to enable offline factual answers and citations.",
+                                        fontSize = 13.sp,
+                                        color = EduNovaTextSecondary
+                                    )
+                                }
+                                Button(
+                                    onClick = onDownloadSyllabus,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = EduNovaPrimary),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (syllabusUiState.status == SyllabusStatus.FAILED) "Retry Download" else "Download Syllabus",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = EduNovaBorder)
+
+                // SECTION 5: Embedding Model
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column {
+                        Text(
+                            text = "Embedding Model",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = EduNovaTextPrimary
+                        )
+                        Text(
+                            text = "Multilingual E5 Small (ONNX Runtime) for on-device semantic search",
+                            fontSize = 12.sp,
+                            color = EduNovaTextSecondary
+                        )
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, EduNovaBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "intfloat/multilingual-e5-small",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EduNovaTextPrimary
+                                    )
+                                    Text(
+                                        text = "384-dim quantized ONNX + tokenizer (~129 MB)",
+                                        fontSize = 12.sp,
+                                        color = EduNovaTextSecondary
+                                    )
+                                }
+                                when (embeddingUiState.status) {
+                                    EmbeddingModelStatus.READY -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = EduNovaSuccess,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Ready",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = EduNovaSuccess
+                                            )
+                                        }
+                                    }
+                                    EmbeddingModelStatus.DOWNLOADING -> {
+                                        Text(
+                                            text = "${embeddingUiState.progress}%",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EduNovaPrimary
+                                        )
+                                    }
+                                    EmbeddingModelStatus.FAILED -> {
+                                        Text(
+                                            text = "Failed",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    EmbeddingModelStatus.NOT_DOWNLOADED -> {
+                                        Text(
+                                            text = "Not downloaded",
+                                            fontSize = 13.sp,
+                                            color = EduNovaTextSecondary
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (embeddingUiState.status == EmbeddingModelStatus.DOWNLOADING) {
+                                LinearProgressIndicator(
+                                    progress = { embeddingUiState.progress / 100f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                    color = EduNovaPrimary,
+                                    trackColor = EduNovaBorder
+                                )
+                                Text(
+                                    text = embeddingUiState.stage.ifBlank { "Downloading model artifacts..." },
+                                    fontSize = 12.sp,
+                                    color = EduNovaTextSecondary
+                                )
+                            } else if (embeddingUiState.status == EmbeddingModelStatus.READY) {
+                                Text(
+                                    text = "Model and tokenizer verified. Ready for offline semantic vector search.",
+                                    fontSize = 13.sp,
+                                    color = EduNovaTextSecondary
+                                )
+                                OutlinedButton(
+                                    onClick = { showDeleteEmbeddingDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Delete Embedding Model", fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                if (embeddingUiState.status == EmbeddingModelStatus.FAILED) {
+                                    Text(
+                                        text = embeddingUiState.statusMessage,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Required for offline semantic ranking and curriculum search.",
+                                        fontSize = 13.sp,
+                                        color = EduNovaTextSecondary
+                                    )
+                                }
+                                Button(
+                                    onClick = onDownloadEmbeddingModel,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = EduNovaPrimary),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (embeddingUiState.status == EmbeddingModelStatus.FAILED) "Retry Download" else "Download Embedding Model",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
@@ -1262,7 +1729,9 @@ private fun CleanChatScreenView(
                             "EduNova AI",
                             fontWeight = FontWeight.Bold,
                             color = EduNovaTextPrimary,
-                            fontSize = 19.sp
+                            fontSize = 19.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         // Small subtle chip for currently selected explanation mode
                         Surface(
@@ -1275,6 +1744,8 @@ private fun CleanChatScreenView(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = EduNovaPrimary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
@@ -1415,7 +1886,12 @@ private fun CleanChatScreenView(
                         ChatBubbleItem(
                             message = message,
                             onEdit = { onEditMessage(message.id, message.text) },
-                            onRegenerate = onRegenerate
+                            onRegenerate = onRegenerate,
+                            onActionClick = { actionType ->
+                                if (actionType == "DOWNLOAD_SYLLABUS") {
+                                    onOpenSettings()
+                                }
+                            }
                         )
                     }
 
@@ -1535,7 +2011,8 @@ private fun CleanChatScreenView(
 private fun ChatBubbleItem(
     message: ChatMessage,
     onEdit: (() -> Unit)? = null,
-    onRegenerate: (() -> Unit)? = null
+    onRegenerate: (() -> Unit)? = null,
+    onActionClick: ((String) -> Unit)? = null
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1580,6 +2057,29 @@ private fun ChatBubbleItem(
                             fontSize = 11.sp,
                             color = EduNovaPrimary,
                             modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                        )
+                    }
+                }
+                if (!message.fromUser && message.actionType == "DOWNLOAD_SYLLABUS") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = { onActionClick?.invoke("DOWNLOAD_SYLLABUS") },
+                        colors = ButtonDefaults.buttonColors(containerColor = EduNovaPrimary),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Download Syllabus",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }

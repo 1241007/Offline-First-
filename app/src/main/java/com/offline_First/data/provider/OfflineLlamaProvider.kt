@@ -23,10 +23,25 @@ class OfflineLlamaProvider(
         explanationMode: ExplanationMode,
         history: List<ChatMessage>,
         systemPrompt: String
+    ): Flow<String> = streamInference(
+        prompt, conversationId, clientMessageId, parentId, explanationMode, history, systemPrompt,
+        com.offline_First.data.local.MonotonicClock.elapsedMillis()
+    )
+
+    override fun streamInference(
+        prompt: String,
+        conversationId: String,
+        clientMessageId: String,
+        parentId: String?,
+        explanationMode: ExplanationMode,
+        history: List<ChatMessage>,
+        systemPrompt: String,
+        sendTimestamp: Long
     ): Flow<String> = localAIRepository.streamOfflineInference(
         systemPrompt = systemPrompt,
         history = history,
-        prompt = prompt
+        prompt = prompt,
+        sendTimestamp = sendTimestamp
     )
 
     override suspend fun stopInference() {

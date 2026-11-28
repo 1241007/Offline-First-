@@ -73,8 +73,14 @@ jlong native_load_model(JNIEnv * env, jobject, jstring model_path) {
     llama_context_params context_params = llama_context_default_params();
     context_params.n_ctx = 2048;
     context_params.n_batch = 512;
-    context_params.n_ubatch = 512;
+    context_params.n_ubatch = 256;
     context_params.no_perf = true;
+
+    const int32_t hardware_concurrency = static_cast<int32_t>(std::thread::hardware_concurrency());
+    const int32_t decode_threads = std::max(1, std::min(4, hardware_concurrency));
+    const int32_t batch_threads = std::max(1, std::min(8, hardware_concurrency));
+    context_params.n_threads = decode_threads;
+    context_params.n_threads_batch = batch_threads;
     handle->context = llama_init_from_model(handle->model, context_params);
 
     if (handle->context == nullptr) {
@@ -83,8 +89,7 @@ jlong native_load_model(JNIEnv * env, jobject, jstring model_path) {
         return 0;
     }
 
-    const int32_t threads = std::max(1, std::min(4, static_cast<int32_t>(std::thread::hardware_concurrency())));
-    llama_set_n_threads(handle->context, threads, threads);
+    llama_set_n_threads(handle->context, decode_threads, batch_threads);
     llama_sampler_chain_params sampler_params = llama_sampler_chain_default_params();
     handle->sampler = llama_sampler_chain_init(sampler_params);
     llama_sampler_chain_add(handle->sampler, llama_sampler_init_greedy());
@@ -212,7 +217,7 @@ jstring native_generate_stream(
     const int32_t evaluated_tokens = token_count - static_cast<int32_t>(common_prefix);
 
     for (int32_t offset = static_cast<int32_t>(common_prefix); offset < token_count;) {
-        const int32_t chunk_size = std::min(512, token_count - offset);
+        const int32_t chunk_size = std::min(256, token_count - offset);
         batch_set_tokens(batch.get(), tokens.data() + offset, chunk_size, position);
         if (llama_process(handle->context, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
             llama_memory_clear(llama_get_memory(handle->context), true);

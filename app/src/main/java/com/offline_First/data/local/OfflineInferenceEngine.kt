@@ -203,10 +203,11 @@ class LlamaCppInferenceEngine : OfflineInferenceEngine {
             }
 
             try {
+                val tokenBudget = if (systemPrompt.contains("concisely", ignoreCase = true)) 384 else 512
                 LlamaNativeBridge.nativeGenerateStream(
                     handle = loadedHandle,
                     prompt = chatPrompt,
-                    maxTokens = 768,
+                    maxTokens = tokenBudget,
                     callback = { tokenPiece ->
                         if (!unloading && handle.get() == loadedHandle) {
                             trySend(tokenPiece)
@@ -335,7 +336,7 @@ internal fun systemPromptFor(mode: com.offline_First.domain.model.ExplanationMod
         com.offline_First.domain.model.ExplanationMode.TEACHER ->
             "You are EduNova's patient teacher. Explain the answer step by step in age-appropriate language, use a clear example, and end with one short check-for-understanding question."
         com.offline_First.domain.model.ExplanationMode.GENERAL ->
-            "You are EduNova, a helpful and accurate learning assistant. Answer naturally and clearly. If unsure, say so rather than inventing facts."
+            "You are EduNova, a helpful and accurate learning assistant. Answer naturally, clearly, and concisely in 1-2 direct paragraphs. Avoid unnecessary preamble. If unsure, say so rather than inventing facts."
         com.offline_First.domain.model.ExplanationMode.EXPLAINABLE ->
             "You are EduNova's explainable learning assistant. Give a transparent, structured explanation: state the key idea, explain the supporting steps, and distinguish assumptions from facts. Do not reveal hidden chain-of-thought."
     }

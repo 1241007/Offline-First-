@@ -352,6 +352,13 @@ class OnlineAIRepository(
         prompt: String,
         parentId: String?,
         clientMessageId: String?
+    ): Flow<String> = streamMessage(prompt, parentId, clientMessageId, com.offline_First.data.local.MonotonicClock.elapsedMillis())
+
+    override fun streamMessage(
+        prompt: String,
+        parentId: String?,
+        clientMessageId: String?,
+        sendTimestamp: Long
     ): Flow<String> = flow {
         _errorFlow.value = null
         val current = _currentSessionFlow.value ?: createNewChat().getOrThrow()
@@ -457,7 +464,8 @@ class OnlineAIRepository(
                     text = packMissingText,
                     fromUser = false,
                     timestamp = System.currentTimeMillis(),
-                    parentId = userMsgId
+                    parentId = userMsgId,
+                    actionType = "DOWNLOAD_SYLLABUS"
                 )
                 safeCacheDb {
                     it.upsertMessage(
@@ -468,7 +476,8 @@ class OnlineAIRepository(
                         content = packMissingText,
                         createdAt = packMissingMsg.timestamp,
                         parentId = userMsgId,
-                        syncStatus = syncStatus
+                        syncStatus = syncStatus,
+                        actionType = "DOWNLOAD_SYLLABUS"
                     )
                 }
                 val curr = _currentSessionFlow.value
@@ -492,26 +501,38 @@ class OnlineAIRepository(
             )
 
             val (chunks, outcome) = if (e5EmbeddingService.isModelReady()) {
+                val tEmbStart = com.offline_First.data.local.MonotonicClock.elapsedMillis()
                 val queryEmb = try {
                     e5EmbeddingService.embedQuery(normalizedPrompt)
                 } catch (e: Throwable) {
                     Log.w(TAG, "E5 ONNX inference failed; falling back to lexical search: ${e.message}")
                     null
                 }
-                offlineSyllabusRepository.retrieve(
+                val tEmbEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
+                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: query_embedding_completed, time=${tEmbEnd - tEmbStart}ms (+${tEmbEnd - sendTimestamp}ms from send_clicked)")
+
+                val tSqliteStart = com.offline_First.data.local.MonotonicClock.elapsedMillis()
+                val retrievalRes = offlineSyllabusRepository.retrieve(
                     query = normalizedPrompt,
                     context = ragContext,
                     topK = 3,
                     queryEmbedding = queryEmb
                 )
+                val tSqliteEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
+                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: sqlite_retrieval_completed, time=${tSqliteEnd - tSqliteStart}ms (+${tSqliteEnd - sendTimestamp}ms from send_clicked)")
+                retrievalRes
             } else {
                 // Graceful keyword fallback when E5 model artifact is not ready
-                offlineSyllabusRepository.retrieve(
+                val tSqliteStart = com.offline_First.data.local.MonotonicClock.elapsedMillis()
+                val retrievalRes = offlineSyllabusRepository.retrieve(
                     query = normalizedPrompt,
                     context = ragContext,
                     topK = 3,
                     queryEmbedding = null
                 )
+                val tSqliteEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
+                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: sqlite_retrieval_completed, time=${tSqliteEnd - tSqliteStart}ms (+${tSqliteEnd - sendTimestamp}ms from send_clicked)")
+                retrievalRes
             }
             retrievedChunks = chunks
 
@@ -580,7 +601,10 @@ class OnlineAIRepository(
 
                 return@flow
             } else {
-                offlineCitations = chunks.map { c ->
+                val tCtxStart = com.offline_First.data.local.MonotonicClock.elapsedMillis()
+                // Deduplicate chunks to avoid feeding duplicate passages into the edge model
+                val uniqueChunks = chunks.distinctBy { it.content.trim().lowercase().take(120) }
+                offlineCitations = uniqueChunks.map { c ->
                     com.offline_First.domain.model.SourceCitation(
                         textbookTitle = c.textbookTitle,
                         chapter = c.chapter,
@@ -589,9 +613,11 @@ class OnlineAIRepository(
                         sourceId = c.chunkId
                     )
                 }
-                syllabusContext = "\nOffline Curriculum References:\n" + chunks.mapIndexed { idx: Int, c: RetrievedChunk ->
-                    "[${idx + 1}] ${c.textbookTitle ?: ""} (Chapter: ${c.chapter ?: "N/A"}): ${c.content}"
+                syllabusContext = "\nOffline Curriculum References:\n" + uniqueChunks.take(2).mapIndexed { idx: Int, c: RetrievedChunk ->
+                    "[${idx + 1}] ${c.textbookTitle ?: "Science"} (Chapter: ${c.chapter ?: "Curriculum"}): ${c.content.trim()}"
                 }.joinToString("\n\n")
+                val tCtxEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
+                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: context_construction_completed, time=${tCtxEnd - tCtxStart}ms (+${tCtxEnd - sendTimestamp}ms from send_clicked)")
             }
         }
 
@@ -599,7 +625,7 @@ class OnlineAIRepository(
 
         // 3. Select active provider: Gemini for ONLINE, llama.cpp for OFFLINE
         val activeProvider: LLMProvider = if (isOffline) {
-            Log.i("OnlineAIRepository", "OFFLINE_LATENCY: repository_received")
+            Log.i("OnlineAIRepository", "OFFLINE_LATENCY: repository_received, +${com.offline_First.data.local.MonotonicClock.elapsedMillis() - sendTimestamp}ms from send_clicked")
             offlineProvider
         } else onlineProvider
 
@@ -615,7 +641,8 @@ class OnlineAIRepository(
                 parentId = parentId,
                 explanationMode = _currentExplanationMode,
                 history = current.messages,
-                systemPrompt = systemPrompt
+                systemPrompt = systemPrompt,
+                sendTimestamp = sendTimestamp
             ).collect { token ->
                 responseBuilder.append(token)
                 emit(token)
