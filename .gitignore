@@ -259,6 +259,15 @@ backend/models/*/
 !backend/models/README.md
 !backend/models/**/README.md
 !backend/models/**/.gitkeep
+
+# Emulator test dumps, screenshots, and runtime logcats
+backend/models/*.xml
+backend/models/*.txt
+backend/models/*.png
+*logcat*.txt
+*_dump*.xml
+dump_*.xml
+screen_*.png
 .cache/
 hf_cache/
 .huggingface/
