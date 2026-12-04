@@ -37,6 +37,7 @@ data class SyllabusManifestDto(
     @SerialName("embedding_model") val embeddingModel: String = "intfloat/multilingual-e5-small",
     @SerialName("embedding_version") val embeddingVersion: String = "1.0",
     @SerialName("embedding_dimension") val embeddingDimension: Int = 384,
+    @SerialName("embedding_fingerprint") val embeddingFingerprint: String? = null,
     @SerialName("content_hash") val contentHash: String? = null,
     @SerialName("last_updated") val lastUpdated: String? = null
 )

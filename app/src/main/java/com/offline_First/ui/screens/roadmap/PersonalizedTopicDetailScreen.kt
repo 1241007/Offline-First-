@@ -311,6 +311,43 @@ fun PersonalizedTopicDetailScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    // 0. Node Type, Difficulty, Classification & Workload Metadata Strip
+                    item(key = "node_meta_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AssistChip(
+                                onClick = {},
+                                label = {
+                                    Text(
+                                        content.nodeType.replace("_", " ").replaceFirstChar { it.uppercase() },
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            )
+                            AssistChip(
+                                onClick = {},
+                                label = {
+                                    Text(
+                                        content.difficulty.replaceFirstChar { it.uppercase() },
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            )
+                            AssistChip(
+                                onClick = {},
+                                label = {
+                                    Text(
+                                        "${content.estimatedHours}h · ${content.classification}",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            )
+                        }
+                    }
+
                     // 1. Why this skill matters & prerequisites
                     if (content.whyItMatters.isNotBlank() || content.prerequisites.isNotEmpty()) {
                         item(key = "why_it_matters") {
@@ -325,6 +362,36 @@ fun PersonalizedTopicDetailScreen(
                     if (content.learningObjectives.isNotEmpty()) {
                         item(key = "objectives") {
                             LearningObjectivesCard(objectives = content.learningObjectives)
+                        }
+                    }
+
+                    // 2b. Practical Exercises & Deliverables
+                    if (content.practicalExercises.isNotEmpty() || content.deliverables.isNotEmpty()) {
+                        item(key = "practical_deliverables") {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = EduNovaSecondary.copy(alpha = 0.06f)),
+                                border = BorderStroke(1.dp, EduNovaSecondary.copy(alpha = 0.25f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (content.nodeType == "project") "Project Deliverables & Exercises" else "Hands-On Exercises & Deliverables",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EduNovaSecondary
+                                    )
+                                    content.practicalExercises.forEach { ex ->
+                                        Text("• $ex", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    content.deliverables.forEach { d ->
+                                        Text("✓ Deliverable: $d", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -904,22 +971,32 @@ private fun VerifiedResourceCard(
                     )
                 }
 
-                if (resource.isVerified) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Verified,
-                            contentDescription = "Verified Resource",
-                            tint = EduNovaSuccess,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Verified Doc",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = EduNovaSuccess,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                val (badgeColor, badgeLabel, badgeIcon) = when {
+                    resource.isLiveVerified || resource.verificationStatus == "live_verified" ->
+                        Triple(EduNovaSuccess, "Live Verified", Icons.Default.Verified)
+                    resource.isVerified || resource.verificationStatus == "cached_verified" ->
+                        Triple(EduNovaPrimary, "Cached Verified", Icons.Default.VerifiedUser)
+                    else ->
+                        Triple(MaterialTheme.colorScheme.outline, "Reference Link", Icons.Default.Link)
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        badgeIcon,
+                        contentDescription = badgeLabel,
+                        tint = badgeColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = buildString {
+                            append(badgeLabel)
+                            resource.verifiedAt?.take(10)?.let { date -> append(" · $date") }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 

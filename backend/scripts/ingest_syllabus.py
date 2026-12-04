@@ -34,8 +34,17 @@ from sqlalchemy.orm import sessionmaker
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.core.config import settings
+from app.core.curriculum_manifest import canonical_subject_name
 from app.models.syllabus import SyllabusDocument, SyllabusChunk
-from app.services.local_e5_service import local_e5_service, EMBEDDING_DIM
+from app.services.local_e5_service import (
+    DEFAULT_MODEL_NAME,
+    EMBEDDING_DIM,
+    MODEL_VERSION,
+    ONNX_QUANTIZED_SHA256,
+    TOKENIZER_SHA256,
+    local_e5_service,
+    verify_file_sha256,
+)
 from app.services.embedding_service import embedding_service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -505,6 +514,7 @@ class SyllabusIngestionPipeline:
                 if not self.db:
                     raise RuntimeError("Database session required for non-dry-run ingestion")
 
+                meta_subject = canonical_subject_name(meta["subject"])
                 # Upsert SyllabusDocument: look up by (board, class_grade, subject, title) or source
                 existing_doc_res = await self.db.execute(
                     select(SyllabusDocument).where(
@@ -514,7 +524,7 @@ class SyllabusIngestionPipeline:
                         ),
                         SyllabusDocument.board == meta["board"],
                         SyllabusDocument.class_grade == meta["class_grade"],
-                        SyllabusDocument.subject == meta["subject"],
+                        SyllabusDocument.subject == meta_subject,
                     )
                 )
                 doc_record = existing_doc_res.scalars().first()
@@ -526,7 +536,7 @@ class SyllabusIngestionPipeline:
                         title=meta["title"],
                         board=meta["board"],
                         class_grade=meta["class_grade"],
-                        subject=meta["subject"],
+                        subject=meta_subject,
                         chapter=meta["chapter"],
                         source_url=meta["source_url"],
                         content_hash=doc_content_hash,
@@ -538,8 +548,8 @@ class SyllabusIngestionPipeline:
                     await self.db.flush()
                 else:
                     doc_id = doc_record.id
-                    # Update metadata & source_url if not already set
                     doc_record.source = file_path.name
+                    doc_record.subject = meta_subject
                     doc_record.source_url = meta["source_url"] or doc_record.source_url
                     doc_record.content_hash = doc_content_hash
                     doc_record.corpus_version = corpus_version
@@ -547,22 +557,31 @@ class SyllabusIngestionPipeline:
                     doc_record.ingestion_status = "processing"
                     await self.db.flush()
 
-                # Separate chunks that need insertion vs chunks that already exist
+                # Separate chunks that need insertion vs chunks already stored at (class_grade, document_id, chunk_index)
                 chunks_to_insert = []
                 for chunk in document_chunks:
+                    chunk_subject = canonical_subject_name(chunk.subject)
                     existing_chunk_res = await self.db.execute(
                         select(SyllabusChunk.id).where(
-                            SyllabusChunk.content_hash == chunk.content_hash
+                            SyllabusChunk.class_grade == chunk.class_grade,
+                            SyllabusChunk.document_id == doc_id,
+                            SyllabusChunk.chunk_index == chunk.chunk_index,
                         )
                     )
                     if existing_chunk_res.scalar():
                         skipped_duplicates += 1
                     else:
-                        chunks_to_insert.append(chunk)
+                        chunks_to_insert.append((chunk, chunk_subject))
 
                 if chunks_to_insert:
+                    # Verify SHA-256 checksums of ONNX artifacts before embedding
+                    if not verify_file_sha256(local_e5_service.model_file, ONNX_QUANTIZED_SHA256):
+                        raise RuntimeError("model_quantized.onnx SHA-256 verification failed")
+                    if not verify_file_sha256(local_e5_service.tokenizer_file, TOKENIZER_SHA256):
+                        raise RuntimeError("tokenizer.json SHA-256 verification failed")
+
                     # Batch embed using local ONNX E5 service
-                    batch_texts = [c.content for c in chunks_to_insert]
+                    batch_texts = [c.content for c, _ in chunks_to_insert]
                     vectors = await local_e5_service.embed_passages_batch(batch_texts)
 
                     # Validate embeddings
@@ -574,7 +593,7 @@ class SyllabusIngestionPipeline:
                         if not all(math.isfinite(x) for x in vec):
                             raise ValueError(f"Vector for chunk {idx} contains non-finite values")
 
-                    # Insert chunks with pgvector cast
+                    # Insert chunks with deterministic (class_grade, document_id, chunk_index) conflict safety
                     insert_sql = """
                         INSERT INTO syllabus_chunks (
                             id, document_id, content, chunk_index, board, class_grade,
@@ -585,11 +604,19 @@ class SyllabusIngestionPipeline:
                             :id, :document_id, :content, :chunk_index, :board, :class_grade,
                             :subject, :chapter, :section, 'en', :textbook_title,
                             :page_reference, :source_id, :corpus_version, :content_hash,
-                            'intfloat/multilingual-e5-small', :embedding_version,
+                            :embedding_model, :embedding_version,
                             CAST(:embedding AS vector), NOW(), NOW()
-                        );
+                        )
+                        ON CONFLICT (class_grade, document_id, chunk_index) DO UPDATE SET
+                            content = EXCLUDED.content,
+                            subject = EXCLUDED.subject,
+                            content_hash = EXCLUDED.content_hash,
+                            embedding_model = EXCLUDED.embedding_model,
+                            embedding_version = EXCLUDED.embedding_version,
+                            embedding = EXCLUDED.embedding,
+                            updated_at = NOW();
                     """
-                    for chunk, vec in zip(chunks_to_insert, vectors):
+                    for (chunk, chunk_subject), vec in zip(chunks_to_insert, vectors):
                         c_id = str(uuid.uuid4())
                         vec_str = "[" + ",".join(f"{x:.8f}" for x in vec) + "]"
                         await self.db.execute(
@@ -601,7 +628,7 @@ class SyllabusIngestionPipeline:
                                 "chunk_index": chunk.chunk_index,
                                 "board": chunk.board,
                                 "class_grade": chunk.class_grade,
-                                "subject": chunk.subject,
+                                "subject": chunk_subject,
                                 "chapter": chunk.chapter,
                                 "section": chunk.section,
                                 "textbook_title": chunk.textbook_title,
@@ -609,7 +636,8 @@ class SyllabusIngestionPipeline:
                                 "source_id": doc_id,
                                 "corpus_version": chunk.corpus_version,
                                 "content_hash": chunk.content_hash,
-                                "embedding_version": "1.0-onnx-quantized",
+                                "embedding_model": DEFAULT_MODEL_NAME,
+                                "embedding_version": MODEL_VERSION,
                                 "embedding": vec_str,
                             }
                         )

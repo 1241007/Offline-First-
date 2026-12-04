@@ -6,94 +6,91 @@ import java.util.UUID
 // Assessment Domain
 // ---------------------------------------------------------------------------
 
-/**
- * Categories of question that the diagnostic assessment can ask.
- */
 enum class AssessmentQuestionType {
-    MULTIPLE_CHOICE,    // Four options, one correct
-    CODE_OUTPUT,        // Read code, predict printed output
-    DEBUGGING,          // Identify / fix a bug in a snippet
-    FREE_TEXT           // Open-ended conceptual question
+    MULTIPLE_CHOICE,
+    CODE_OUTPUT,
+    DEBUGGING,
+    FREE_TEXT
 }
 
-/**
- * A single question served during the diagnostic assessment.
- * Options is non-empty only for MULTIPLE_CHOICE and CODE_OUTPUT.
- * CodeSnippet is non-null for CODE_OUTPUT and DEBUGGING.
- */
 data class AssessmentQuestion(
     val id: String = UUID.randomUUID().toString(),
-    val topicTag: String,                          // e.g. "python_basics", "loops", "classes"
+    val topicTag: String,
     val questionType: AssessmentQuestionType,
     val prompt: String,
     val codeSnippet: String? = null,
-    val options: List<String> = emptyList(),       // Indices 0-3 for MC / code-output
-    val correctOptionIndex: Int? = null,           // null for FREE_TEXT
-    val difficultyLevel: Int = 1,                  // 1 = easy, 2 = medium, 3 = hard
-    val explanation: String = ""                   // Shown after answering
+    val options: List<String> = emptyList(),
+    val correctOptionIndex: Int? = null,
+    val difficultyLevel: Int = 1,
+    val explanation: String = "",
+    val dimension: String? = null,
+    val allowFreeText: Boolean = true
 )
 
-/**
- * Mastery level for a single topic, derived from assessment evidence.
- */
 enum class TopicMasteryLevel {
-    UNKNOWN,     // No evidence yet
-    WEAK,        // Evidence of gaps — needs full coverage
-    ADEQUATE,    // Some knowledge — may skip introductory content
-    STRONG       // Demonstrated mastery — can accelerate or skip
+    UNKNOWN,
+    WEAK,
+    ADEQUATE,
+    STRONG
 }
 
-/**
- * Mastery state for one topic, including the number of supporting evidence items.
- */
 data class TopicMasteryState(
     val topicTag: String,
     val masteryLevel: TopicMasteryLevel = TopicMasteryLevel.UNKNOWN,
-    val evidenceCount: Int = 0,                    // How many questions assessed this topic
-    val correctCount: Int = 0                      // How many were answered correctly
+    val evidenceCount: Int = 0,
+    val correctCount: Int = 0
 )
 
-// Note: AssessmentSessionState and PersonalizedRoadmapDetail are defined in Roadmap.kt to avoid duplicate definitions across models.
-
-/**
- * Phases of the assessment flow.
- */
 enum class AssessmentPhase {
-    PROFILE_COLLECTION,   // Ask goal / level / study-time questions
-    DIAGNOSTIC,           // Adaptive knowledge questions
-    SUMMARY,              // Show assessed strengths & gaps
-    ROADMAP_READY         // Roadmap has been generated; ready to view
+    PROFILE_COLLECTION,
+    DIAGNOSTIC,
+    SUMMARY,
+    ROADMAP_READY
 }
 
-/**
- * A backend prompt asking the learner to confirm or correct something (e.g. if
- * self-reported "Advanced" conflicts with diagnostic evidence of "Beginner" gaps).
- */
 data class CorrectionPrompt(
-    val field: String,       // e.g. "level", "goal"
+    val field: String,
     val currentValue: String,
     val suggestedValue: String,
     val reason: String
 )
 
 // ---------------------------------------------------------------------------
-// Personalized Roadmap Domain
+// Canonical Personalized Roadmap Domain (Schema v2.0 + v1 Compatibility)
 // ---------------------------------------------------------------------------
 
-/**
- * Learning status of one topic within the personalized roadmap.
- * Keeps the same surface as TopicLearningStatus for UI consistency,
- * but lives in a separate type so personalized and static roadmaps can evolve independently.
- */
+enum class NodeType {
+    TOPIC,
+    SUBTOPIC,
+    PROJECT,
+    CHECKPOINT,
+    CAREER_MILESTONE
+}
+
+enum class TopicClassification {
+    MANDATORY,
+    OPTIONAL,
+    SPECIALIZATION,
+    ALTERNATIVE
+}
+
+enum class EdgeRelationshipType {
+    PREREQUISITE,
+    RECOMMENDED_NEXT,
+    ALTERNATIVE_BRANCH,
+    OPTIONAL_SPECIALIZATION,
+    PROJECT_MILESTONE
+}
+
 enum class PersonalizedTopicStatus {
-    LOCKED,        // Prerequisites not yet met
-    UNLOCKED,      // Available to start
+    LOCKED,
+    UNLOCKED,
     IN_PROGRESS,
-    REVIEWED,          // Studied guidance, pending assessment
+    REVIEWED,
     ASSESSMENT_PENDING,
-    NEEDS_REVISION,    // Assessment score < 70%
-    VERIFIED_COMPLETE, // Assessment passed (>= 70%)
-    MASTERED,          // 100% score unassisted
+    NEEDS_REVISION,
+    VERIFIED_COMPLETE,
+    MASTERED,
     COMPLETED,
     SKIPPED;
 
@@ -101,39 +98,123 @@ enum class PersonalizedTopicStatus {
     val isVerified: Boolean get() = this in setOf(VERIFIED_COMPLETE, MASTERED)
 }
 
-/**
- * A single topic node within a generated personalized roadmap.
- */
+data class TopicLearningResource(
+    val title: String,
+    val url: String,
+    val sourceName: String,
+    val description: String,
+    val isVerified: Boolean = true,
+    val resourceType: String = "official_docs",
+    val authorityTier: String = "official",
+    val discoverySource: String = "authoritative_registry",
+    val discoveredAt: String? = null,
+    val verifiedAt: String? = null,
+    val verificationStatus: String = "cached_verified",
+    val isLiveVerified: Boolean = false,
+    val relevanceScore: Double = 1.0
+)
+
 data class PersonalizedRoadmapTopic(
     val id: String = UUID.randomUUID().toString(),
-    val topicTag: String,                           // Stable cross-domain key, e.g. "python_loops"
+    val topicTag: String,
     val title: String,
     val shortDescription: String = "",
     val estimatedMinutes: Int = 20,
     val prerequisiteTopicIds: List<String> = emptyList(),
     val status: PersonalizedTopicStatus = PersonalizedTopicStatus.LOCKED,
     val masteryLevel: TopicMasteryLevel = TopicMasteryLevel.UNKNOWN,
-    val priorityScore: Int = 0,                     // Higher = more important to tackle first
-    val accelerated: Boolean = false,               // True if assessment evidence justified skipping intro
-    val explanation: String = ""                    // AI-generated reason for inclusion or acceleration
+    val priorityScore: Int = 0,
+    val accelerated: Boolean = false,
+    val explanation: String = "",
+    // Canonical v2.0 typed node metadata
+    val nodeType: NodeType = NodeType.TOPIC,
+    val parentTopicId: String? = null,
+    val phaseId: String? = null,
+    val phaseTitle: String = "",
+    val category: String = "General",
+    val difficulty: String = "beginner",
+    val classification: TopicClassification = TopicClassification.MANDATORY,
+    val isOptional: Boolean = false,
+    val branchGroup: String? = null,
+    val recommendedOrder: Int = 0,
+    val whyItMatters: String = "",
+    val learningObjectives: List<String> = emptyList(),
+    val practicalExercises: List<String> = emptyList(),
+    val assessmentCriteria: String = "",
+    val passingCriteria: String = "",
+    val deliverables: List<String> = emptyList(),
+    val actionItems: List<String> = emptyList(),
+    val resources: List<TopicLearningResource> = emptyList(),
+    val codeExample: String? = null,
+    val subtopics: List<String> = emptyList()
 )
 
 /**
- * A directed dependency edge between two topics in the roadmap graph.
+ * Directed relationship edge in the canonical graph.
+ * Prerequisite semantics: fromTopicId = prerequisite, toTopicId = dependent topic.
  */
 data class PersonalizedRoadmapEdge(
     val fromTopicId: String,
-    val toTopicId: String
+    val toTopicId: String,
+    val relationshipType: EdgeRelationshipType = EdgeRelationshipType.PREREQUISITE
 )
 
-// PersonalizedRoadmapDetail is defined in Roadmap.kt
+data class WorkloadSummary(
+    val mandatoryHours: Double = 0.0,
+    val optionalHours: Double = 0.0,
+    val specializationHours: Double = 0.0,
+    val totalEffortHours: Double = 0.0,
+    val criticalPathHours: Double = 0.0,
+    val parallelTrackFactor: Double = 1.0,
+    val expectedCalendarWeeks: Int = 1,
+    val weeklyHours: Double = 5.0,
+    val durationAssumptions: List<String> = emptyList()
+)
 
-data class TopicLearningResource(
+data class PersonalizationSummary(
+    val generationMode: String = "ai_personalized",
+    val isFallback: Boolean = false,
+    val skippedTopics: List<String> = emptyList(),
+    val skipPolicy: String = "",
+    val reinforcedWeakAreas: List<String> = emptyList(),
+    val durationAssumptions: List<String> = emptyList(),
+    val fallbackDisclosure: String? = null
+)
+
+data class GenerationJobState(
+    val jobId: String,
+    val sessionId: String,
+    val idempotencyKey: String = "",
+    val status: String = "QUEUED",  // QUEUED | RUNNING | COMPLETED | FAILED
+    val stage: String = "ANALYZING_CONTEXT",
+    val stageLabel: String = "Queued for personalized roadmap generation",
+    val progressPct: Int = 0,
+    val attemptCount: Int = 0,
+    val maxAttempts: Int = 3,
+    val isRetryable: Boolean = true,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val roadmapId: String? = null,
+    val roadmap: PersonalizedRoadmapDetail? = null,
+    val updatedAt: String? = null
+)
+
+data class RecommendationNodeSummary(
+    val id: String,
     val title: String,
-    val url: String,
-    val sourceName: String,
-    val description: String,
-    val isVerified: Boolean = true
+    val reason: String = "",
+    val nodeType: String = "topic",
+    val estimatedHours: Double = 2.0,
+    val classification: String = "mandatory"
+)
+
+data class RoadmapRecommendations(
+    val roadmapId: String,
+    val recommendedNextTopics: List<RecommendationNodeSummary> = emptyList(),
+    val revisionRequiredTopics: List<RecommendationNodeSummary> = emptyList(),
+    val weakPrerequisiteTopics: List<RecommendationNodeSummary> = emptyList(),
+    val newlyUnlockedBranches: List<RecommendationNodeSummary> = emptyList(),
+    val scheduleAdjustment: String = ""
 )
 
 data class TopicCodeExample(
@@ -205,12 +286,19 @@ data class TopicLearningContent(
     val topicId: String,
     val topicTitle: String,
     val domain: String,
+    val nodeType: String = "topic",
+    val difficulty: String = "beginner",
+    val classification: String = "mandatory",
+    val estimatedHours: Double = 2.0,
     val whyItMatters: String = "",
     val prerequisites: List<String> = emptyList(),
+    val subtopics: List<String> = emptyList(),
     val investigationGuidance: String = "",
     val learningObjectives: List<String> = emptyList(),
     val beginnerExplanation: String = "",
     val syntaxAndConcepts: String = "",
+    val practicalExercises: List<String> = emptyList(),
+    val deliverables: List<String> = emptyList(),
     val independentTask: IndependentPracticeTask? = null,
     val hints: ProgressiveHints? = null,
     val codeExamples: List<TopicCodeExample> = emptyList(),
@@ -222,4 +310,3 @@ data class TopicLearningContent(
     val nextRecommendedAction: String = "",
     val resources: List<TopicLearningResource> = emptyList()
 )
-

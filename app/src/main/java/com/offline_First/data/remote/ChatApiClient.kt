@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 import okhttp3.MediaType.Companion.toMediaType
@@ -550,8 +552,20 @@ object ChatApiClient {
 
     // --- Personalized Roadmap Assessment & Generation API ---
 
-    suspend fun startPersonalizedAssessment(domain: String = "Python"): Result<AssessmentSessionResponseDto> = runCatching {
-        val payload = json.encodeToString(StartAssessmentRequestDto(domain = domain))
+    suspend fun startPersonalizedAssessment(
+        domain: String = "Python",
+        goal: String? = null,
+        level: String? = null,
+        weeklyHours: Double? = null
+    ): Result<AssessmentSessionResponseDto> = runCatching {
+        val payload = json.encodeToString(
+            StartAssessmentRequestDto(
+                domain = domain,
+                goal = goal,
+                level = level,
+                weeklyHours = weeklyHours
+            )
+        )
         val (code, body) = post("/roadmaps/personalized/start", payload)
         if (code !in 200..299) error("HTTP $code: $body")
         json.decodeFromString<AssessmentSessionResponseDto>(body)
@@ -657,10 +671,103 @@ object ChatApiClient {
         json.decodeFromString<AssessmentSessionResponseDto>(body)
     }
 
-    suspend fun generatePersonalizedRoadmap(sessionId: String): Result<PersonalizedRoadmapDetailResponseDto> = runCatching {
-        val (code, body) = post("/roadmaps/personalized/session/$sessionId/generate", "{}")
+    suspend fun editAssessmentAnswer(
+        sessionId: String,
+        turnIndex: Int? = null,
+        dimension: String? = null,
+        newAnswer: String
+    ): Result<AssessmentSessionResponseDto> = runCatching {
+        val payload = json.encodeToString(
+            EditAssessmentAnswerRequestDto(
+                turnIndex = turnIndex,
+                dimension = dimension,
+                newAnswer = newAnswer
+            )
+        )
+        val (code, body) = post("/roadmaps/personalized/session/$sessionId/edit-answer", payload)
         if (code !in 200..299) error("HTTP $code: $body")
-        json.decodeFromString<PersonalizedRoadmapDetailResponseDto>(body)
+        json.decodeFromString<AssessmentSessionResponseDto>(body)
+    }
+
+    suspend fun enqueueRoadmapGeneration(
+        sessionId: String,
+        idempotencyKey: String? = null,
+        forceRetry: Boolean = false
+    ): Result<GenerationJobResponseDto> = runCatching {
+        val payload = json.encodeToString(
+            GenerateRoadmapRequestDto(
+                idempotencyKey = idempotencyKey,
+                forceRetry = forceRetry
+            )
+        )
+        val (code, body) = post("/roadmaps/personalized/session/$sessionId/generate", payload)
+        if (code !in 200..299) error("HTTP $code: $body")
+
+        val obj: JsonObject = json.parseToJsonElement(body).jsonObject
+        if ("jobId" in obj && "status" in obj) {
+            json.decodeFromString<GenerationJobResponseDto>(body)
+        } else {
+            // Backward compatibility: older backend versions return PersonalizedRoadmapDetailResponseDto synchronously.
+            val roadmapDto = json.decodeFromString<PersonalizedRoadmapDetailResponseDto>(body)
+            GenerationJobResponseDto(
+                jobId = roadmapDto.id,
+                sessionId = sessionId,
+                idempotencyKey = idempotencyKey ?: "",
+                status = "COMPLETED",
+                stage = "FINALIZING",
+                stageLabel = "Roadmap Ready",
+                progressPct = 100,
+                attemptCount = 1,
+                maxAttempts = 1,
+                isRetryable = false,
+                roadmapId = roadmapDto.id,
+                roadmap = roadmapDto
+            )
+        }
+    }
+
+    suspend fun getGenerationJob(jobId: String): Result<GenerationJobResponseDto> = runCatching {
+        val (code, body) = get("/roadmaps/personalized/jobs/$jobId")
+        if (code !in 200..299) error("HTTP $code: $body")
+        json.decodeFromString<GenerationJobResponseDto>(body)
+    }
+
+    suspend fun getSessionGenerationJob(sessionId: String): Result<GenerationJobResponseDto?> = runCatching {
+        val (code, body) = get("/roadmaps/personalized/session/$sessionId/job")
+        if (code == 404 || code == 405 || body.trim() == "null" || body.trim().isEmpty()) return@runCatching null
+        if (code !in 200..299) error("HTTP $code: $body")
+        json.decodeFromString<GenerationJobResponseDto>(body)
+    }
+
+    suspend fun retryGenerationJob(jobId: String): Result<GenerationJobResponseDto> = runCatching {
+        val (code, body) = post("/roadmaps/personalized/jobs/$jobId/retry", "{}")
+        if (code !in 200..299) error("HTTP $code: $body")
+        json.decodeFromString<GenerationJobResponseDto>(body)
+    }
+
+    suspend fun updateTopicProgress(
+        roadmapId: String,
+        topicId: String,
+        status: String? = null,
+        timeSpentMinutes: Int? = null,
+        mistakeNote: String? = null
+    ): Result<RoadmapRecommendationsResponseDto> = runCatching {
+        val payload = json.encodeToString(
+            TopicProgressUpdateRequestDto(
+                status = status,
+                timeSpentMinutes = timeSpentMinutes,
+                mistakeNote = mistakeNote
+            )
+        )
+        val (code, body) = post("/roadmaps/personalized/$roadmapId/topics/$topicId/progress", payload)
+        if (code !in 200..299) error("HTTP $code: $body")
+        json.decodeFromString<RoadmapRecommendationsResponseDto>(body)
+    }
+
+    suspend fun getRoadmapRecommendations(roadmapId: String): Result<RoadmapRecommendationsResponseDto> = runCatching {
+        val (code, body) = get("/roadmaps/personalized/$roadmapId/recommendations")
+        if (code !in 200..299) error("HTTP $code: $body")
+        json.decodeFromString<RoadmapRecommendationsResponseDto>(body)
     }
 
     suspend fun getMyPersonalizedRoadmaps(

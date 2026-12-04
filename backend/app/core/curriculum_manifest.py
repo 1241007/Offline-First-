@@ -17,11 +17,42 @@ Requirements enforced:
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
+
+_CANONICAL_SUBJECTS = {
+    "science": "Science",
+    "mathematics": "Mathematics",
+    "maths": "Mathematics",
+    "social science": "Social Science",
+    "english": "English",
+    "physics": "Physics",
+    "chemistry": "Chemistry",
+    "biology": "Biology",
+    "computer science": "Computer Science",
+    "economics": "Economics",
+    "business studies": "Business Studies",
+    "accountancy": "Accountancy",
+}
+
+
+def normalize_subject(subject: Optional[str]) -> str:
+    """Normalize subject key across spaces, underscores, hyphens, and case."""
+    if not subject:
+        return ""
+    return re.sub(r"[\s_-]+", " ", subject.strip().lower()).strip()
+
+
+def canonical_subject_name(subject: Optional[str]) -> str:
+    """Return canonical database subject name (spaces, title case) for normalized lookup."""
+    norm = normalize_subject(subject)
+    if not norm:
+        return ""
+    return _CANONICAL_SUBJECTS.get(norm, " ".join(w.capitalize() for w in norm.split()))
 
 
 @dataclass(frozen=True)
@@ -47,7 +78,7 @@ class CurriculumManifestRegistry:
         return (
             (board or "").strip().upper(),
             (class_grade or "").strip().lower(),
-            (subject or "").strip().lower(),
+            normalize_subject(subject),
             (source_url or "").strip(),
         )
 
@@ -235,14 +266,14 @@ class CurriculumManifestRegistry:
         urls = []
         b_norm = (board or "").strip().upper() if board else None
         c_norm = (class_grade or "").strip().lower() if class_grade else None
-        s_norm = (subject or "").strip().lower() if subject else None
+        s_norm = normalize_subject(subject) if subject else None
 
         for doc in self._entries.values():
             if b_norm and doc.board.upper() != b_norm:
                 continue
             if c_norm and doc.class_grade.lower() != c_norm:
                 continue
-            if s_norm and doc.subject.lower() != s_norm:
+            if s_norm and normalize_subject(doc.subject) != s_norm:
                 continue
             if doc.source_url not in urls:
                 urls.append(doc.source_url)

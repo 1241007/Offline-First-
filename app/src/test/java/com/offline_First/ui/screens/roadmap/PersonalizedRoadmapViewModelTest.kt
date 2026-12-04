@@ -241,6 +241,59 @@ class FakeRoadmapRepository : RoadmapRepository {
         return Result.success(updated)
     }
 
+    override suspend fun editAssessmentAnswer(
+        sessionId: String,
+        turnIndex: Int?,
+        dimension: String?,
+        newAnswer: String
+    ): Result<AssessmentSessionState> {
+        val curr = activeAssessmentSession ?: startAssessmentResult.getOrThrow()
+        val updated = curr.copy(targetLevel = newAnswer)
+        activeAssessmentSession = updated
+        return Result.success(updated)
+    }
+
+    var queuedJobResponses: MutableList<GenerationJobState> = mutableListOf()
+
+    override suspend fun enqueueRoadmapGeneration(
+        sessionId: String,
+        idempotencyKey: String?,
+        forceRetry: Boolean
+    ): Result<GenerationJobState> {
+        return if (queuedJobResponses.isNotEmpty()) {
+            Result.success(queuedJobResponses.removeAt(0))
+        } else {
+            super.enqueueRoadmapGeneration(sessionId, idempotencyKey, forceRetry)
+        }
+    }
+
+    override suspend fun getGenerationJob(jobId: String): Result<GenerationJobState> {
+        return if (queuedJobResponses.isNotEmpty()) {
+            Result.success(queuedJobResponses.removeAt(0))
+        } else {
+            super.getGenerationJob(jobId)
+        }
+    }
+
+    override suspend fun retryGenerationJob(jobId: String): Result<GenerationJobState> {
+        return if (queuedJobResponses.isNotEmpty()) {
+            Result.success(queuedJobResponses.removeAt(0))
+        } else {
+            super.retryGenerationJob(jobId)
+        }
+    }
+
+    override suspend fun getRoadmapRecommendations(roadmapId: String): Result<RoadmapRecommendations> {
+        return Result.success(
+            RoadmapRecommendations(
+                roadmapId = roadmapId,
+                recommendedNextTopics = listOf(
+                    RecommendationNodeSummary(id = "t1", title = "Async FastAPI", reason = "Ready to learn")
+                )
+            )
+        )
+    }
+
     override suspend fun generatePersonalizedRoadmap(
         goal: String,
         level: String,
@@ -1026,6 +1079,91 @@ class PersonalizedRoadmapViewModelTest {
 
         // 3 of 3 items done (100%)
         assertEquals(100, viewModel.calculateRoadmapProgress(roadmap))
+    }
+
+    @Test
+    fun asyncGenerationJob_pollsToCompletionAndLoadsRecommendationsAndRetryWorks() = runTest {
+        val readyRoadmap = PersonalizedRoadmapDetail(
+            id = "rm-async-1",
+            title = "Backend Developer Roadmap",
+            goal = "Backend Developer",
+            level = "Intermediate"
+        )
+        fakeRepo.queuedJobResponses.addAll(
+            listOf(
+                GenerationJobState(
+                    jobId = "job-1",
+                    sessionId = "sess-1",
+                    status = "QUEUED",
+                    stage = "ANALYZING_CONTEXT",
+                    progressPct = 10
+                ),
+                GenerationJobState(
+                    jobId = "job-1",
+                    sessionId = "sess-1",
+                    status = "COMPLETED",
+                    stage = "FINALIZING",
+                    progressPct = 100,
+                    roadmapId = "rm-async-1",
+                    roadmap = readyRoadmap
+                )
+            )
+        )
+
+        val vm = PersonalizedRoadmapViewModel(repository = fakeRepo)
+        vm.startAssessment("Backend Developer")
+        testScheduler.advanceUntilIdle()
+
+        vm.generateRoadmap()
+        testScheduler.advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isGenerating)
+        assertEquals("rm-async-1", vm.uiState.value.activeRoadmap?.id)
+        assertEquals("Async FastAPI", vm.uiState.value.recommendations?.recommendedNextTopics?.firstOrNull()?.title)
+    }
+
+    @Test
+    fun editAssessmentAnswer_andFailedJobRetryRecoverCleanly() = runTest {
+        val vm = PersonalizedRoadmapViewModel(repository = fakeRepo)
+        vm.startAssessment("Java Developer")
+        testScheduler.advanceUntilIdle()
+
+        vm.editAssessmentAnswer(dimension = "baseline_proficiency", newAnswer = "Advanced")
+        testScheduler.advanceUntilIdle()
+        assertEquals("Advanced", vm.uiState.value.assessmentState?.targetLevel)
+
+        // First enqueue fails, retry succeeds immediately
+        val recoveredRoadmap = PersonalizedRoadmapDetail(id = "rm-retry-1", title = "Java Developer")
+        fakeRepo.queuedJobResponses.addAll(
+            listOf(
+                GenerationJobState(
+                    jobId = "job-fail",
+                    sessionId = "sess-1",
+                    status = "FAILED",
+                    stage = "ENRICHING_RESOURCES",
+                    progressPct = 50,
+                    isRetryable = true,
+                    errorMessage = "Temporary timeout"
+                ),
+                GenerationJobState(
+                    jobId = "job-fail",
+                    sessionId = "sess-1",
+                    status = "COMPLETED",
+                    stage = "FINALIZING",
+                    progressPct = 100,
+                    roadmapId = "rm-retry-1",
+                    roadmap = recoveredRoadmap
+                )
+            )
+        )
+
+        vm.generateRoadmap()
+        testScheduler.advanceUntilIdle()
+        assertEquals("Temporary timeout", vm.uiState.value.errorMessage)
+
+        vm.retryGeneration()
+        testScheduler.advanceUntilIdle()
+        assertEquals("rm-retry-1", vm.uiState.value.activeRoadmap?.id)
     }
 }
 

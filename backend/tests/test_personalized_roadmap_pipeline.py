@@ -12,6 +12,15 @@ from app.schemas.personalized_roadmap import PersonalizedRoadmapSchema, ProfileC
 from app.services.personalized_roadmap_service import PersonalizedRoadmapService
 
 
+@pytest.fixture(autouse=True)
+def mock_openrouter_offline():
+    with patch(
+        "app.services.openrouter_service.openrouter_service.generate_response",
+        new=AsyncMock(return_value=None),
+    ):
+        yield
+
+
 @pytest.fixture
 async def setup_learner_data(db_session: AsyncSession):
     """Seed user, profile, courses, and progress for testing context gathering."""

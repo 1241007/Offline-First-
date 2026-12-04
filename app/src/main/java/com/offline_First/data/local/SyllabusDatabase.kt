@@ -15,7 +15,7 @@ private const val TAG = "SyllabusDatabase"
 private const val SYLLABUS_DB_NAME = "edunova_syllabus.db"
 // Bumped from version 1 to 2 to safely migrate away from unsupported SQLite FTS5 module
 // on Android and enable safe LIKE-based search plus 384-dimensional vector embeddings.
-private const val SYLLABUS_DB_VERSION = 3
+private const val SYLLABUS_DB_VERSION = 4
 
 /** Data class representing a locally installed syllabus pack record. */
 data class InstalledPackRecord(
@@ -27,7 +27,19 @@ data class InstalledPackRecord(
     val corpusVersion: String? = "1.0",
     val chunkCount: Int = 0,
     val contentHash: String? = null,
-    val lastSyncedAt: Long = 0L
+    val lastSyncedAt: Long = 0L,
+    val embeddingFingerprint: String? = null
+)
+
+/** Persistent sync checkpoint for resumable paginated pack downloads. */
+data class SyncCheckpointRecord(
+    val packId: String,
+    val manifestHash: String?,
+    val embeddingFingerprint: String?,
+    val expectedChunks: Int,
+    val lastCursor: String?,
+    val downloadedChunks: Int,
+    val updatedAt: Long
 )
 
 /** Data class for inserting or syncing syllabus chunks with precomputed embeddings. */
@@ -69,8 +81,14 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
     companion object {
         const val TABLE_CHUNKS = "syllabus_chunks"
         const val TABLE_PACKS = "syllabus_packs"
+        const val TABLE_SYNC_STAGING = "syllabus_sync_staging"
+        const val TABLE_SYNC_PROGRESS = "syllabus_sync_progress"
         const val DATABASE_VERSION = SYLLABUS_DB_VERSION
         const val EMBEDDING_DIMENSION = 384
+
+        fun normalizeSubject(subject: String): String {
+            return subject.trim().lowercase().replace(Regex("[\\s_-]+"), " ").trim()
+        }
 
         // Common short stop words that do not add keyword filtering value
         private val STOPWORDS = setOf(
@@ -162,12 +180,52 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                 corpus_version TEXT,
                 content_hash TEXT,
                 chunk_count INTEGER,
-                last_synced_at INTEGER
+                last_synced_at INTEGER,
+                embedding_fingerprint TEXT DEFAULT ''
             )
         """.trimIndent())
 
-        // 3. High-performance B-tree indexes for fast curriculum filtering and keyword lookups
+        // 3. Staging & progress tables for crash-safe resumable pagination
+        createSyncStagingTables(db)
+
+        // 4. High-performance B-tree indexes for fast curriculum filtering and keyword lookups
         createIndexes(db)
+    }
+
+    private fun createSyncStagingTables(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS $TABLE_SYNC_STAGING (
+                pack_id TEXT NOT NULL,
+                chunk_id TEXT NOT NULL,
+                board TEXT NOT NULL,
+                class_grade TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                chapter_title TEXT NOT NULL,
+                section_title TEXT,
+                page_reference TEXT,
+                content TEXT NOT NULL,
+                source_id TEXT,
+                corpus_version TEXT,
+                language TEXT DEFAULT 'en',
+                content_hash TEXT,
+                embedding BLOB,
+                embedding_model TEXT,
+                embedding_version TEXT,
+                PRIMARY KEY (pack_id, chunk_id)
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS $TABLE_SYNC_PROGRESS (
+                pack_id TEXT PRIMARY KEY,
+                manifest_hash TEXT,
+                embedding_fingerprint TEXT,
+                expected_chunks INTEGER DEFAULT 0,
+                last_cursor TEXT,
+                downloaded_chunks INTEGER DEFAULT 0,
+                updated_at INTEGER DEFAULT 0
+            )
+        """.trimIndent())
     }
 
     private fun createIndexes(db: SQLiteDatabase) {
@@ -278,6 +336,18 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                 Log.i(TAG, "Successfully migrated $TABLE_CHUNKS to v3 with pack_id and unambiguous backfill")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to migrate $TABLE_CHUNKS to v3: ${e.message}", e)
+                throw e
+            }
+        }
+        if (oldVersion < 4) {
+            try {
+                if (!hasColumn(db, TABLE_PACKS, "embedding_fingerprint")) {
+                    db.execSQL("ALTER TABLE $TABLE_PACKS ADD COLUMN embedding_fingerprint TEXT DEFAULT ''")
+                }
+                createSyncStagingTables(db)
+                Log.i(TAG, "Successfully migrated $TABLE_PACKS to v4 with embedding_fingerprint and sync staging")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to migrate database to v4: ${e.message}", e)
                 throw e
             }
         }
@@ -537,6 +607,30 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         contentHash: String? = null,
         records: List<SyllabusChunkRecord>
     ) {
+        replacePackChunks(
+            packId = packId,
+            board = board,
+            classGrade = classGrade,
+            subject = subject,
+            academicYear = academicYear,
+            corpusVersion = corpusVersion,
+            contentHash = contentHash,
+            records = records,
+            embeddingFingerprint = null
+        )
+    }
+
+    open fun replacePackChunks(
+        packId: String,
+        board: String,
+        classGrade: String,
+        subject: String,
+        academicYear: String? = "2026-27",
+        corpusVersion: String? = "1.0",
+        contentHash: String? = null,
+        records: List<SyllabusChunkRecord>,
+        embeddingFingerprint: String?
+    ) {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -600,6 +694,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                 put("content_hash", contentHash)
                 put("chunk_count", records.size)
                 put("last_synced_at", System.currentTimeMillis())
+                put("embedding_fingerprint", embeddingFingerprint ?: "")
             }
             db.insertWithOnConflict(
                 TABLE_PACKS,
@@ -663,7 +758,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
     open fun getInstalledPacks(): List<InstalledPackRecord> {
         val db = readableDatabase
         val cursor = db.rawQuery(
-            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at FROM $TABLE_PACKS ORDER BY board, class_grade, subject",
+            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at, embedding_fingerprint FROM $TABLE_PACKS ORDER BY board, class_grade, subject",
             null
         )
         val list = mutableListOf<InstalledPackRecord>()
@@ -679,7 +774,8 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                         corpusVersion = c.getString(5),
                         chunkCount = c.getInt(6),
                         contentHash = c.getString(7),
-                        lastSyncedAt = c.getLong(8)
+                        lastSyncedAt = c.getLong(8),
+                        embeddingFingerprint = c.getString(9)
                     )
                 )
             }
@@ -693,7 +789,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
     open fun getInstalledPack(packId: String): InstalledPackRecord? {
         val db = readableDatabase
         val cursor = db.rawQuery(
-            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at FROM $TABLE_PACKS WHERE pack_id = ?",
+            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at, embedding_fingerprint FROM $TABLE_PACKS WHERE pack_id = ?",
             arrayOf(packId)
         )
         return cursor.use { c ->
@@ -707,35 +803,24 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                     corpusVersion = c.getString(5),
                     chunkCount = c.getInt(6),
                     contentHash = c.getString(7),
-                    lastSyncedAt = c.getLong(8)
+                    lastSyncedAt = c.getLong(8),
+                    embeddingFingerprint = c.getString(9)
                 )
             } else null
         }
     }
 
     /**
-     * Retrieves an installed pack matching exact board, class grade, and subject.
+     * Retrieves an installed pack matching board, class grade, and normalized subject.
      */
     open fun getInstalledPack(board: String, classGrade: String, subject: String): InstalledPackRecord? {
-        val db = readableDatabase
-        val cursor = db.rawQuery(
-            "SELECT pack_id, board, class_grade, subject, academic_year, corpus_version, chunk_count, content_hash, last_synced_at FROM $TABLE_PACKS WHERE board = ? AND class_grade = ? AND subject = ?",
-            arrayOf(board.trim(), classGrade.trim(), subject.trim())
-        )
-        return cursor.use { c ->
-            if (c.moveToFirst()) {
-                InstalledPackRecord(
-                    packId = c.getString(0),
-                    board = c.getString(1),
-                    classGrade = c.getString(2),
-                    subject = c.getString(3),
-                    academicYear = c.getString(4),
-                    corpusVersion = c.getString(5),
-                    chunkCount = c.getInt(6),
-                    contentHash = c.getString(7),
-                    lastSyncedAt = c.getLong(8)
-                )
-            } else null
+        val normBoard = board.trim().lowercase()
+        val normGrade = classGrade.trim().lowercase()
+        val normSubject = normalizeSubject(subject)
+        return getInstalledPacks().firstOrNull {
+            it.board.trim().lowercase() == normBoard &&
+                it.classGrade.trim().lowercase() == normGrade &&
+                normalizeSubject(it.subject) == normSubject
         }
     }
 
@@ -751,12 +836,203 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     /**
-     * Checks if the local pack is current by comparing against remote manifest content hash.
+     * Retrieves the stored embedding pipeline fingerprint for a locally synchronized pack.
+     */
+    open fun getPackEmbeddingFingerprint(packId: String): String? {
+        val db = readableDatabase
+        val cursor = db.rawQuery("SELECT embedding_fingerprint FROM $TABLE_PACKS WHERE pack_id = ?", arrayOf(packId))
+        return cursor.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }
+
+    /**
+     * Checks if the local pack is current by comparing remote content hash AND embedding pipeline
+     * fingerprint. When remoteEmbeddingFingerprint is supplied, any pre-v4 or mismatched pack forces
+     * an automatic refresh without destroying the existing local pack until replacement completes.
      */
     open fun isPackCurrent(packId: String, remoteContentHash: String?): Boolean {
+        return isPackCurrent(packId, remoteContentHash, null)
+    }
+
+    open fun isPackCurrent(
+        packId: String,
+        remoteContentHash: String?,
+        remoteEmbeddingFingerprint: String?
+    ): Boolean {
+        if (remoteEmbeddingFingerprint.isNullOrBlank()) {
+            return isPackCurrent(packId, remoteContentHash)
+        }
         if (remoteContentHash.isNullOrBlank()) return false
         val localHash = getPackContentHash(packId)
-        return localHash != null && localHash.equals(remoteContentHash.trim(), ignoreCase = true)
+        if (localHash == null || !localHash.equals(remoteContentHash.trim(), ignoreCase = true)) {
+            return false
+        }
+        val localFingerprint = getPackEmbeddingFingerprint(packId)
+        return !localFingerprint.isNullOrBlank() &&
+            localFingerprint.equals(remoteEmbeddingFingerprint.trim(), ignoreCase = true)
+    }
+
+    open fun getSyncCheckpoint(
+        packId: String,
+        manifestHash: String?,
+        embeddingFingerprint: String?
+    ): SyncCheckpointRecord? {
+        val db = readableDatabase
+        val cursor = db.rawQuery(
+            "SELECT pack_id, manifest_hash, embedding_fingerprint, expected_chunks, last_cursor, downloaded_chunks, updated_at FROM $TABLE_SYNC_PROGRESS WHERE pack_id = ?",
+            arrayOf(packId)
+        )
+        return cursor.use { c ->
+            if (!c.moveToFirst()) return@use null
+            val rec = SyncCheckpointRecord(
+                packId = c.getString(0),
+                manifestHash = c.getString(1),
+                embeddingFingerprint = c.getString(2),
+                expectedChunks = c.getInt(3),
+                lastCursor = c.getString(4),
+                downloadedChunks = c.getInt(5),
+                updatedAt = c.getLong(6)
+            )
+            val hashMatch = (rec.manifestHash ?: "") == (manifestHash ?: "")
+            val fpMatch = (rec.embeddingFingerprint ?: "") == (embeddingFingerprint ?: "")
+            if (hashMatch && fpMatch) rec else null
+        }
+    }
+
+    open fun saveSyncPageToStaging(
+        packId: String,
+        manifestHash: String?,
+        embeddingFingerprint: String?,
+        expectedChunks: Int,
+        records: List<SyllabusChunkRecord>,
+        nextCursor: String?
+    ): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (rec in records) {
+                val cv = ContentValues().apply {
+                    put("pack_id", packId)
+                    put("chunk_id", rec.chunkId)
+                    put("board", rec.board)
+                    put("class_grade", rec.classGrade)
+                    put("subject", rec.subject)
+                    put("chapter_title", rec.chapterTitle)
+                    put("section_title", rec.sectionTitle)
+                    put("page_reference", rec.pageReference)
+                    put("content", rec.content)
+                    put("source_id", rec.sourceId)
+                    put("corpus_version", rec.corpusVersion)
+                    put("language", rec.language)
+                    put("content_hash", rec.contentHash)
+                    if (rec.embedding != null) {
+                        put("embedding", floatArrayToBlob(rec.embedding))
+                    }
+                    put("embedding_model", rec.embeddingModel)
+                    put("embedding_version", rec.embeddingVersion)
+                }
+                db.insertWithOnConflict(TABLE_SYNC_STAGING, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            val totalStaged = db.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_SYNC_STAGING WHERE pack_id = ?",
+                arrayOf(packId)
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+            val progressCv = ContentValues().apply {
+                put("pack_id", packId)
+                put("manifest_hash", manifestHash)
+                put("embedding_fingerprint", embeddingFingerprint)
+                put("expected_chunks", expectedChunks)
+                put("last_cursor", nextCursor)
+                put("downloaded_chunks", totalStaged)
+                put("updated_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict(TABLE_SYNC_PROGRESS, null, progressCv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+            return totalStaged
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    open fun getStagedCount(packId: String): Int {
+        val cursor = readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_SYNC_STAGING WHERE pack_id = ?",
+            arrayOf(packId)
+        )
+        return cursor.use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    open fun commitStagedPack(
+        packId: String,
+        board: String,
+        classGrade: String,
+        subject: String,
+        academicYear: String? = "2026-27",
+        corpusVersion: String? = "1.0",
+        contentHash: String? = null,
+        embeddingFingerprint: String? = null
+    ): Int {
+        val stagedRecords = mutableListOf<SyllabusChunkRecord>()
+        val cursor = readableDatabase.rawQuery(
+            """
+            SELECT chunk_id, board, class_grade, subject, chapter_title, section_title,
+                   page_reference, content, source_id, corpus_version, language,
+                   content_hash, embedding, embedding_model, embedding_version
+            FROM $TABLE_SYNC_STAGING WHERE pack_id = ?
+            """.trimIndent(),
+            arrayOf(packId)
+        )
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                stagedRecords.add(
+                    SyllabusChunkRecord(
+                        chunkId = c.getString(0),
+                        board = c.getString(1),
+                        classGrade = c.getString(2),
+                        subject = c.getString(3),
+                        chapterTitle = c.getString(4),
+                        sectionTitle = c.getString(5),
+                        pageReference = c.getString(6),
+                        content = c.getString(7),
+                        sourceId = c.getString(8),
+                        corpusVersion = c.getString(9),
+                        language = c.getString(10),
+                        contentHash = c.getString(11),
+                        embedding = blobToFloatArray(c.getBlob(12)),
+                        embeddingModel = c.getString(13),
+                        embeddingVersion = c.getString(14),
+                        packId = packId
+                    )
+                )
+            }
+        }
+        replacePackChunks(
+            packId = packId,
+            board = board,
+            classGrade = classGrade,
+            subject = subject,
+            academicYear = academicYear,
+            corpusVersion = corpusVersion,
+            contentHash = contentHash,
+            records = stagedRecords,
+            embeddingFingerprint = embeddingFingerprint
+        )
+        clearSyncStaging(packId)
+        return stagedRecords.size
+    }
+
+    open fun clearSyncStaging(packId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_SYNC_STAGING, "pack_id = ?", arrayOf(packId))
+            db.delete(TABLE_SYNC_PROGRESS, "pack_id = ?", arrayOf(packId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /**

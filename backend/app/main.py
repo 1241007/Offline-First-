@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -10,7 +11,6 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.courses import router as courses_router
 from app.api.routes.roadmaps import router as roadmaps_router
-from app.api.routes.roadmap_websocket import router as roadmap_websocket_router
 from app.api.routes.learning import router as learning_router
 from app.api.routes.profile import router as profile_router
 from app.api.routes.memory import router as memory_router
@@ -38,29 +38,8 @@ async def lifespan(app: FastAPI):
         logger.warning("⚠️  DEVELOPMENT MODE: user_id query parameter is ENABLED")
         logger.warning("⚠️  This is INSECURE and should NEVER be used in production!")
 
-    # Startup database column & schema resilience check
-    try:
-        from sqlalchemy import text
-        from app.core.database import get_engine, Base
-        import app.models  # ensure models are registered
-        engine = get_engine()
-        async with engine.begin() as conn:
-            # 1. Create any missing tables (e.g. user_saved_courses, user_saved_roadmaps)
-            await conn.run_sync(Base.metadata.create_all)
-
-            # 2. Ensure domain column exists in roadmap_assessment_sessions
-            if "sqlite" in settings.async_database_url:
-                result = await conn.execute(text("PRAGMA table_info(roadmap_assessment_sessions)"))
-                cols = [row[1] for row in result.fetchall()]
-                if "domain" not in cols:
-                    await conn.execute(text("ALTER TABLE roadmap_assessment_sessions ADD COLUMN domain VARCHAR(100) DEFAULT 'Python'"))
-                    logger.info("Auto-migrated SQLite: added domain column to roadmap_assessment_sessions")
-            else:
-                await conn.execute(text("ALTER TABLE roadmap_assessment_sessions ADD COLUMN IF NOT EXISTS domain VARCHAR(100) DEFAULT 'Python'"))
-                await conn.execute(text("ALTER TABLE roadmaps ADD COLUMN IF NOT EXISTS structure JSONB"))
-                logger.info("Auto-migrated PostgreSQL: ensured domain and structure columns exist")
-    except Exception as e:
-        logger.error(f"Error during startup database auto-migration check: {e}", exc_info=True)
+    # Note: Database schema migrations are managed authoritatively via Alembic (`alembic upgrade head`).
+    # Do not run competing create_all / ALTER TABLE DDL across application workers at startup.
 
     # Pre-cache or verify local E5 ONNX model for online RAG retrieval
     try:
@@ -74,7 +53,12 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Error during E5 ONNX readiness check: {e}")
 
+    # Start durable DB-backed personalized roadmap job worker
+    from app.services.roadmap_job_worker import roadmap_job_worker
+    roadmap_job_worker.start()
+
     yield
+    await roadmap_job_worker.stop()
     from app.services.openrouter_service import openrouter_service
     await openrouter_service.close()
     logger.info("EduNova Backend API shutdown completed")
@@ -187,7 +171,6 @@ app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(courses_router)
 app.include_router(roadmaps_router)
-app.include_router(roadmap_websocket_router)
 app.include_router(learning_router)
 app.include_router(profile_router)
 app.include_router(memory_router)

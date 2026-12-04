@@ -22,7 +22,7 @@ import math
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Ensure backend root is on sys.path
 _BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +33,9 @@ from sqlalchemy import select, text
 from app.core.database import get_session_factory
 from app.services.local_e5_service import (
     CACHE_DIR,
+    DEFAULT_MODEL_NAME,
     EMBEDDING_DIM,
+    MODEL_VERSION,
     ONNX_QUANTIZED_SHA256,
     TOKENIZER_SHA256,
     local_e5_service,
@@ -43,8 +45,25 @@ from app.services.local_e5_service import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("reembed_corpus")
 
-TARGET_EMBEDDING_VERSION = "1.0-onnx-quantized"
-TARGET_MODEL_NAME = "intfloat/multilingual-e5-small"
+TARGET_EMBEDDING_VERSION = MODEL_VERSION
+TARGET_MODEL_NAME = DEFAULT_MODEL_NAME
+PARITY_COSINE_THRESHOLD = 0.9999
+
+
+def _parse_pgvector(vec_text: Optional[str]) -> Optional[List[float]]:
+    if not vec_text:
+        return None
+    parts = [p.strip() for p in vec_text.strip("[]").split(",") if p.strip()]
+    if len(parts) != EMBEDDING_DIM:
+        return None
+    return [float(p) for p in parts]
+
+
+def _cosine_sim(a: List[float], b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    return dot / (na * nb) if na > 1e-12 and nb > 1e-12 else 0.0
 
 
 def verify_prerequisites() -> bool:
@@ -92,25 +111,38 @@ async def reembed_all_chunks(batch_size: int = 15, dry_run: bool = False) -> Dic
         await db.execute(text("SELECT 1;"))
         logger.info(f"Connection warmed up in {time.time() - t0:.2f}s")
 
-        # 2. Query all syllabus chunks (ordered by id for deterministic resumption)
+        # 2. Query all syllabus chunks (ordered by class_grade, id for deterministic resumption)
         logger.info("Scanning syllabus_chunks in database...")
         rows_res = await db.execute(
             text("""
-                SELECT id, textbook_title, chapter, section, content, embedding_version,
-                       (embedding IS NULL) AS is_null
+                SELECT id, class_grade, textbook_title, chapter, section, content,
+                       embedding_model, embedding_version, embedding::text AS embedding_text
                 FROM syllabus_chunks
-                ORDER BY id;
+                ORDER BY class_grade, id;
             """)
         )
         all_chunks = [dict(r._mapping) for r in rows_res.fetchall()]
         stats["total_chunks_scanned"] = len(all_chunks)
         logger.info(f"Found {len(all_chunks)} total chunks in database.")
 
-        # Identify chunks needing re-embedding
-        to_process = [c for c in all_chunks if c["embedding_version"] != TARGET_EMBEDDING_VERSION or c["is_null"]]
+        # Compute exact ONNX parity check for every row
+        to_process = []
+        for c in all_chunks:
+            stored_vec = _parse_pgvector(c["embedding_text"])
+            exact_vec = await local_e5_service.embed_passage(c["content"])
+            needs_update = (
+                stored_vec is None
+                or c["embedding_version"] != TARGET_EMBEDDING_VERSION
+                or c["embedding_model"] != TARGET_MODEL_NAME
+                or _cosine_sim(stored_vec, exact_vec) < PARITY_COSINE_THRESHOLD
+            )
+            if needs_update:
+                c["_exact_vec"] = exact_vec
+                to_process.append(c)
+
         stats["already_verified"] = len(all_chunks) - len(to_process)
-        logger.info(f"Chunks already on '{TARGET_EMBEDDING_VERSION}': {stats['already_verified']}")
-        logger.info(f"Chunks requiring re-embedding: {len(to_process)}")
+        logger.info(f"Chunks already exact on '{TARGET_EMBEDDING_VERSION}' (cos >= {PARITY_COSINE_THRESHOLD}): {stats['already_verified']}")
+        logger.info(f"Chunks requiring re-embedding/version normalization: {len(to_process)}")
 
         if not to_process:
             logger.info("All chunks are already up-to-date with verified ONNX embeddings.")
@@ -126,13 +158,11 @@ async def reembed_all_chunks(batch_size: int = 15, dry_run: bool = False) -> Dic
 
         for batch_idx in range(total_batches):
             batch = to_process[batch_idx * batch_size : (batch_idx + 1) * batch_size]
-            b_texts = [c["content"] for c in batch]
             b_ids = [c["id"] for c in batch]
 
             t_start = time.time()
             try:
-                # Generate real passage embeddings with ONNX model
-                vectors = await local_e5_service.embed_passages_batch(b_texts)
+                vectors = [c["_exact_vec"] for c in batch]
 
                 # Validate vectors before updating database
                 for idx, vec in enumerate(vectors):
@@ -144,7 +174,7 @@ async def reembed_all_chunks(batch_size: int = 15, dry_run: bool = False) -> Dic
                     if not math.isclose(norm, 1.0, abs_tol=1e-4):
                         raise ValueError(f"Vector for chunk {b_ids[idx]} is not L2 normalized (norm={norm})")
 
-                # Update batch in database
+                # Update batch in database (scoped by partition key class_grade + id)
                 for chunk_record, vec in zip(batch, vectors):
                     vec_str = "[" + ",".join(f"{x:.8f}" for x in vec) + "]"
                     update_sql = """
@@ -153,7 +183,7 @@ async def reembed_all_chunks(batch_size: int = 15, dry_run: bool = False) -> Dic
                             embedding_model = :model_name,
                             embedding_version = :version,
                             updated_at = NOW()
-                        WHERE id = :chunk_id;
+                        WHERE class_grade = :class_grade AND id = :chunk_id;
                     """
                     await db.execute(
                         text(update_sql),
@@ -161,6 +191,7 @@ async def reembed_all_chunks(batch_size: int = 15, dry_run: bool = False) -> Dic
                             "embedding": vec_str,
                             "model_name": TARGET_MODEL_NAME,
                             "version": TARGET_EMBEDDING_VERSION,
+                            "class_grade": chunk_record["class_grade"],
                             "chunk_id": chunk_record["id"],
                         }
                     )

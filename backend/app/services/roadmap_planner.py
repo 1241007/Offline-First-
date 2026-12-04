@@ -4,7 +4,7 @@ import math
 from typing import Dict, Any, List, Optional
 import uuid
 
-from app.schemas.roadmap_websocket import SkillStatusEnum
+from app.schemas.personalized_roadmap import SkillStatusEnum
 from app.services.roadmap_knowledge_graph import get_course_knowledge_graph
 from app.services.roadmap_graph_validator import RoadmapGraphValidator
 

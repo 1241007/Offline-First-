@@ -554,7 +554,7 @@ fun RoadmapScreen(
                                                 roadmapPrimary = roadmapPrimary,
                                                 onContinueLearning = {
                                                     viewModel.selectPersonalizedRoadmap(roadmap)
-                                                    selectedPersonalizedRoadmap = roadmap
+                                                    onOpenSavedRoadmap(roadmap)
                                                 },
                                                 onRename = {
                                                     roadmapToRename = roadmap
@@ -717,7 +717,7 @@ fun RoadmapScreen(
                                             roadmapPrimary = roadmapPrimary,
                                             onContinueLearning = {
                                                 viewModel.selectPersonalizedRoadmap(roadmap)
-                                                selectedPersonalizedRoadmap = roadmap
+                                                onOpenSavedRoadmap(roadmap)
                                             },
                                             onRename = {
                                                 roadmapToRename = roadmap

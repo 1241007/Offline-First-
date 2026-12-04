@@ -3,28 +3,31 @@ package com.offline_First.ui.screens.roadmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offline_First.data.AppContainer
-import com.offline_First.data.remote.RoadmapWsEvent
 import com.offline_First.data.repository.RoadmapRepository
 import com.offline_First.domain.model.AssessmentPhase
 import com.offline_First.domain.model.AssessmentQuestion
 import com.offline_First.domain.model.AssessmentQuestionType
 import com.offline_First.domain.model.AssessmentSessionState
+import com.offline_First.domain.model.GenerationJobState
 import com.offline_First.domain.model.PersonalizedRoadmapDetail
 import com.offline_First.domain.model.PersonalizedRoadmapTopic
 import com.offline_First.domain.model.PersonalizedTopicStatus
+import com.offline_First.domain.model.RoadmapRecommendations
 import com.offline_First.domain.model.TopicLearningContent
 import com.offline_First.domain.model.TopicAssessmentResult
 import com.offline_First.domain.model.TopicReviewResult
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.util.UUID
 
 data class PersonalizedRoadmapUiState(
     val assessmentState: AssessmentSessionState? = null,
+    val resumableSession: AssessmentSessionState? = null,
     val activeRoadmap: PersonalizedRoadmapDetail? = null,
     val savedRoadmaps: List<PersonalizedRoadmapDetail> = emptyList(),
     val targetCourseInput: String = "",
@@ -33,6 +36,8 @@ data class PersonalizedRoadmapUiState(
     val isLoading: Boolean = false,
     val isSubmittingAnswer: Boolean = false,
     val isGenerating: Boolean = false,
+    val generationJob: GenerationJobState? = null,
+    val generationIdempotencyKey: String? = null,
     val errorMessage: String? = null,
     val selectedTopic: PersonalizedRoadmapTopic? = null,
     val explanationMessage: String? = null,
@@ -49,6 +54,7 @@ data class PersonalizedRoadmapUiState(
     val assessmentResult: TopicAssessmentResult? = null,
     val isReviewingTopic: Boolean = false,
     val topicReviewMessage: String? = null,
+    val recommendations: RoadmapRecommendations? = null,
     val roadmapJustGenerated: Boolean = false
 )
 
@@ -58,130 +64,10 @@ class PersonalizedRoadmapViewModel(
 
     private val _uiState = MutableStateFlow(PersonalizedRoadmapUiState())
     val uiState: StateFlow<PersonalizedRoadmapUiState> = _uiState.asStateFlow()
+    private var pollingJob: Job? = null
 
     init {
         loadSavedRoadmaps()
-        observeWebSocketEvents()
-    }
-
-    private fun observeWebSocketEvents() {
-        viewModelScope.launch {
-            repository.observeRoadmapWsEvents().collect { event ->
-                when (event) {
-                    is RoadmapWsEvent.SessionReady -> {
-                        val q = parseQuestionFromJson(event.currentQuestionJson)
-                        _uiState.update { state ->
-                            val current = state.assessmentState ?: AssessmentSessionState(
-                                id = event.sessionId,
-                                sessionId = event.sessionId,
-                                domain = event.domain
-                            )
-                            state.copy(
-                                isLoading = false,
-                                assessmentState = current.copy(
-                                    id = event.sessionId,
-                                    sessionId = event.sessionId,
-                                    domain = event.domain,
-                                    currentQuestion = q ?: current.currentQuestion,
-                                    phase = AssessmentPhase.DIAGNOSTIC,
-                                    completenessPercentage = event.completenessPercentage,
-                                    questionNumber = 1,
-                                    totalQuestions = 5
-                                )
-                            )
-                        }
-                    }
-                    is RoadmapWsEvent.NextQuestion -> {
-                        val q = parseQuestionFromJson(event.nextQuestionJson)
-                        _uiState.update { state ->
-                            val current = state.assessmentState ?: return@update state
-                            state.copy(
-                                isSubmittingAnswer = false,
-                                assessmentState = current.copy(
-                                    currentQuestion = q ?: current.currentQuestion,
-                                    lastAnswerExplanation = event.feedback,
-                                    completenessPercentage = event.completenessPercentage,
-                                    questionNumber = current.questionNumber + 1
-                                )
-                            )
-                        }
-                    }
-                    is RoadmapWsEvent.SessionComplete -> {
-                        _uiState.update { state ->
-                            val current = state.assessmentState ?: return@update state
-                            state.copy(
-                                isSubmittingAnswer = false,
-                                assessmentState = current.copy(
-                                    phase = AssessmentPhase.SUMMARY,
-                                    isComplete = true,
-                                    lastAnswerExplanation = event.feedback
-                                )
-                            )
-                        }
-                    }
-                    is RoadmapWsEvent.RoadmapGenerationStarted -> {
-                        _uiState.update { it.copy(isGenerating = true) }
-                    }
-                    is RoadmapWsEvent.RoadmapReady -> {
-                        viewModelScope.launch {
-                            repository.getPersonalizedRoadmapDetail(event.sessionId)
-                                .onSuccess { roadmap ->
-                                    _uiState.update { state ->
-                                        state.copy(
-                                            isGenerating = false,
-                                            activeRoadmap = roadmap,
-                                            savedRoadmaps = listOf(roadmap) + state.savedRoadmaps.filter { it.id != roadmap.id },
-                                            assessmentState = null,
-                                            roadmapJustGenerated = true
-                                        )
-                                    }
-                                }
-                                .onFailure {
-                                    _uiState.update { it.copy(isGenerating = false) }
-                                }
-                        }
-                    }
-                    is RoadmapWsEvent.Error -> {
-                        _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                isSubmittingAnswer = false,
-                                isGenerating = false,
-                                errorMessage = event.message
-                            )
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-        }
-    }
-
-    private fun parseQuestionFromJson(qJson: JSONObject?): AssessmentQuestion? {
-        if (qJson == null) return null
-        val qTypeStr = qJson.optString("question_type", "MULTIPLE_CHOICE")
-        val qType = try {
-            AssessmentQuestionType.valueOf(qTypeStr.uppercase())
-        } catch (_: Exception) {
-            AssessmentQuestionType.MULTIPLE_CHOICE
-        }
-        val opts = mutableListOf<String>()
-        qJson.optJSONArray("options")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                opts.add(arr.optString(i))
-            }
-        }
-        return AssessmentQuestion(
-            id = qJson.optString("id", UUID.randomUUID().toString()),
-            topicTag = qJson.optString("topic_tag", "core"),
-            questionType = qType,
-            prompt = qJson.optString("prompt", ""),
-            codeSnippet = if (qJson.has("code_snippet") && !qJson.isNull("code_snippet")) qJson.optString("code_snippet") else null,
-            options = opts,
-            correctOptionIndex = if (qJson.has("correct_option_index") && !qJson.isNull("correct_option_index")) qJson.optInt("correct_option_index") else null,
-            difficultyLevel = qJson.optInt("difficulty_level", 1),
-            explanation = qJson.optString("explanation", "")
-        )
     }
 
     fun updateCourseInput(input: String) {
@@ -224,12 +110,24 @@ class PersonalizedRoadmapViewModel(
         }
     }
 
-    fun startAssessment(domain: String = "Python") {
-        repository.connectRoadmapWs()
-        repository.sendWsStartRoadmap(domain = domain)
+    fun startAssessment(
+        domain: String = "Python",
+        goal: String? = null,
+        level: String? = null,
+        weeklyHours: Double? = null
+    ) {
+        pollingJob?.cancel()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            repository.startPersonalizedAssessment(domain)
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    errorMessage = null,
+                    generationJob = null,
+                    generationIdempotencyKey = null,
+                    resumableSession = null
+                )
+            }
+            repository.startPersonalizedAssessment(domain, goal, level, weeklyHours)
                 .onSuccess { session ->
                     _uiState.update {
                         it.copy(
@@ -250,39 +148,101 @@ class PersonalizedRoadmapViewModel(
         }
     }
 
+    fun checkActiveAssessmentSession() {
+        viewModelScope.launch {
+            repository.getActiveAssessmentSession()
+                .onSuccess { active ->
+                    if (active != null && active.roadmapId == null) {
+                        _uiState.update { it.copy(resumableSession = active) }
+                        repository.getSessionGenerationJob(active.sessionId)
+                            .onSuccess { existingJob ->
+                                if (existingJob != null && (existingJob.status == "QUEUED" || existingJob.status == "RUNNING")) {
+                                    _uiState.update {
+                                        it.copy(
+                                            assessmentState = active,
+                                            isGenerating = true,
+                                            generationJob = existingJob
+                                        )
+                                    }
+                                    startJobPolling(existingJob.jobId)
+                                }
+                            }
+                    }
+                }
+        }
+    }
+
+    fun resumeActiveSession() {
+        val resumable = _uiState.value.resumableSession ?: return
+        _uiState.update {
+            it.copy(
+                assessmentState = resumable,
+                resumableSession = null,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun dismissResumableSession() {
+        _uiState.update { it.copy(resumableSession = null) }
+    }
+
+    fun editAssessmentAnswer(
+        turnIndex: Int? = null,
+        dimension: String? = null,
+        newAnswer: String
+    ) {
+        val currentSession = _uiState.value.assessmentState ?: return
+        val clean = newAnswer.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(isSubmittingAnswer = true, errorMessage = null) }
+        viewModelScope.launch {
+            repository.editAssessmentAnswer(
+                sessionId = currentSession.sessionId,
+                turnIndex = turnIndex,
+                dimension = dimension,
+                newAnswer = clean
+            ).onSuccess { updated ->
+                _uiState.update {
+                    it.copy(
+                        isSubmittingAnswer = false,
+                        assessmentState = updated,
+                        generationIdempotencyKey = null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSubmittingAnswer = false,
+                        errorMessage = err.localizedMessage ?: "Failed to update answer"
+                    )
+                }
+            }
+        }
+    }
+
     fun submitAnswer(answer: String, quizSelectedIndex: Int? = null) {
         val currentSession = _uiState.value.assessmentState ?: return
-        val currentQ = currentSession.currentQuestion
         _uiState.update { it.copy(isSubmittingAnswer = true, errorMessage = null) }
 
-        if (repository.isWsConnected()) {
-            repository.sendWsSubmitAnswer(
+        viewModelScope.launch {
+            repository.submitAssessmentAnswer(
                 sessionId = currentSession.sessionId,
-                questionId = currentQ?.id,
-                answerText = answer,
-                quizIndex = quizSelectedIndex
-            )
-            // The response will arrive via observeWebSocketEvents() (RoadmapWsEvent.NextQuestion / SessionComplete)
-        } else {
-            viewModelScope.launch {
-                repository.submitAssessmentAnswer(
-                    sessionId = currentSession.sessionId,
-                    answer = answer,
-                    quizSelectedIndex = quizSelectedIndex
-                ).onSuccess { updatedSession ->
-                    _uiState.update {
-                        it.copy(
-                            isSubmittingAnswer = false,
-                            assessmentState = updatedSession
-                        )
-                    }
-                }.onFailure { error ->
-                    _uiState.update {
-                        it.copy(
-                            isSubmittingAnswer = false,
-                            errorMessage = error.localizedMessage ?: "Failed to submit answer"
-                        )
-                    }
+                answer = answer,
+                quizSelectedIndex = quizSelectedIndex
+            ).onSuccess { updatedSession ->
+                _uiState.update {
+                    it.copy(
+                        isSubmittingAnswer = false,
+                        assessmentState = updatedSession
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isSubmittingAnswer = false,
+                        errorMessage = error.localizedMessage ?: "Failed to submit answer"
+                    )
                 }
             }
         }
@@ -325,11 +285,16 @@ class PersonalizedRoadmapViewModel(
     // -----------------------------------------------------------------------
 
     fun resetAssessment() {
+        pollingJob?.cancel()
         _uiState.update {
             it.copy(
                 assessmentState = null,
+                resumableSession = null,
                 targetCourseInput = "",
                 courseValidationError = null,
+                generationJob = null,
+                generationIdempotencyKey = null,
+                isGenerating = false,
                 roadmapJustGenerated = false
             )
         }
@@ -341,25 +306,36 @@ class PersonalizedRoadmapViewModel(
 
     fun generateRoadmap() {
         val currentSession = _uiState.value.assessmentState ?: return
-        _uiState.update { it.copy(isGenerating = true, errorMessage = null) }
+        val idemKey = _uiState.value.generationIdempotencyKey
+            ?: "idem_${currentSession.sessionId}_${UUID.randomUUID()}"
+        pollingJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                errorMessage = null,
+                generationIdempotencyKey = idemKey
+            )
+        }
 
-        if (repository.isWsConnected()) {
-            repository.sendWsGenerateRoadmap(currentSession.sessionId)
-            // The response will arrive via observeWebSocketEvents() (RoadmapWsEvent.RoadmapReady)
-        } else {
-            viewModelScope.launch {
+        viewModelScope.launch {
+            val enqueueRes = repository.enqueueRoadmapGeneration(
+                sessionId = currentSession.sessionId,
+                idempotencyKey = idemKey
+            )
+            if (enqueueRes.isSuccess) {
+                val job = enqueueRes.getOrThrow()
+                _uiState.update { it.copy(generationJob = job) }
+                handleJobSnapshot(job)
+                if (job.status == "QUEUED" || job.status == "RUNNING") {
+                    startJobPolling(job.jobId)
+                }
+                return@launch
+            }
+
+            val enqueueErr = enqueueRes.exceptionOrNull()
+            if (enqueueErr is UnsupportedOperationException) {
                 repository.generatePersonalizedRoadmap(currentSession.sessionId)
-                    .onSuccess { roadmap ->
-                        _uiState.update { state ->
-                            state.copy(
-                                isGenerating = false,
-                                activeRoadmap = roadmap,
-                                savedRoadmaps = listOf(roadmap) + state.savedRoadmaps.filter { it.id != roadmap.id },
-                                assessmentState = null,
-                                roadmapJustGenerated = true
-                            )
-                        }
-                    }
+                    .onSuccess { roadmap -> onRoadmapGeneratedSuccess(roadmap) }
                     .onFailure { error ->
                         _uiState.update {
                             it.copy(
@@ -368,7 +344,124 @@ class PersonalizedRoadmapViewModel(
                             )
                         }
                     }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        errorMessage = enqueueErr?.localizedMessage ?: "Failed to start roadmap generation"
+                    )
+                }
             }
+        }
+    }
+
+    fun retryGeneration() {
+        val currentJob = _uiState.value.generationJob
+        if (currentJob == null) {
+            generateRoadmap()
+            return
+        }
+        pollingJob?.cancel()
+        _uiState.update { it.copy(isGenerating = true, errorMessage = null) }
+        viewModelScope.launch {
+            repository.retryGenerationJob(currentJob.jobId)
+                .onSuccess { retried ->
+                    _uiState.update { it.copy(generationJob = retried) }
+                    if (retried.status == "QUEUED" || retried.status == "RUNNING") {
+                        startJobPolling(retried.jobId)
+                    } else {
+                        handleJobSnapshot(retried)
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            errorMessage = err.localizedMessage ?: "Retry failed"
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun startJobPolling(jobId: String) {
+        pollingJob?.cancel()
+        pollingJob = viewModelScope.launch {
+            repeat(90) {
+                delay(1000L)
+                val res = repository.getGenerationJob(jobId)
+                if (res.isSuccess) {
+                    val job = res.getOrThrow()
+                    _uiState.update { it.copy(generationJob = job) }
+                    if (job.status == "COMPLETED" || job.status == "FAILED") {
+                        handleJobSnapshot(job)
+                        return@launch
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isGenerating = false,
+                    errorMessage = "Generation is taking longer than expected. Your job is saved—tap Retry to check status."
+                )
+            }
+        }
+    }
+
+    private fun handleJobSnapshot(job: GenerationJobState) {
+        when (job.status) {
+            "COMPLETED" -> {
+                val ready = job.roadmap
+                if (ready != null) {
+                    onRoadmapGeneratedSuccess(ready)
+                } else if (!job.roadmapId.isNullOrBlank()) {
+                    viewModelScope.launch {
+                        repository.getPersonalizedRoadmapDetail(job.roadmapId)
+                            .onSuccess { onRoadmapGeneratedSuccess(it) }
+                            .onFailure { err ->
+                                _uiState.update {
+                                    it.copy(
+                                        isGenerating = false,
+                                        errorMessage = err.localizedMessage ?: "Roadmap ready, but failed to fetch detail"
+                                    )
+                                }
+                            }
+                    }
+                }
+            }
+            "FAILED" -> {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        errorMessage = job.errorMessage ?: "Roadmap generation failed"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun onRoadmapGeneratedSuccess(roadmap: PersonalizedRoadmapDetail) {
+        _uiState.update { state ->
+            state.copy(
+                isGenerating = false,
+                generationJob = null,
+                generationIdempotencyKey = null,
+                activeRoadmap = roadmap,
+                savedRoadmaps = listOf(roadmap) + state.savedRoadmaps.filter { it.id != roadmap.id },
+                assessmentState = null,
+                resumableSession = null,
+                roadmapJustGenerated = true
+            )
+        }
+        loadRecommendations(roadmap.id)
+    }
+
+    fun loadRecommendations(roadmapId: String) {
+        viewModelScope.launch {
+            repository.getRoadmapRecommendations(roadmapId)
+                .onSuccess { recs ->
+                    _uiState.update { it.copy(recommendations = recs) }
+                }
         }
     }
 
@@ -388,6 +481,7 @@ class PersonalizedRoadmapViewModel(
 
     fun openRoadmap(roadmap: PersonalizedRoadmapDetail) {
         _uiState.update { it.copy(activeRoadmap = roadmap, assessmentState = null) }
+        loadRecommendations(roadmap.id)
     }
 
     // -----------------------------------------------------------------------
@@ -545,6 +639,7 @@ class PersonalizedRoadmapViewModel(
                         } else curr.savedRoadmaps
                     )
                 }
+                loadRecommendations(roadmapId)
                 onEvaluated(res)
             }.onFailure { err ->
                 _uiState.update {
@@ -586,6 +681,7 @@ class PersonalizedRoadmapViewModel(
                             savedRoadmaps = state.savedRoadmaps.map { if (it.id == updatedRoadmap.id) updatedRoadmap else it }
                         )
                     }
+                    loadRecommendations(roadmapId)
                     onCompleted()
                 }
                 .onFailure { error ->
@@ -632,7 +728,7 @@ class PersonalizedRoadmapViewModel(
             updatedAtMillis = System.currentTimeMillis()
         ).withRecomputedStatuses()
 
-        updateRoadmapLocallyAndPersist(updated)
+        updateRoadmapLocallyAndPersist(updated, topicId to "IN_PROGRESS")
     }
 
     fun skipTopic(topicId: String) {
@@ -643,8 +739,8 @@ class PersonalizedRoadmapViewModel(
         val updated = roadmap.copy(
             topics = updatedTopics,
             updatedAtMillis = System.currentTimeMillis()
-        )
-        updateRoadmapLocallyAndPersist(updated)
+        ).withRecomputedStatuses()
+        updateRoadmapLocallyAndPersist(updated, topicId to "SKIPPED")
     }
 
     fun resetTopicStatus(topicId: String) {
@@ -656,10 +752,13 @@ class PersonalizedRoadmapViewModel(
             inProgressTopicIds = currentInProgress,
             updatedAtMillis = System.currentTimeMillis()
         ).withRecomputedStatuses()
-        updateRoadmapLocallyAndPersist(updated)
+        updateRoadmapLocallyAndPersist(updated, topicId to "UNLOCKED")
     }
 
-    private fun updateRoadmapLocallyAndPersist(updated: PersonalizedRoadmapDetail) {
+    private fun updateRoadmapLocallyAndPersist(
+        updated: PersonalizedRoadmapDetail,
+        progressSync: Pair<String, String>? = null
+    ) {
         _uiState.update { state ->
             state.copy(
                 activeRoadmap = updated,
@@ -668,6 +767,15 @@ class PersonalizedRoadmapViewModel(
         }
         viewModelScope.launch {
             repository.savePersonalizedRoadmap(updated)
+            if (progressSync != null) {
+                repository.updateTopicProgress(
+                    roadmapId = updated.id,
+                    topicId = progressSync.first,
+                    status = progressSync.second
+                ).onSuccess { recs ->
+                    _uiState.update { it.copy(recommendations = recs) }
+                }
+            }
         }
     }
 
@@ -705,10 +813,5 @@ class PersonalizedRoadmapViewModel(
 
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        repository.disconnectRoadmapWs()
     }
 }

@@ -53,7 +53,13 @@ fun PersonalizedRoadmapScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val roadmap = remember(uiState.activeRoadmap) {
-        uiState.activeRoadmap?.withSynthesizedTopicsIfEmpty()
+        uiState.activeRoadmap?.let {
+            if (it.topics.isNotEmpty()) it.withRecomputedStatuses() else it.withSynthesizedTopicsIfEmpty()
+        }
+    }
+
+    LaunchedEffect(roadmap?.id) {
+        roadmap?.id?.let { viewModel.loadRecommendations(it) }
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -198,7 +204,32 @@ fun PersonalizedRoadmapScreen(
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                // Top Roadmap Progress Card
+                if (roadmap.isFallback) {
+                    Surface(
+                        color = EduNovaAccent.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, EduNovaAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Info, null, tint = EduNovaAccent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = roadmap.personalizationSummary?.fallbackDisclosure
+                                    ?: "Generated using verified deterministic fallback blueprint.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = onSurface
+                            )
+                        }
+                    }
+                }
+
+                // Top Roadmap Progress + Workload Summary Card
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -216,14 +247,19 @@ fun PersonalizedRoadmapScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${roadmap.completedCount} of ${roadmap.totalTopics} Topics Completed",
+                                    text = "${roadmap.completedCount} of ${roadmap.totalTopics} Nodes Completed",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
+                                val ws = roadmap.workloadSummary
                                 Text(
-                                    text = "Estimated: ${roadmap.estimatedWeeks} weeks @ ${roadmap.studyHoursPerWeek}h/week",
+                                    text = if (ws != null) {
+                                        "${ws.mandatoryHours.toInt()}h core · ${ws.optionalHours.toInt()}h opt · Critical ${ws.criticalPathHours.toInt()}h · ~${ws.expectedCalendarWeeks} wks"
+                                    } else {
+                                        "Estimated: ${roadmap.estimatedWeeks} weeks @ ${roadmap.studyHoursPerWeek}h/week"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = onSurfaceVariant
                                 )
@@ -248,23 +284,19 @@ fun PersonalizedRoadmapScreen(
                     }
                 }
 
-                // View Mode Switcher: Interactive Graph vs Topic List
+                // View Mode Switcher: Graph Map | Curriculum | Projects & Career
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(
                         selected = selectedViewMode == 0,
                         onClick = { selectedViewMode = 0 },
-                        label = { Text("Interactive Graph") },
+                        label = { Text("Graph Map", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = {
-                            Icon(
-                                Icons.Default.Hub,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = primaryColor.copy(alpha = 0.15f),
@@ -275,13 +307,22 @@ fun PersonalizedRoadmapScreen(
                     FilterChip(
                         selected = selectedViewMode == 1,
                         onClick = { selectedViewMode = 1 },
-                        label = { Text("Topic List") },
+                        label = { Text("Curriculum", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = {
-                            Icon(
-                                Icons.Default.FormatListNumbered,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Icon(Icons.Default.FormatListNumbered, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = primaryColor.copy(alpha = 0.15f),
+                            selectedLabelColor = primaryColor
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = selectedViewMode == 2,
+                        onClick = { selectedViewMode = 2 },
+                        label = { Text("Projects", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = primaryColor.copy(alpha = 0.15f),
@@ -291,32 +332,87 @@ fun PersonalizedRoadmapScreen(
                     )
                 }
 
-                if (selectedViewMode == 0) {
-                    // --- 1. Interactive 2D Navigable Graph View ---
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        PersonalizedNavigableGraphView(
-                            roadmap = roadmap,
-                            selectedTopicId = uiState.selectedTopic?.id,
-                            onTopicSelected = { topic ->
-                                viewModel.selectTopic(topic)
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                when (selectedViewMode) {
+                    0 -> {
+                        // --- 1. Interactive 2D Navigable Graph View ---
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            PersonalizedNavigableGraphView(
+                                roadmap = roadmap,
+                                selectedTopicId = uiState.selectedTopic?.id,
+                                onTopicSelected = { topic ->
+                                    viewModel.selectTopic(topic)
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
-                } else {
-                    // --- 2. Sequential Topic List View ---
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
+                    1 -> {
+                        // --- 2. Curriculum List & Adaptive Recommendations ---
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            uiState.recommendations?.let { recs ->
+                                if (recs.recommendedNextTopics.isNotEmpty() || recs.revisionRequiredTopics.isNotEmpty() || recs.scheduleAdjustment.isNotBlank()) {
+                                    item(key = "adaptive_recs") {
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = CardDefaults.cardColors(containerColor = EduNovaSecondary.copy(alpha = 0.08f)),
+                                            border = BorderStroke(1.dp, EduNovaSecondary.copy(alpha = 0.28f))
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Adaptive Next Recommendations",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = EduNovaSecondary
+                                                )
+                                                if (recs.scheduleAdjustment.isNotBlank()) {
+                                                    Text(
+                                                        text = recs.scheduleAdjustment,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = onSurfaceVariant
+                                                    )
+                                                }
+                                                recs.recommendedNextTopics.take(3).forEach { rec ->
+                                                    Text(
+                                                        text = "→ ${rec.title}${if (rec.reason.isNotBlank()) " — ${rec.reason}" else ""}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        modifier = Modifier.clickable {
+                                                            viewModel.loadTopicContent(roadmap.id, rec.id)
+                                                            onOpenTopicDetail(rec.id)
+                                                        }
+                                                    )
+                                                }
+                                                recs.revisionRequiredTopics.take(2).forEach { rev ->
+                                                    Text(
+                                                        text = "↺ Needs Revision: ${rev.title}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = EduNovaAccent,
+                                                        modifier = Modifier.clickable {
+                                                            viewModel.loadTopicContent(roadmap.id, rev.id)
+                                                            onOpenTopicDetail(rev.id)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         // Recommended Next Topic Banner
                         roadmap.recommendedNextTopic?.let { nextTopic ->
                             item(key = "recommended_topic") {
@@ -421,6 +517,88 @@ fun PersonalizedRoadmapScreen(
                                     onOpenTopicDetail(topic.id)
                                 }
                             )
+                        }
+                    }
+                    }
+                    else -> {
+                        // --- 3. Projects, Checkpoints & Career Milestones ---
+                        val milestoneNodes = remember(roadmap.topics) {
+                            roadmap.topics.filter {
+                                it.nodeType in setOf(
+                                    NodeType.PROJECT,
+                                    NodeType.CHECKPOINT,
+                                    NodeType.CAREER_MILESTONE
+                                )
+                            }
+                        }
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (milestoneNodes.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = "No project or career milestone nodes found yet.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                items(milestoneNodes, key = { "proj_${it.id}" }) { node ->
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                viewModel.loadTopicContent(roadmap.id, node.id)
+                                                onOpenTopicDetail(node.id)
+                                            },
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = CardDefaults.cardColors(containerColor = surfaceColor),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = node.nodeType.name.replace("_", " "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = primaryColor,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${node.estimatedMinutes / 60}h · ${node.status.name}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (node.status.isDone) EduNovaSuccess else onSurfaceVariant
+                                                )
+                                            }
+                                            Text(
+                                                text = node.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (node.shortDescription.isNotBlank()) {
+                                                Text(
+                                                    text = node.shortDescription,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = onSurfaceVariant
+                                                )
+                                            }
+                                            node.deliverables.take(3).forEach { del ->
+                                                Text("✓ $del", style = MaterialTheme.typography.labelSmall, color = EduNovaSuccess)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

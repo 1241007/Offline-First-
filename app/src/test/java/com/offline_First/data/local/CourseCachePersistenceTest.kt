@@ -677,8 +677,8 @@ class CourseCachePersistenceTest {
 
     @Test
     fun testDatabaseUpgradeLogicPreservesExistingData() {
-        // 1. Verify database version constant has been upgraded to 6
-        assertEquals("ChatCacheDatabase version must be upgraded to 6", 6, ChatCacheDatabase.DATABASE_VERSION)
+        // 1. Verify database version constant has been upgraded to 7
+        assertEquals("ChatCacheDatabase version must be upgraded to 7", 7, ChatCacheDatabase.DATABASE_VERSION)
         assertEquals("edunova_chat_cache.db", ChatCacheDatabase.DATABASE_NAME)
 
         // 2. Simulate upgrade migration:

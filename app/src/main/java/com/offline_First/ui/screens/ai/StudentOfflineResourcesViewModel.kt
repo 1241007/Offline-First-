@@ -80,6 +80,7 @@ open class StudentOfflineResourcesViewModel(
 ) : ViewModel() {
 
     private val activeScope: CoroutineScope = scopeOverride ?: viewModelScope
+    private val ioDispatcher = if (scopeOverride != null) Dispatchers.Unconfined else Dispatchers.IO
 
     private val _isStudentMode = MutableStateFlow(false)
     val isStudentMode: StateFlow<Boolean> = _isStudentMode.asStateFlow()
@@ -239,33 +240,36 @@ open class StudentOfflineResourcesViewModel(
 
     private fun checkLocalPackStatus() {
         if (!_isStudentMode.value) return
-        try {
-            val db = syllabusDatabaseProvider()
-            val state = _syllabusUiState.value
-            val installed = db.getInstalledPack(state.board, state.classGrade, state.selectedSubject)
-            if (installed != null) {
-                _syllabusUiState.update {
-                    it.copy(
-                        status = SyllabusStatus.DOWNLOADED,
-                        chunkCount = installed.chunkCount,
-                        progress = 1f,
-                        packId = installed.packId,
-                        statusMessage = "${installed.chunkCount} curriculum chunks ready"
-                    )
+        activeScope.launch {
+            try {
+                val state = _syllabusUiState.value
+                val installed = withContext(ioDispatcher) {
+                    syllabusDatabaseProvider().getInstalledPack(state.board, state.classGrade, state.selectedSubject)
                 }
-            } else {
-                _syllabusUiState.update {
-                    it.copy(
-                        status = SyllabusStatus.NOT_DOWNLOADED,
-                        chunkCount = 0,
-                        progress = 0f,
-                        packId = null,
-                        statusMessage = "Not downloaded"
-                    )
+                if (installed != null) {
+                    _syllabusUiState.update {
+                        it.copy(
+                            status = SyllabusStatus.DOWNLOADED,
+                            chunkCount = installed.chunkCount,
+                            progress = 1f,
+                            packId = installed.packId,
+                            statusMessage = "${installed.chunkCount} curriculum chunks ready"
+                        )
+                    }
+                } else {
+                    _syllabusUiState.update {
+                        it.copy(
+                            status = SyllabusStatus.NOT_DOWNLOADED,
+                            chunkCount = 0,
+                            progress = 0f,
+                            packId = null,
+                            statusMessage = "Not downloaded"
+                        )
+                    }
                 }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Error checking pack status: ${e.message}")
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Error checking pack status: ${e.message}")
         }
     }
 
@@ -291,6 +295,7 @@ open class StudentOfflineResourcesViewModel(
     fun downloadSyllabus() {
         if (!_isStudentMode.value) return
         val state = _syllabusUiState.value
+        if (state.status == SyllabusStatus.DOWNLOADING) return
         activeScope.launch {
             _syllabusUiState.update {
                 it.copy(
@@ -377,21 +382,20 @@ open class StudentOfflineResourcesViewModel(
         activeScope.launch {
             try {
                 val state = _syllabusUiState.value
-                val db = syllabusDatabaseProvider()
-                val packId = state.packId ?: db.getInstalledPack(state.board, state.classGrade, state.selectedSubject)?.packId
-
-                if (packId != null) {
-                    val deleted = db.deletePack(packId)
-                    if (deleted) {
-                        _syllabusUiState.update {
-                            it.copy(
-                                status = SyllabusStatus.NOT_DOWNLOADED,
-                                chunkCount = 0,
-                                progress = 0f,
-                                packId = null,
-                                statusMessage = "Not downloaded"
-                            )
-                        }
+                val deleted = withContext(ioDispatcher) {
+                    val db = syllabusDatabaseProvider()
+                    val packId = state.packId ?: db.getInstalledPack(state.board, state.classGrade, state.selectedSubject)?.packId
+                    if (packId != null) db.deletePack(packId) else false
+                }
+                if (deleted) {
+                    _syllabusUiState.update {
+                        it.copy(
+                            status = SyllabusStatus.NOT_DOWNLOADED,
+                            chunkCount = 0,
+                            progress = 0f,
+                            packId = null,
+                            statusMessage = "Not downloaded"
+                        )
                     }
                 }
             } catch (e: Throwable) {

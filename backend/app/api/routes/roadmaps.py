@@ -1,7 +1,7 @@
 """Roadmap API routes for System and Personalized Roadmaps"""
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import get_current_user_id
@@ -17,6 +17,9 @@ from app.schemas.personalized_roadmap import (
     AssessmentSessionResponse,
     SubmitAssessmentAnswerRequest,
     ProfileCorrectionRequest,
+    EditAssessmentAnswerRequest,
+    GenerateRoadmapRequest,
+    GenerationJobResponse,
     PersonalizedRoadmapDetailResponse,
     SavePersonalizedRoadmapRequest,
     RoadmapMilestonesSyncRequest,
@@ -31,6 +34,8 @@ from app.schemas.personalized_roadmap import (
     SubmitTopicAssessmentRequest,
     SubmitTopicAssessmentResponse,
     ReviewTopicResponse,
+    TopicProgressUpdateRequest,
+    RoadmapRecommendationsResponse,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["roadmaps"])
@@ -169,26 +174,110 @@ async def correct_profile_field(
 
 
 @router.post(
+    "/roadmaps/personalized/session/{session_id}/edit-answer",
+    response_model=AssessmentSessionResponse,
+)
+async def edit_assessment_answer(
+    session_id: str,
+    payload: EditAssessmentAnswerRequest,
+    current_user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Edit a previously submitted assessment answer and re-evaluate readiness."""
+    service = PersonalizedRoadmapService(db)
+    try:
+        return await service.edit_assessment_answer(
+            user_id=current_user_id,
+            session_id=session_id,
+            new_answer=payload.new_answer,
+            turn_index=payload.turn_index,
+            dimension=payload.dimension,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post(
     "/roadmaps/personalized/session/{session_id}/generate",
-    response_model=PersonalizedRoadmapDetailResponse,
-    status_code=status.HTTP_201_CREATED,
+    response_model=GenerationJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def generate_personalized_roadmap(
     session_id: str,
+    payload: Optional[GenerateRoadmapRequest] = Body(default=None),
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     current_user_id: str = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Generate a validated, personalized roadmap using Claude Sonnet 4.5 based on gathered assessment evidence.
+    Idempotently enqueue or retrieve a durable personalized roadmap generation job.
     """
     service = PersonalizedRoadmapService(db)
+    eff_key = (
+        (payload.idempotency_key if payload and payload.idempotency_key else None)
+        or idempotency_key_header
+    )
+    force_retry = bool(payload.force_retry) if payload else False
     try:
-        return await service.generate_roadmap_from_assessment(
+        return await service.enqueue_generation_job(
             user_id=current_user_id,
             session_id=session_id,
+            idempotency_key=eff_key,
+            force_retry=force_retry,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get(
+    "/roadmaps/personalized/jobs/{job_id}",
+    response_model=GenerationJobResponse,
+)
+async def get_personalized_generation_job(
+    job_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Poll durable generation job status, stage, progress, and result."""
+    service = PersonalizedRoadmapService(db)
+    job = await service.get_generation_job(user_id=current_user_id, job_id=job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Generation job not found")
+    return job
+
+
+@router.get(
+    "/roadmaps/personalized/session/{session_id}/job",
+    response_model=GenerationJobResponse,
+)
+async def get_session_generation_job(
+    session_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retrieve latest generation job for an assessment session (resumable polling)."""
+    service = PersonalizedRoadmapService(db)
+    job = await service.get_session_generation_job(user_id=current_user_id, session_id=session_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="No generation job found for session")
+    return job
+
+
+@router.post(
+    "/roadmaps/personalized/jobs/{job_id}/retry",
+    response_model=GenerationJobResponse,
+)
+async def retry_personalized_generation_job(
+    job_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retry a failed or interrupted generation job from its last committed checkpoint."""
+    service = PersonalizedRoadmapService(db)
+    try:
+        return await service.retry_generation_job(user_id=current_user_id, job_id=job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @router.post(
@@ -461,6 +550,52 @@ async def submit_topic_assessment(
             answers=payload.answers,
             hints_used=payload.hints_used,
             solution_revealed=payload.solution_revealed,
+            time_spent_minutes=payload.time_spent_minutes,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post(
+    "/roadmaps/personalized/{roadmap_id}/topics/{topic_id}/progress",
+    response_model=RoadmapRecommendationsResponse,
+)
+async def update_topic_progress(
+    roadmap_id: str,
+    topic_id: str,
+    payload: TopicProgressUpdateRequest,
+    current_user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Track study time, repeated mistakes, and topic progress; returns updated recommendations."""
+    service = PersonalizedRoadmapService(db)
+    try:
+        return await service.update_topic_progress(
+            roadmap_id=roadmap_id,
+            topic_id=topic_id,
+            user_id=current_user_id,
+            status=payload.status,
+            time_spent_minutes=payload.time_spent_minutes,
+            mistake_note=payload.mistake_note,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get(
+    "/roadmaps/personalized/{roadmap_id}/recommendations",
+    response_model=RoadmapRecommendationsResponse,
+)
+async def get_roadmap_recommendations(
+    roadmap_id: str,
+    current_user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retrieve progress-driven next topics, revision suggestions, and pace feedback."""
+    service = PersonalizedRoadmapService(db)
+    try:
+        return await service.get_roadmap_recommendations(
+            roadmap_id=roadmap_id, user_id=current_user_id
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))

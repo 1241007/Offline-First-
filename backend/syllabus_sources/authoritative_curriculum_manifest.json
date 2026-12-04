@@ -36,7 +36,7 @@
           "document_type": "curriculum_framework",
           "title": "CBSE Class 9-10 Mathematics Curriculum 2026-27",
           "filename": "Curriculum_2026_27_Mathematics.pdf",
-          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/Maths_SecP1_2026-27.pdf",
+          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/Maths_SecP1IX_2026-27.pdf",
           "authorization_status": "AUTHORIZED_FOR_INGESTION"
         },
         {
@@ -44,7 +44,7 @@
           "document_type": "curriculum_framework",
           "title": "CBSE Class 9-10 Social Science Curriculum 2026-27",
           "filename": "Curriculum_2026_27_Social_Science.pdf",
-          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/SocialScience_SecP1_2026-27.pdf",
+          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/SocialScience_SecP1IX_2026-27.pdf",
           "authorization_status": "AUTHORIZED_FOR_INGESTION"
         },
         {
@@ -52,7 +52,7 @@
           "document_type": "curriculum_framework",
           "title": "CBSE Class 9-10 English Curriculum 2026-27",
           "filename": "Curriculum_2026_27_English.pdf",
-          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/English_SecP1_2026-27.pdf",
+          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/English_LL_SecP1_2026-27.pdf",
           "authorization_status": "AUTHORIZED_FOR_INGESTION"
         }
       ],
@@ -114,27 +114,27 @@
           "document_type": "curriculum_framework",
           "title": "CBSE Class 10 Mathematics Curriculum 2026-27",
           "filename": "Curriculum_2026_27_Mathematics.pdf",
-          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/Maths_SecP1_2026-27.pdf",
+          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/Maths_SecP1X_2026-27.pdf",
           "authorization_status": "AUTHORIZED_FOR_INGESTION",
-          "ingestion_status": "PENDING_INGESTION"
+          "ingestion_status": "COMPLETED_IN_SUPABASE"
         },
         {
           "subject": "Social_Science",
           "document_type": "curriculum_framework",
           "title": "CBSE Class 10 Social Science Curriculum 2026-27",
           "filename": "Curriculum_2026_27_Social_Science.pdf",
-          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/SocialScience_SecP1_2026-27.pdf",
+          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/SocialScience_SecP1X_2026-27.pdf",
           "authorization_status": "AUTHORIZED_FOR_INGESTION",
-          "ingestion_status": "PENDING_INGESTION"
+          "ingestion_status": "COMPLETED_IN_SUPABASE"
         },
         {
           "subject": "English",
           "document_type": "curriculum_framework",
           "title": "CBSE Class 10 English Curriculum 2026-27",
           "filename": "Curriculum_2026_27_English.pdf",
-          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/English_SecP1_2026-27.pdf",
+          "source_url": "https://cbseacademic.nic.in/web_material/CurriculumMain27/SecPart1/English_LL_SecP1_2026-27.pdf",
           "authorization_status": "AUTHORIZED_FOR_INGESTION",
-          "ingestion_status": "PENDING_INGESTION"
+          "ingestion_status": "COMPLETED_IN_SUPABASE"
         }
       ],
       "copyrighted_textbooks": [

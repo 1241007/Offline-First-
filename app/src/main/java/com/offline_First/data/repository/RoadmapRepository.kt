@@ -2,8 +2,10 @@ package com.offline_First.data.repository
 
 import com.offline_First.domain.model.AssessmentSessionState
 import com.offline_First.domain.model.GeneratedRoadmapPreview
+import com.offline_First.domain.model.GenerationJobState
 import com.offline_First.domain.model.PersonalizedRoadmapDetail
 import com.offline_First.domain.model.RoadmapOption
+import com.offline_First.domain.model.RoadmapRecommendations
 import com.offline_First.domain.model.TopicLearningContent
 import com.offline_First.domain.model.TopicReviewResult
 import com.offline_First.domain.model.TopicAssessmentResult
@@ -27,6 +29,13 @@ interface RoadmapRepository {
 
     suspend fun startPersonalizedAssessment(domain: String = "Python"): Result<AssessmentSessionState>
 
+    suspend fun startPersonalizedAssessment(
+        domain: String,
+        goal: String?,
+        level: String?,
+        weeklyHours: Double?
+    ): Result<AssessmentSessionState> = startPersonalizedAssessment(domain)
+
     suspend fun getActiveAssessmentSession(): Result<AssessmentSessionState?>
 
     suspend fun getAssessmentSession(sessionId: String): Result<AssessmentSessionState>
@@ -37,11 +46,49 @@ interface RoadmapRepository {
         quizSelectedIndex: Int? = null
     ): Result<AssessmentSessionState>
 
+    suspend fun editAssessmentAnswer(
+        sessionId: String,
+        turnIndex: Int? = null,
+        dimension: String? = null,
+        newAnswer: String
+    ): Result<AssessmentSessionState> =
+        Result.failure(UnsupportedOperationException("Answer editing not supported"))
+
     suspend fun correctProfileField(
         sessionId: String,
         field: String,
         value: String
     ): Result<AssessmentSessionState>
+
+    // --- Resumable Personalized Roadmap Generation Jobs ---
+
+    suspend fun enqueueRoadmapGeneration(
+        sessionId: String,
+        idempotencyKey: String? = null,
+        forceRetry: Boolean = false
+    ): Result<GenerationJobState> =
+        Result.failure(UnsupportedOperationException("Async generation jobs not supported"))
+
+    suspend fun getGenerationJob(jobId: String): Result<GenerationJobState> =
+        Result.failure(UnsupportedOperationException("Async generation jobs not supported"))
+
+    suspend fun getSessionGenerationJob(sessionId: String): Result<GenerationJobState?> =
+        Result.success(null)
+
+    suspend fun retryGenerationJob(jobId: String): Result<GenerationJobState> =
+        Result.failure(UnsupportedOperationException("Async generation jobs not supported"))
+
+    suspend fun updateTopicProgress(
+        roadmapId: String,
+        topicId: String,
+        status: String? = null,
+        timeSpentMinutes: Int? = null,
+        mistakeNote: String? = null
+    ): Result<RoadmapRecommendations> =
+        Result.failure(UnsupportedOperationException("Progress updates not supported"))
+
+    suspend fun getRoadmapRecommendations(roadmapId: String): Result<RoadmapRecommendations> =
+        Result.success(RoadmapRecommendations(roadmapId = roadmapId))
 
     // --- Personalized Roadmap Generation & Persistence ---
 
@@ -104,14 +151,5 @@ interface RoadmapRepository {
         studyTime: String,
         interest: String
     ): Result<GeneratedRoadmapPreview>
-
-    // --- Dedicated WebSocket Lifecycle ---
-    fun observeRoadmapWsEvents(): kotlinx.coroutines.flow.Flow<com.offline_First.data.remote.RoadmapWsEvent> = kotlinx.coroutines.flow.emptyFlow()
-    fun isWsConnected(): Boolean = false
-    fun connectRoadmapWs(sessionId: String? = null) {}
-    fun sendWsStartRoadmap(domain: String, goal: String? = null, level: String? = null, weeklyHours: Float? = null) {}
-    fun sendWsSubmitAnswer(sessionId: String, questionId: String?, answerText: String?, quizIndex: Int?) {}
-    fun sendWsGenerateRoadmap(sessionId: String) {}
-    fun disconnectRoadmapWs() {}
 }
 

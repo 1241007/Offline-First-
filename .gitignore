@@ -45,6 +45,7 @@ lint-baseline*.xml
 .cursor/
 .windsurf/
 .antigravity/
+.gemini/
 .cline/
 .roo/
 .continue/
@@ -88,7 +89,10 @@ $RECYCLE.BIN/
 # ============================================
 .env
 .env.*
+backend/.env
+backend/.env.*
 !.env.example
+!backend/.env.example
 *.env
 *.env.*
 !*.env.example
@@ -111,6 +115,7 @@ service-account*.json
 # Python & Backend
 # ============================================
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 *.so
@@ -141,19 +146,28 @@ backend/venv/
 
 # Testing & Coverage
 .pytest_cache/
+**/.pytest_cache/
 .mypy_cache/
+**/.mypy_cache/
 .dmypy.json
 dmypy.json
 .ruff_cache/
+**/.ruff_cache/
 .coverage
 .coverage.*
 htmlcov/
 *.cover
 .tox/
 .hypothesis/
+**/.hypothesis/
 coverage/
 test-results/
 junit/
+
+# Backend runtime logs & temp workspaces
+backend/logs/
+backend/tmp/
+backend/*.log
 
 # Database & SQLite
 *.db
@@ -205,9 +219,12 @@ log/
 temp/
 tmp/
 
-# Database snapshots and sync changelogs
+# Database snapshots, backups, and sync changelogs
+backend/backups/
 backend/scripts/*snapshot*.json
 backend/scripts/*changelog*.json
+backend/scripts/*backup*.json
+*_live_sync_verification.json
 
 # ============================================
 # Documentation Build Artifacts

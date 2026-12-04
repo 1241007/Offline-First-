@@ -67,12 +67,18 @@ data class AssessmentMessageItemDto(
     val options: List<String> = emptyList(),
     val quiz: AssessmentQuizPublicDto? = null,
     @SerialName("stepId") val stepId: String? = null,
+    val dimension: String? = null,
+    @SerialName("turnIndex") val turnIndex: Int? = null,
+    @SerialName("allowFreeText") val allowFreeText: Boolean = true,
     val timestamp: String? = null
 )
 
 @Serializable
 data class StartAssessmentRequestDto(
-    val domain: String = "Python"
+    val domain: String = "Python",
+    val goal: String? = null,
+    val level: String? = null,
+    @SerialName("weeklyHours") val weeklyHours: Double? = null
 )
 
 @Serializable
@@ -91,6 +97,9 @@ data class AssessmentSessionResponseDto(
     val quiz: AssessmentQuizPublicDto? = null,
     @SerialName("completenessPercentage") val completenessPercentage: Int = 0,
     @SerialName("roadmapId") val roadmapId: String? = null,
+    @SerialName("allowFreeText") val allowFreeText: Boolean = true,
+    @SerialName("coveredDimensions") val coveredDimensions: List<String> = emptyList(),
+    @SerialName("missingDimensions") val missingDimensions: List<String> = emptyList(),
     val messages: List<AssessmentMessageItemDto> = emptyList()
 )
 
@@ -135,9 +144,11 @@ data class PersonalizedMilestoneDto(
 
 @Serializable
 data class PersonalizedPhaseDto(
+    val id: String? = null,
     val title: String,
     val objective: String,
     @SerialName("durationWeeks") val durationWeeks: Int = 1,
+    @SerialName("nodeIds") val nodeIds: List<String> = emptyList(),
     val topics: List<String> = emptyList(),
     val tasks: List<PersonalizedTaskDto> = emptyList(),
     val activities: List<String> = emptyList(),
@@ -159,8 +170,12 @@ data class SkillGapItemDto(
     val skill: String,
     val status: String = "developing",
     val source: String = "diagnostic_verified",
+    @SerialName("evidenceCategory") val evidenceCategory: String = "assessment_demonstrated",
+    val score: Double? = null,
     val confidence: Double = 1.0,
-    val rationale: String? = null
+    @SerialName("verifiedAt") val verifiedAt: String? = null,
+    val rationale: String? = null,
+    @SerialName("topicId") val topicId: String? = null
 )
 
 @Serializable
@@ -177,33 +192,85 @@ data class AssessmentSummaryDto(
 @Serializable
 data class PersonalizedTopicDto(
     val id: String,
+    @SerialName("nodeType") val nodeType: String = "topic",
     val title: String,
     val description: String = "",
-    val status: String = "UNLOCKED",
+    @SerialName("whyItMatters") val whyItMatters: String = "",
+    @SerialName("parentTopicId") val parentTopicId: String? = null,
+    @SerialName("phaseId") val phaseId: String? = null,
     @SerialName("phaseTitle") val phaseTitle: String = "",
-    val subtopics: List<String> = emptyList(),
-    @SerialName("learningObjectives") val learningObjectives: List<String> = emptyList(),
-    @SerialName("codeExample") val codeExample: String = "",
-    @SerialName("prerequisiteTopicIds") val prerequisiteTopicIds: List<String> = emptyList(),
+    val category: String = "General",
+    val difficulty: String = "beginner",
+    val classification: String = "mandatory",
+    @SerialName("isOptional") val isOptional: Boolean = false,
+    @SerialName("branchGroup") val branchGroup: String? = null,
     @SerialName("estimatedHours") val estimatedHours: Double = 2.0,
-    @SerialName("skipReason") val skipReason: String? = null
+    @SerialName("recommendedOrder") val recommendedOrder: Int = 0,
+    val status: String = "UNLOCKED",
+    @SerialName("skipReason") val skipReason: String? = null,
+    @SerialName("learningObjectives") val learningObjectives: List<String> = emptyList(),
+    @SerialName("practicalExercises") val practicalExercises: List<String> = emptyList(),
+    @SerialName("assessmentCriteria") val assessmentCriteria: String = "",
+    @SerialName("passingCriteria") val passingCriteria: String = "",
+    val deliverables: List<String> = emptyList(),
+    @SerialName("actionItems") val actionItems: List<String> = emptyList(),
+    val resources: List<TopicLearningResourceDto> = emptyList(),
+    @SerialName("codeExample") val codeExample: String? = null,
+    val subtopics: List<String> = emptyList(),
+    @SerialName("prerequisiteTopicIds") val prerequisiteTopicIds: List<String> = emptyList()
 )
 
 @Serializable
 data class PersonalizedEdgeDto(
-    @SerialName("fromTopicId") val fromTopicId: String,
-    @SerialName("toTopicId") val toTopicId: String
+    @SerialName("fromNodeId") val fromNodeId: String? = null,
+    @SerialName("toNodeId") val toNodeId: String? = null,
+    @SerialName("fromTopicId") val fromTopicId: String? = null,
+    @SerialName("toTopicId") val toTopicId: String? = null,
+    @SerialName("relationshipType") val relationshipType: String = "prerequisite"
+) {
+    val resolvedFromNodeId: String get() = fromNodeId ?: fromTopicId ?: ""
+    val resolvedToNodeId: String get() = toNodeId ?: toTopicId ?: ""
+}
+
+@Serializable
+data class WorkloadSummaryDto(
+    @SerialName("mandatoryHours") val mandatoryHours: Double = 0.0,
+    @SerialName("optionalHours") val optionalHours: Double = 0.0,
+    @SerialName("specializationHours") val specializationHours: Double = 0.0,
+    @SerialName("totalEffortHours") val totalEffortHours: Double = 0.0,
+    @SerialName("criticalPathHours") val criticalPathHours: Double = 0.0,
+    @SerialName("parallelTrackFactor") val parallelTrackFactor: Double = 1.0,
+    @SerialName("expectedCalendarWeeks") val expectedCalendarWeeks: Int = 1,
+    @SerialName("weeklyHours") val weeklyHours: Double = 5.0,
+    @SerialName("durationAssumptions") val durationAssumptions: List<String> = emptyList()
+)
+
+@Serializable
+data class PersonalizationSummaryDto(
+    @SerialName("generationMode") val generationMode: String = "ai_personalized",
+    @SerialName("isFallback") val isFallback: Boolean = false,
+    @SerialName("skippedTopics") val skippedTopics: List<String> = emptyList(),
+    @SerialName("skipPolicy") val skipPolicy: String = "",
+    @SerialName("reinforcedWeakAreas") val reinforcedWeakAreas: List<String> = emptyList(),
+    @SerialName("durationAssumptions") val durationAssumptions: List<String> = emptyList(),
+    @SerialName("fallbackDisclosure") val fallbackDisclosure: String? = null
 )
 
 @Serializable
 data class PersonalizedRoadmapStructureDto(
+    @SerialName("schemaVersion") val schemaVersion: String = "2.0",
+    @SerialName("isFallback") val isFallback: Boolean = false,
+    @SerialName("generationMode") val generationMode: String = "ai_personalized",
     val title: String,
     val goal: String,
     @SerialName("startingLevel") val startingLevel: String,
     val category: String = "General",
     @SerialName("estimatedDuration") val estimatedDuration: String,
     @SerialName("weeklyHours") val weeklyHours: Double,
+    @SerialName("learningOutcomes") val learningOutcomes: List<String> = emptyList(),
     @SerialName("assessmentSummary") val assessmentSummary: AssessmentSummaryDto = AssessmentSummaryDto(),
+    @SerialName("personalizationSummary") val personalizationSummary: PersonalizationSummaryDto? = null,
+    @SerialName("workloadSummary") val workloadSummary: WorkloadSummaryDto? = null,
     val phases: List<PersonalizedPhaseDto> = emptyList(),
     @SerialName("weeklySchedule") val weeklySchedule: List<WeeklyScheduleItemDto> = emptyList(),
     val assumptions: List<String> = emptyList(),
@@ -211,6 +278,7 @@ data class PersonalizedRoadmapStructureDto(
     @SerialName("nextAction") val nextAction: String = "",
     @SerialName("completedMilestones") val completedMilestones: List<String> = emptyList(),
     val domain: String? = null,
+    val nodes: List<PersonalizedTopicDto> = emptyList(),
     val topics: List<PersonalizedTopicDto> = emptyList(),
     val edges: List<PersonalizedEdgeDto> = emptyList()
 )
@@ -314,4 +382,64 @@ data class SavedRoadmapResponseDto(
     val stages: Int = 0,
     val icon: String = "",
     @SerialName("accentTheme") val accentTheme: String = "primary"
+)
+
+@Serializable
+data class EditAssessmentAnswerRequestDto(
+    @SerialName("turnIndex") val turnIndex: Int? = null,
+    val dimension: String? = null,
+    @SerialName("newAnswer") val newAnswer: String
+)
+
+@Serializable
+data class GenerateRoadmapRequestDto(
+    @SerialName("idempotencyKey") val idempotencyKey: String? = null,
+    @SerialName("forceRetry") val forceRetry: Boolean = false
+)
+
+@Serializable
+data class GenerationJobResponseDto(
+    @SerialName("jobId") val jobId: String,
+    @SerialName("sessionId") val sessionId: String,
+    @SerialName("idempotencyKey") val idempotencyKey: String = "",
+    val status: String,
+    val stage: String = "ANALYZING_CONTEXT",
+    @SerialName("stageLabel") val stageLabel: String = "",
+    @SerialName("progressPct") val progressPct: Int = 0,
+    @SerialName("attemptCount") val attemptCount: Int = 0,
+    @SerialName("maxAttempts") val maxAttempts: Int = 3,
+    @SerialName("isRetryable") val isRetryable: Boolean = true,
+    @SerialName("errorCode") val errorCode: String? = null,
+    @SerialName("errorMessage") val errorMessage: String? = null,
+    @SerialName("roadmapId") val roadmapId: String? = null,
+    val roadmap: PersonalizedRoadmapDetailResponseDto? = null,
+    @SerialName("createdAt") val createdAt: String? = null,
+    @SerialName("updatedAt") val updatedAt: String? = null
+)
+
+@Serializable
+data class TopicProgressUpdateRequestDto(
+    val status: String? = null,
+    @SerialName("timeSpentMinutes") val timeSpentMinutes: Int? = null,
+    @SerialName("mistakeNote") val mistakeNote: String? = null
+)
+
+@Serializable
+data class RecommendationNodeSummaryDto(
+    val id: String,
+    val title: String,
+    val reason: String = "",
+    @SerialName("nodeType") val nodeType: String = "topic",
+    @SerialName("estimatedHours") val estimatedHours: Double = 2.0,
+    val classification: String = "mandatory"
+)
+
+@Serializable
+data class RoadmapRecommendationsResponseDto(
+    @SerialName("roadmapId") val roadmapId: String,
+    @SerialName("recommendedNextTopics") val recommendedNextTopics: List<RecommendationNodeSummaryDto> = emptyList(),
+    @SerialName("revisionRequiredTopics") val revisionRequiredTopics: List<RecommendationNodeSummaryDto> = emptyList(),
+    @SerialName("weakPrerequisiteTopics") val weakPrerequisiteTopics: List<RecommendationNodeSummaryDto> = emptyList(),
+    @SerialName("newlyUnlockedBranches") val newlyUnlockedBranches: List<RecommendationNodeSummaryDto> = emptyList(),
+    @SerialName("scheduleAdjustment") val scheduleAdjustment: String = ""
 )

@@ -3,13 +3,20 @@
 import hashlib
 import json
 import logging
+import re
 from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user_id, get_db
-from app.core.curriculum_manifest import curriculum_manifest_registry
+from app.core.curriculum_manifest import curriculum_manifest_registry, canonical_subject_name
+from app.services.local_e5_service import (
+    DEFAULT_MODEL_NAME,
+    EMBEDDING_DIM,
+    EMBEDDING_PIPELINE_FINGERPRINT,
+    MODEL_VERSION,
+)
 from app.repositories.profile_repository import ProfileRepository
 from app.schemas.syllabus_sync import (
     SyllabusChunkDTO,
@@ -26,7 +33,8 @@ router = APIRouter(prefix="/api/v1/syllabus", tags=["Syllabus Sync"])
 
 def format_pack_id(board: str, class_grade: str, subject: str) -> str:
     """Creates a deterministic pack identifier."""
-    return f"{board.strip().lower()}-{class_grade.strip().lower()}-{subject.strip().lower().replace(' ', '-')}"
+    subj_slug = re.sub(r"[\s_-]+", "-", subject.strip().lower()).strip("-")
+    return f"{board.strip().lower()}-{class_grade.strip().lower()}-{subj_slug}"
 
 
 def parse_vector_string(val: Any) -> Optional[List[float]]:
@@ -95,22 +103,27 @@ async def list_available_packs(
             continue
 
         pack_id = format_pack_id(r.board, r.class_grade, r.subject)
+        subj_display = canonical_subject_name(r.subject) or r.subject
         if pack_id not in packs_map:
             packs_map[pack_id] = SyllabusPackSummary(
                 pack_id=pack_id,
                 board=r.board,
                 class_grade=r.class_grade,
-                subject=r.subject,
+                subject=subj_display,
                 academic_year="2026-27",
                 language=r.language or "en",
                 chunk_count=r.chunk_count,
                 corpus_version=r.corpus_version or "1.0",
-                embedding_model=r.embedding_model or "intfloat/multilingual-e5-small",
-                embedding_version=r.embedding_version or "1.0",
+                embedding_model=r.embedding_model or DEFAULT_MODEL_NAME,
+                embedding_version=r.embedding_version or MODEL_VERSION,
                 last_updated=r.last_updated,
             )
         else:
             existing = packs_map[pack_id]
+            latest_ts = max(
+                [ts for ts in (existing.last_updated, r.last_updated) if ts is not None],
+                default=None,
+            )
             packs_map[pack_id] = SyllabusPackSummary(
                 pack_id=pack_id,
                 board=existing.board,
@@ -122,7 +135,7 @@ async def list_available_packs(
                 corpus_version=existing.corpus_version,
                 embedding_model=existing.embedding_model,
                 embedding_version=existing.embedding_version,
-                last_updated=max(existing.last_updated or "", r.last_updated or ""),
+                last_updated=latest_ts,
             )
     packs = list(packs_map.values())
 
@@ -288,14 +301,15 @@ async def get_pack_manifest(
         pack_id=pack_id,
         board=matched_row.board,
         class_grade=matched_row.class_grade,
-        subject=matched_row.subject,
+        subject=canonical_subject_name(matched_row.subject) or matched_row.subject,
         academic_year="2026-27",
         language=matched_row.language or "en",
         chunk_count=total_chunk_count,
         corpus_version=matched_row.corpus_version or "1.0",
-        embedding_model=matched_row.embedding_model or "intfloat/multilingual-e5-small",
-        embedding_version=matched_row.embedding_version or "1.0",
-        embedding_dimension=384,
+        embedding_model=matched_row.embedding_model or DEFAULT_MODEL_NAME,
+        embedding_version=matched_row.embedding_version or MODEL_VERSION,
+        embedding_dimension=EMBEDDING_DIM,
+        embedding_fingerprint=EMBEDDING_PIPELINE_FINGERPRINT,
         content_hash=pack_content_hash,
         last_updated=latest_update,
     )
@@ -331,7 +345,7 @@ async def get_pack_chunks(
     res = await db.execute(text(manifest_sql))
     rows = res.fetchall()
 
-    matched = None
+    matched_rows = []
     for r in rows:
         if format_pack_id(r.board, r.class_grade, r.subject) == pack_id.lower().strip():
             if curriculum_manifest_registry.is_authorized(
@@ -342,23 +356,27 @@ async def get_pack_chunks(
                 ingestion_status=r.ingestion_status,
                 title=r.title,
             ):
-                matched = r
-                break
+                matched_rows.append(r)
 
-    if not matched:
+    if not matched_rows:
         raise HTTPException(
             status_code=404,
             detail=f"Syllabus pack '{pack_id}' not found.",
         )
+
+    matched = matched_rows[0]
+    total_chunks = sum(r.total for r in matched_rows)
+    authorized_subjects = list(dict.fromkeys(r.subject for r in matched_rows))
 
     # Enforce trusted curriculum profile authorization
     profile_repo = ProfileRepository(db)
     profile = await profile_repo.get_by_user_id(user_id)
     verify_pack_authorization(profile, matched.board, matched.class_grade, matched.subject, pack_id)
 
-    # Query chunks with cursor pagination
+    # Query chunks with cursor pagination, filtering authorized documents before slicing limit
+    subject_placeholders = ", ".join(f":subj_{idx}" for idx in range(len(authorized_subjects)))
     query_parts = [
-        """
+        f"""
         SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
                sc.language, sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
                sc.content_hash, sc.embedding_model, sc.embedding_version,
@@ -366,7 +384,7 @@ async def get_pack_chunks(
                sd.source_url, sd.ingestion_status, sd.title
         FROM syllabus_chunks sc
         JOIN syllabus_documents sd ON sc.document_id = sd.id
-        WHERE sc.board = :board AND sc.class_grade = :class_grade AND sc.subject = :subject
+        WHERE sc.board = :board AND sc.class_grade = :class_grade AND sc.subject IN ({subject_placeholders})
           AND sd.source_url IS NOT NULL AND sd.source_url != ''
           AND (sd.source_url LIKE '%cbseacademic.nic.in%' OR sd.source_url LIKE '%cbse.gov.in%')
           AND sd.source_url NOT LIKE '%ncert.nic.in%'
@@ -378,21 +396,21 @@ async def get_pack_chunks(
     params: dict = {
         "board": matched.board,
         "class_grade": matched.class_grade,
-        "subject": matched.subject,
-        "limit": limit + 1,
     }
+    for idx, subj_val in enumerate(authorized_subjects):
+        params[f"subj_{idx}"] = subj_val
 
     if cursor is not None and isinstance(cursor, str) and cursor.strip():
         query_parts.append("AND sc.id > :cursor")
         params["cursor"] = cursor.strip()
 
-    query_parts.append("ORDER BY sc.id ASC LIMIT :limit")
+    query_parts.append("ORDER BY sc.id ASC")
     sql = "\n".join(query_parts)
 
     chunk_res = await db.execute(text(sql), params)
     chunk_rows = chunk_res.fetchall()
 
-    # Filter by manifest authorization
+    # Filter by manifest authorization BEFORE applying pagination limit
     auth_chunk_rows = [
         r for r in chunk_rows
         if curriculum_manifest_registry.is_authorized(
@@ -412,13 +430,20 @@ async def get_pack_chunks(
     dtos: List[SyllabusChunkDTO] = []
     for r in returned_rows:
         emb = parse_vector_string(r.embedding_text)
+        if emb is not None and len(emb) != EMBEDDING_DIM:
+            logger.warning(
+                "Chunk '%s' has unexpected embedding dimension %d (expected %d).",
+                r.id,
+                len(emb),
+                EMBEDDING_DIM,
+            )
         dtos.append(
             SyllabusChunkDTO(
                 chunk_id=str(r.id),
                 content=r.content,
                 board=r.board,
                 class_grade=r.class_grade,
-                subject=r.subject,
+                subject=canonical_subject_name(r.subject) or r.subject,
                 chapter=r.chapter,
                 section=r.section,
                 language=r.language or "en",
@@ -427,8 +452,8 @@ async def get_pack_chunks(
                 source_id=str(r.source_id) if r.source_id else None,
                 corpus_version=r.corpus_version,
                 content_hash=r.content_hash,
-                embedding_model=r.embedding_model or "intfloat/multilingual-e5-small",
-                embedding_version=r.embedding_version or "1.0",
+                embedding_model=r.embedding_model or DEFAULT_MODEL_NAME,
+                embedding_version=r.embedding_version or MODEL_VERSION,
                 embedding=emb,
             )
         )
@@ -438,8 +463,8 @@ async def get_pack_chunks(
         chunks=dtos,
         next_cursor=next_cursor,
         has_more=has_more,
-        total_chunks=matched.total,
-        embedding_model=matched.embedding_model or "intfloat/multilingual-e5-small",
-        embedding_version=matched.embedding_version or "1.0",
-        embedding_dimension=384,
+        total_chunks=total_chunks,
+        embedding_model=matched.embedding_model or DEFAULT_MODEL_NAME,
+        embedding_version=matched.embedding_version or MODEL_VERSION,
+        embedding_dimension=EMBEDDING_DIM,
     )
