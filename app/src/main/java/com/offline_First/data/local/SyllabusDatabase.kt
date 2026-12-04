@@ -93,9 +93,25 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         // Common short stop words that do not add keyword filtering value
         private val STOPWORDS = setOf(
             "a", "about", "an", "and", "are", "as", "at", "be", "by", "for", "from",
-            "has", "he", "in", "is", "it", "its", "of", "on", "that", "the", "to",
-            "was", "were", "will", "with"
+            "has", "he", "how", "in", "is", "it", "its", "of", "on", "that", "the",
+            "to", "was", "were", "what", "when", "where", "which", "who", "whom",
+            "whose", "why", "will", "with"
         )
+
+        /**
+         * Matches whole-word tokens (or word-start 5-char stem for tokens >= 6 chars)
+         * to prevent substring false positives such as "mining" matching "determining".
+         */
+        internal fun containsWordOrStem(textLower: String, token: String): Boolean {
+            if (token.isBlank() || textLower.isBlank()) return false
+            val escaped = Regex.escape(token)
+            if (Regex("\\b$escaped\\b").containsMatchIn(textLower)) return true
+            if (token.length >= 6) {
+                val stem = Regex.escape(token.substring(0, 5))
+                if (Regex("\\b$stem").containsMatchIn(textLower)) return true
+            }
+            return false
+        }
 
         /**
          * Serializes a 384-element float array into raw 1536-byte little-endian BLOB.
@@ -520,17 +536,19 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             whereClauses.add("class_grade = ?")
             args.add(classGrade.trim())
         }
-        if (!subject.isNullOrBlank()) {
-            whereClauses.add("subject LIKE ?")
-            args.add("%${subject.trim()}%")
-        }
+        val targetSubject = subject?.takeIf { it.isNotBlank() }?.let { normalizeSubject(it) }
 
         val whereStr = if (whereClauses.isNotEmpty()) "WHERE " + whereClauses.joinToString(" AND ") else ""
-        val cursor: Cursor = db.rawQuery("SELECT COUNT(*) FROM $TABLE_CHUNKS $whereStr", args.toTypedArray())
-        val count = cursor.use {
-            if (it.moveToFirst()) it.getInt(0) else 0
+        val cursor: Cursor = db.rawQuery("SELECT DISTINCT subject FROM $TABLE_CHUNKS $whereStr", args.toTypedArray())
+        return cursor.use {
+            while (it.moveToNext()) {
+                val rowSubject = it.getString(0) ?: ""
+                if (targetSubject == null || normalizeSubject(rowSubject) == targetSubject) {
+                    return@use true
+                }
+            }
+            false
         }
-        return count > 0
     }
 
     /**
@@ -1120,58 +1138,25 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         val cleanQuery = query.replace("\"", "").trim()
         if (cleanQuery.isEmpty()) return emptyList()
 
-        val rawTokens = cleanQuery.split("\\s+".toRegex()).map { it.trim().lowercase() }
+        val rawTokens = cleanQuery.split("\\s+".toRegex()).map { it.trim().lowercase().replace(Regex("^[^a-z0-9]+|[^a-z0-9]+$"), "") }.filter { it.isNotBlank() }
         val filteredTokens = rawTokens.filter { it.length >= 2 && !STOPWORDS.contains(it) }
-        val keywords = if (filteredTokens.isNotEmpty()) filteredTokens else rawTokens.filter { it.isNotBlank() }
+        val keywords = if (filteredTokens.isNotEmpty()) filteredTokens else rawTokens
         if (keywords.isEmpty()) return emptyList()
 
         val db = readableDatabase
+        val targetSubject = subject?.takeIf { it.isNotBlank() }?.let { normalizeSubject(it) }
 
-        // Build SELECT score expression:
-        // Match in chapter_title: 4 pts
-        // Match in subject: 3 pts
-        // Match in section_title: 2 pts
-        // Match in content: 1 pt
-        // Match full query: 5 bonus pts
-        val scoreParts = mutableListOf<String>()
-        val scoreArgs = mutableListOf<String>()
-
-        for (kw in keywords) {
-            val pattern = "%$kw%"
-            scoreParts.add("""
-                (CASE WHEN lower(c.chapter_title) LIKE ? THEN 4 ELSE 0 END +
-                 CASE WHEN lower(c.subject) LIKE ? THEN 3 ELSE 0 END +
-                 CASE WHEN lower(coalesce(c.section_title, '')) LIKE ? THEN 2 ELSE 0 END +
-                 CASE WHEN lower(c.content) LIKE ? THEN 1 ELSE 0 END)
-            """.trimIndent())
-            scoreArgs.add(pattern)
-            scoreArgs.add(pattern)
-            scoreArgs.add(pattern)
-            scoreArgs.add(pattern)
-        }
-
-        // Exact full phrase bonus
-        val fullPhrasePattern = "%${cleanQuery.lowercase()}%"
-        scoreParts.add("""
-            (CASE WHEN lower(c.content) LIKE ? THEN 5 ELSE 0 END +
-             CASE WHEN lower(c.chapter_title) LIKE ? THEN 5 ELSE 0 END)
-        """.trimIndent())
-        scoreArgs.add(fullPhrasePattern)
-        scoreArgs.add(fullPhrasePattern)
-
-        val scoreExpr = scoreParts.joinToString(" + ")
-
-        // WHERE clauses
+        // WHERE clauses (SQL prefilter by board, class_grade, and candidate token substrings;
+        // exact canonical subject equality and whole-word/stem scoring are enforced below)
         val whereClauses = mutableListOf<String>()
         val filterArgs = mutableListOf<String>()
 
-        // At least one keyword must appear in content, chapter, or subject
         val keywordMatchClauses = keywords.map { kw ->
-            val p = "%$kw%"
+            val p = if (kw.length >= 6) "%${kw.substring(0, 5)}%" else "%$kw%"
             filterArgs.add(p)
             filterArgs.add(p)
             filterArgs.add(p)
-            "(lower(c.content) LIKE ? OR lower(c.chapter_title) LIKE ? OR lower(c.subject) LIKE ?)"
+            "(lower(c.content) LIKE ? OR lower(c.chapter_title) LIKE ? OR lower(coalesce(c.section_title, '')) LIKE ?)"
         }
         whereClauses.add("(${keywordMatchClauses.joinToString(" OR ")})")
 
@@ -1183,76 +1168,93 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             whereClauses.add("c.class_grade = ?")
             filterArgs.add(classGrade.trim())
         }
-        if (!subject.isNullOrBlank()) {
-            whereClauses.add("c.subject LIKE ?")
-            filterArgs.add("%${subject.trim()}%")
-        }
-
-        val allArgs = ArrayList<String>(scoreArgs.size + filterArgs.size + 1)
-        allArgs.addAll(scoreArgs)
-        allArgs.addAll(filterArgs)
-        allArgs.add(limit.toString())
 
         val sql = """
             SELECT c.chunk_id, c.content, c.board, c.class_grade, c.subject,
-                   c.chapter_title, c.section_title, c.page_reference, c.source_id,
-                   ($scoreExpr) AS match_score
+                   c.chapter_title, c.section_title, c.page_reference, c.source_id
             FROM $TABLE_CHUNKS c
             WHERE ${whereClauses.joinToString(" AND ")}
-            ORDER BY match_score DESC, c.chunk_id ASC
-            LIMIT ?
         """.trimIndent()
 
-        val results = mutableListOf<RetrievedChunk>()
+        data class ScoredCandidate(
+            val chunk: RetrievedChunk,
+            val rawScore: Float
+        )
+        val candidates = mutableListOf<ScoredCandidate>()
         val maxTheoreticalScore = (keywords.size * 4.0f + 5.0f).coerceAtLeast(1.0f)
+        val phraseLower = cleanQuery.lowercase()
 
         try {
-            val cursor = db.rawQuery(sql, allArgs.toTypedArray())
+            val cursor = db.rawQuery(sql, filterArgs.toTypedArray())
             cursor.use { c ->
-                var rank = 1
                 while (c.moveToNext()) {
                     val chunkId = c.getString(0)
                     val content = c.getString(1)
                     val b = c.getString(2)
                     val cg = c.getString(3)
                     val s = c.getString(4)
+                    if (targetSubject != null && normalizeSubject(s) != targetSubject) {
+                        continue
+                    }
+
                     val chapter = c.getString(5)
                     val section = c.getString(6)
                     val pageRef = c.getString(7)
                     val sourceId = c.getString(8)
-                    val rawScore = c.getFloat(9)
 
-                    // Normalized score calibrated to [0.0, 1.0]
-                    // Rank 1 with strong matches reaches >= 0.70 (SUFFICIENT)
-                    val scoreFactor = (rawScore / maxTheoreticalScore).coerceIn(0.1f, 1.0f)
-                    val rankDecay = 1.0f / (rank * 0.35f + 0.65f)
-                    val normalizedScore = (scoreFactor * 0.7f + rankDecay * 0.3f).coerceIn(0.0f, 1.0f)
+                    val contentLower = content.lowercase()
+                    val chapterLower = chapter.lowercase()
+                    val sectionLower = section.orEmpty().lowercase()
 
-                    results.add(
-                        RetrievedChunk(
-                            chunkId = chunkId,
-                            content = content,
-                            board = b,
-                            classGrade = cg,
-                            subject = s,
-                            chapter = chapter,
-                            section = section,
-                            textbookTitle = "$b Class $cg $s",
-                            pageReference = pageRef,
-                            sourceId = sourceId,
-                            relevanceScore = rawScore,
-                            rawRrfScore = rawScore,
-                            normalizedScore = normalizedScore
+                    var rawScore = 0.0f
+                    for (kw in keywords) {
+                        if (containsWordOrStem(chapterLower, kw)) rawScore += 4.0f
+                        if (containsWordOrStem(sectionLower, kw)) rawScore += 2.0f
+                        if (containsWordOrStem(contentLower, kw)) rawScore += 1.0f
+                    }
+                    if (rawScore <= 0.0f) {
+                        continue
+                    }
+
+                    if (phraseLower in contentLower) rawScore += 5.0f
+                    if (phraseLower in chapterLower) rawScore += 5.0f
+
+                    candidates.add(
+                        ScoredCandidate(
+                            chunk = RetrievedChunk(
+                                chunkId = chunkId,
+                                content = content,
+                                board = b,
+                                classGrade = cg,
+                                subject = s,
+                                chapter = chapter,
+                                section = section,
+                                textbookTitle = "$b Class $cg $s",
+                                pageReference = pageRef,
+                                sourceId = sourceId,
+                                relevanceScore = rawScore,
+                                rawRrfScore = rawScore
+                            ),
+                            rawScore = rawScore
                         )
                     )
-                    rank++
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "LIKE search query failed: ${e.message}", e)
         }
 
-        return results
+        candidates.sortWith(compareByDescending<ScoredCandidate> { it.rawScore }.thenBy { it.chunk.chunkId })
+        return candidates.take(limit).mapIndexed { idx, item ->
+            val rank = idx + 1
+            val scoreFactor = (item.rawScore / maxTheoreticalScore).coerceIn(0.1f, 1.0f)
+            val rankDecay = 1.0f / (rank * 0.35f + 0.65f)
+            val normalizedScore = (scoreFactor * 0.7f + rankDecay * 0.3f).coerceIn(0.0f, 1.0f)
+            item.chunk.copy(
+                normalizedScore = normalizedScore,
+                sparseRank = rank
+            )
+        }
     }
 
     /**
@@ -1286,10 +1288,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             whereClauses.add("class_grade = ?")
             args.add(classGrade.trim())
         }
-        if (!subject.isNullOrBlank()) {
-            whereClauses.add("subject LIKE ?")
-            args.add("%${subject.trim()}%")
-        }
+        val targetSubject = subject?.takeIf { it.isNotBlank() }?.let { normalizeSubject(it) }
 
         val sql = """
             SELECT chunk_id, content, board, class_grade, subject,
@@ -1310,6 +1309,9 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                     val b = c.getString(2)
                     val cg = c.getString(3)
                     val s = c.getString(4)
+                    if (targetSubject != null && normalizeSubject(s) != targetSubject) {
+                        continue
+                    }
                     val chapter = c.getString(5)
                     val section = c.getString(6)
                     val pageRef = c.getString(7)
