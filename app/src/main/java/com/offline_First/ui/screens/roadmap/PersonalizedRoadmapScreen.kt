@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.offline_First.domain.model.*
+import com.offline_First.ui.components.EduNovaBadge
+import com.offline_First.ui.components.EduNovaFilterChip
 import com.offline_First.ui.theme.EduNovaAccent
 import com.offline_First.ui.theme.EduNovaPrimary
 import com.offline_First.ui.theme.EduNovaSecondary
@@ -204,39 +206,16 @@ fun PersonalizedRoadmapScreen(
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                if (roadmap.isFallback) {
-                    Surface(
-                        color = EduNovaAccent.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, EduNovaAccent.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Info, null, tint = EduNovaAccent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = roadmap.personalizationSummary?.fallbackDisclosure
-                                    ?: "Generated using verified deterministic fallback blueprint.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = onSurface
-                            )
-                        }
-                    }
-                }
+                var showFallbackInfo by remember { mutableStateOf(false) }
 
-                // Top Roadmap Progress + Workload Summary Card
+                // Compact Progress Card consistent with Standard Roadmaps
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = surfaceColor),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -248,15 +227,35 @@ fun PersonalizedRoadmapScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${roadmap.completedCount} of ${roadmap.totalTopics} Nodes Completed",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${roadmap.completedCount} of ${roadmap.totalTopics} Topics Completed",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (roadmap.isFallback) {
+                                        Surface(
+                                            onClick = { showFallbackInfo = !showFallbackInfo },
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = EduNovaSupportingBoxBg,
+                                            border = BorderStroke(1.dp, EduNovaSupportingBoxBorder)
+                                        ) {
+                                            Text(
+                                                text = "Verified Blueprint",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EduNovaMilestoneBoxBg,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 val ws = roadmap.workloadSummary
                                 Text(
                                     text = if (ws != null) {
-                                        "${ws.mandatoryHours.toInt()}h core · ${ws.optionalHours.toInt()}h opt · Critical ${ws.criticalPathHours.toInt()}h · ~${ws.expectedCalendarWeeks} wks"
+                                        "${ws.mandatoryHours.toInt()}h core · Critical ${ws.criticalPathHours.toInt()}h · ~${ws.expectedCalendarWeeks} wks"
                                     } else {
                                         "Estimated: ${roadmap.estimatedWeeks} weeks @ ${roadmap.studyHoursPerWeek}h/week"
                                     },
@@ -266,9 +265,18 @@ fun PersonalizedRoadmapScreen(
                             }
                             Text(
                                 text = "${roadmap.progressPercentage}%",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = if (roadmap.progressPercentage == 100) EduNovaSuccess else primaryColor
+                            )
+                        }
+
+                        if (showFallbackInfo && roadmap.isFallback) {
+                            Text(
+                                text = roadmap.personalizationSummary?.fallbackDisclosure
+                                    ?: "Generated using EduNova's verified curriculum composer.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = onSurfaceVariant
                             )
                         }
 
@@ -276,70 +284,44 @@ fun PersonalizedRoadmapScreen(
                             progress = { roadmap.progressPercentage / 100f },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
                             color = if (roadmap.progressPercentage == 100) EduNovaSuccess else primaryColor,
                             trackColor = primaryColor.copy(alpha = 0.12f)
                         )
                     }
                 }
 
-                // View Mode Switcher: Graph Map | Curriculum | Projects & Career
+                // Standard-style EduNovaFilterChip Tab Strip: Roadmap | Curriculum | Projects
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
-                        selected = selectedViewMode == 0,
-                        onClick = { selectedViewMode = 0 },
-                        label = { Text("Graph Map", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = {
-                            Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = primaryColor.copy(alpha = 0.15f),
-                            selectedLabelColor = primaryColor
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = selectedViewMode == 1,
-                        onClick = { selectedViewMode = 1 },
-                        label = { Text("Curriculum", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = {
-                            Icon(Icons.Default.FormatListNumbered, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = primaryColor.copy(alpha = 0.15f),
-                            selectedLabelColor = primaryColor
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = selectedViewMode == 2,
-                        onClick = { selectedViewMode = 2 },
-                        label = { Text("Projects", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = {
-                            Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = primaryColor.copy(alpha = 0.15f),
-                            selectedLabelColor = primaryColor
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
+                    listOf("Roadmap", "Curriculum", "Projects").forEachIndexed { idx, tabTitle ->
+                        EduNovaFilterChip(
+                            text = tabTitle,
+                            selected = selectedViewMode == idx,
+                            onClick = { selectedViewMode = idx },
+                            selectedContainerColor = primaryColor
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    EduNovaBadge("${roadmap.topics.size} Topics")
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
 
                 when (selectedViewMode) {
                     0 -> {
-                        // --- 1. Interactive 2D Navigable Graph View ---
+                        // --- 1. Interactive 2D Navigable Diagram (Standard EduNova Canvas Look) ---
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
                         ) {
                             PersonalizedNavigableGraphView(
                                 roadmap = roadmap,
