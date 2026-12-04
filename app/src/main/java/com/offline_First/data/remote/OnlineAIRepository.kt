@@ -614,7 +614,8 @@ class OnlineAIRepository(
                     )
                 }
                 syllabusContext = "\nOffline Curriculum References:\n" + uniqueChunks.take(2).mapIndexed { idx: Int, c: RetrievedChunk ->
-                    "[${idx + 1}] ${c.textbookTitle ?: "Science"} (Chapter: ${c.chapter ?: "Curriculum"}): ${c.content.trim()}"
+                    val excerpt = c.content.trim().let { if (it.length > 450) it.take(450) + "..." else it }
+                    "[${idx + 1}] ${c.textbookTitle ?: "Science"} (Chapter: ${c.chapter ?: "Curriculum"}): $excerpt"
                 }.joinToString("\n\n")
                 val tCtxEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
                 Log.i("OnlineAIRepository", "OFFLINE_LATENCY: context_construction_completed, time=${tCtxEnd - tCtxStart}ms (+${tCtxEnd - sendTimestamp}ms from send_clicked)")

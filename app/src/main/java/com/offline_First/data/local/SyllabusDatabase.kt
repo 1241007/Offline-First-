@@ -90,6 +90,44 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             return subject.trim().lowercase().replace(Regex("[\\s_-]+"), " ").trim()
         }
 
+        private val SENIOR_SECONDARY_SCIENCE_SUBJECTS = setOf(
+            "science",
+            "physics",
+            "chemistry",
+            "biology",
+            "mathematics",
+            "computer science"
+        )
+
+        private val SENIOR_SECONDARY_COMMERCE_SUBJECTS = setOf(
+            "commerce",
+            "accountancy",
+            "business studies",
+            "economics",
+            "mathematics"
+        )
+
+        /**
+         * Returns true when a chunk's subject matches the requested profile subject.
+         * For senior secondary grades (11/12), stream names like "science" or "commerce"
+         * match their constituent subject packs.
+         */
+        internal fun matchesSubject(
+            chunkSubject: String,
+            targetSubject: String?,
+            classGrade: String?
+        ): Boolean {
+            if (targetSubject == null) return true
+            val normChunk = normalizeSubject(chunkSubject)
+            if (normChunk == targetSubject) return true
+            val gradeNum = classGrade?.filter { it.isDigit() }?.toIntOrNull()
+            if (gradeNum == 11 || gradeNum == 12) {
+                if (targetSubject == "science" && normChunk in SENIOR_SECONDARY_SCIENCE_SUBJECTS) return true
+                if (targetSubject == "commerce" && normChunk in SENIOR_SECONDARY_COMMERCE_SUBJECTS) return true
+            }
+            return false
+        }
+
         // Common short stop words that do not add keyword filtering value
         private val STOPWORDS = setOf(
             "a", "about", "an", "and", "are", "as", "at", "be", "by", "for", "from",
@@ -543,7 +581,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         return cursor.use {
             while (it.moveToNext()) {
                 val rowSubject = it.getString(0) ?: ""
-                if (targetSubject == null || normalizeSubject(rowSubject) == targetSubject) {
+                if (matchesSubject(rowSubject, targetSubject, classGrade)) {
                     return@use true
                 }
             }
@@ -1193,7 +1231,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                     val b = c.getString(2)
                     val cg = c.getString(3)
                     val s = c.getString(4)
-                    if (targetSubject != null && normalizeSubject(s) != targetSubject) {
+                    if (!matchesSubject(s, targetSubject, classGrade)) {
                         continue
                     }
 
@@ -1309,7 +1347,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                     val b = c.getString(2)
                     val cg = c.getString(3)
                     val s = c.getString(4)
-                    if (targetSubject != null && normalizeSubject(s) != targetSubject) {
+                    if (!matchesSubject(s, targetSubject, classGrade)) {
                         continue
                     }
                     val chapter = c.getString(5)

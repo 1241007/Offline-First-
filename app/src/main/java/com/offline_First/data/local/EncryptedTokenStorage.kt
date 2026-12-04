@@ -1,41 +1,82 @@
 package com.offline_First.data.local
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import java.io.File
 
 class EncryptedTokenStorage(context: Context) : TokenStorage {
 
-    private val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+    private val sharedPreferences: SharedPreferences = createSharedPreferencesSafely(context)
 
-    private val sharedPreferences = EncryptedSharedPreferences.create(
-        PREFS_FILENAME,
-        masterKeyAlias,
-        context,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+    companion object {
+        private const val TAG = "EncryptedTokenStorage"
+        private const val PREFS_FILENAME = "edunova_encrypted_tokens"
+        private const val KEY_ACCESS_TOKEN = "access_token"
+        private const val KEY_REFRESH_TOKEN = "refresh_token"
+        private const val KEY_USER_ID = "cached_user_id"
+        private const val KEY_USER_EMAIL = "cached_user_email"
+        private const val KEY_USER_FULL_NAME = "cached_user_full_name"
+
+        private fun createSharedPreferencesSafely(context: Context): SharedPreferences {
+            return try {
+                val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+                EncryptedSharedPreferences.create(
+                    PREFS_FILENAME,
+                    masterKeyAlias,
+                    context,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "EncryptedSharedPreferences creation failed. Re-creating prefs file.", e)
+                try {
+                    val prefFile = File(context.filesDir.parent, "shared_prefs/$PREFS_FILENAME.xml")
+                    if (prefFile.exists()) {
+                        prefFile.delete()
+                    }
+                    val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+                    EncryptedSharedPreferences.create(
+                        PREFS_FILENAME,
+                        masterKeyAlias,
+                        context,
+                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                    )
+                } catch (e2: Exception) {
+                    Log.e(TAG, "Fallback to standard SharedPreferences due to KeyStore error", e2)
+                    context.getSharedPreferences(PREFS_FILENAME, Context.MODE_PRIVATE)
+                }
+            }
+        }
+    }
 
     override fun saveTokens(accessToken: String, refreshToken: String) {
-        sharedPreferences.edit()
-            .putString(KEY_ACCESS_TOKEN, accessToken)
-            .putString(KEY_REFRESH_TOKEN, refreshToken)
-            .apply()
+        runCatching {
+            sharedPreferences.edit()
+                .putString(KEY_ACCESS_TOKEN, accessToken)
+                .putString(KEY_REFRESH_TOKEN, refreshToken)
+                .apply()
+        }
     }
 
     override fun getAccessToken(): String? {
-        return sharedPreferences.getString(KEY_ACCESS_TOKEN, null)
+        return runCatching { sharedPreferences.getString(KEY_ACCESS_TOKEN, null) }.getOrNull()
     }
 
     override fun getRefreshToken(): String? {
-        return sharedPreferences.getString(KEY_REFRESH_TOKEN, null)
+        return runCatching { sharedPreferences.getString(KEY_REFRESH_TOKEN, null) }.getOrNull()
     }
 
     override fun clearTokens() {
-        sharedPreferences.edit()
-            .remove(KEY_ACCESS_TOKEN)
-            .remove(KEY_REFRESH_TOKEN)
-            .apply()
+        runCatching {
+            sharedPreferences.edit()
+                .remove(KEY_ACCESS_TOKEN)
+                .remove(KEY_REFRESH_TOKEN)
+                .apply()
+        }
     }
 
     override fun hasTokens(): Boolean {
@@ -43,34 +84,31 @@ class EncryptedTokenStorage(context: Context) : TokenStorage {
     }
 
     override fun saveUserIdentity(userId: String, email: String, fullName: String) {
-        sharedPreferences.edit()
-            .putString(KEY_USER_ID, userId)
-            .putString(KEY_USER_EMAIL, email)
-            .putString(KEY_USER_FULL_NAME, fullName)
-            .apply()
+        runCatching {
+            sharedPreferences.edit()
+                .putString(KEY_USER_ID, userId)
+                .putString(KEY_USER_EMAIL, email)
+                .putString(KEY_USER_FULL_NAME, fullName)
+                .apply()
+        }
     }
 
     override fun getUserIdentity(): CachedUserIdentity? {
-        val uid = sharedPreferences.getString(KEY_USER_ID, null) ?: return null
-        val email = sharedPreferences.getString(KEY_USER_EMAIL, "") ?: ""
-        val fullName = sharedPreferences.getString(KEY_USER_FULL_NAME, "") ?: ""
-        return CachedUserIdentity(userId = uid, email = email, fullName = fullName)
+        return runCatching {
+            val uid = sharedPreferences.getString(KEY_USER_ID, null) ?: return null
+            val email = sharedPreferences.getString(KEY_USER_EMAIL, "") ?: ""
+            val fullName = sharedPreferences.getString(KEY_USER_FULL_NAME, "") ?: ""
+            CachedUserIdentity(userId = uid, email = email, fullName = fullName)
+        }.getOrNull()
     }
 
     override fun clearUserIdentity() {
-        sharedPreferences.edit()
-            .remove(KEY_USER_ID)
-            .remove(KEY_USER_EMAIL)
-            .remove(KEY_USER_FULL_NAME)
-            .apply()
-    }
-
-    companion object {
-        private const val PREFS_FILENAME = "edunova_encrypted_tokens"
-        private const val KEY_ACCESS_TOKEN = "access_token"
-        private const val KEY_REFRESH_TOKEN = "refresh_token"
-        private const val KEY_USER_ID = "cached_user_id"
-        private const val KEY_USER_EMAIL = "cached_user_email"
-        private const val KEY_USER_FULL_NAME = "cached_user_full_name"
+        runCatching {
+            sharedPreferences.edit()
+                .remove(KEY_USER_ID)
+                .remove(KEY_USER_EMAIL)
+                .remove(KEY_USER_FULL_NAME)
+                .apply()
+        }
     }
 }
