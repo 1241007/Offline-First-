@@ -1,6 +1,7 @@
 package com.offline_First.data.local
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -65,5 +66,17 @@ class SyllabusDatabaseTest {
         val v2 = FloatArray(384) { (Math.random() * 2 - 1).toFloat() }
         val sim = SyllabusDatabase.cosineSimilarity(v1, v2)
         assertTrue(sim in -1.0f..1.0f)
+    }
+
+    @Test
+    fun testMatchesSubjectStreamForSeniorSecondary() {
+        assertTrue(SyllabusDatabase.matchesSubject("Chemistry", "science", "12"))
+        assertTrue(SyllabusDatabase.matchesSubject("Physics", "science", "11"))
+        assertTrue(SyllabusDatabase.matchesSubject("Accountancy", "commerce", "12"))
+        assertFalse(SyllabusDatabase.matchesSubject("Accountancy", "science", "12"))
+        assertFalse(SyllabusDatabase.matchesSubject("Chemistry", "science", "10"))
+        assertTrue(SyllabusDatabase.matchesSubject("Science", "science", "10"))
+        assertTrue(SyllabusDatabase.matchesSubject("Chemistry", "chemistry", "12"))
+        assertFalse(SyllabusDatabase.matchesSubject("Physics", "chemistry", "12"))
     }
 }

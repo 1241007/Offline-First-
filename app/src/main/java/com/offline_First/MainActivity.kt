@@ -56,7 +56,11 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AppContainer.initialize(applicationContext)
+        try {
+            AppContainer.initialize(applicationContext)
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Failed initializing AppContainer", e)
+        }
         enableEdgeToEdge()
         setContent {
             OfflineFirstTheme {
@@ -82,7 +86,21 @@ class MainActivity : ComponentActivity() {
 
                 // Restore session on startup
                 LaunchedEffect(Unit) {
-                    authRepository.restoreSession()
+                    try {
+                        authRepository.restoreSession()
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error in restoreSession", e)
+                        sessionManager.setUnauthenticated()
+                    }
+                }
+
+                // Fallback: If auth state stays Initializing for more than 2 seconds, auto-fallback
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.delay(2000L)
+                    if (sessionManager.authState.value is AuthState.Initializing) {
+                        Log.w("MainActivity", "Session restoration timeout reached, falling back to unauthenticated")
+                        sessionManager.setUnauthenticated()
+                    }
                 }
 
                 // React to authState transitions

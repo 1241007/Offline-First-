@@ -164,102 +164,108 @@ class RemoteAuthRepository(
     }
 
     override suspend fun restoreSession(): Result<Boolean> = withContext(Dispatchers.IO) {
-        val refreshToken = tokenStorage.getRefreshToken()
-        val cachedIdentity = tokenStorage.getUserIdentity()
+        try {
+            val refreshToken = tokenStorage.getRefreshToken()
+            val cachedIdentity = tokenStorage.getUserIdentity()
 
-        if (cachedIdentity == null || cachedIdentity.userId.isBlank()) {
-            sessionManager.setUnauthenticated()
-            return@withContext Result.success(false)
-        }
-
-        // Fast-path: If currently offline, restore offline session immediately without waiting for network timeout
-        if (!isOnlineProvider()) {
-            sessionManager.onRestoreOfflineSession(
-                userId = cachedIdentity.userId,
-                email = cachedIdentity.email,
-                fullName = cachedIdentity.fullName
-            )
-            return@withContext Result.success(true)
-        }
-
-        if (refreshToken.isNullOrBlank()) {
-            sessionManager.onRestoreOfflineSession(
-                userId = cachedIdentity.userId,
-                email = cachedIdentity.email,
-                fullName = cachedIdentity.fullName
-            )
-            return@withContext Result.success(true)
-        }
-
-        // Try refreshing token online to verify validity and obtain up-to-date access token
-        val refreshRes = authApiClient.refresh(RefreshTokenRequestDto(refreshToken))
-        if (refreshRes.isFailure) {
-            val error = refreshRes.exceptionOrNull()
-            val isExplicitAuthRejection = error is AuthenticationException ||
-                    (error is ApiException && (error.statusCode == 401 || error.statusCode == 403)) ||
-                    (error?.message?.contains("401") == true || error?.message?.contains("403") == true)
-
-            if (isExplicitAuthRejection) {
-                // Explicit rejection: follow expiry policy
-                sessionManager.onSessionExpired()
+            if (cachedIdentity == null || cachedIdentity.userId.isBlank()) {
+                sessionManager.setUnauthenticated()
                 return@withContext Result.success(false)
-            } else if (cachedIdentity != null && cachedIdentity.userId.isNotBlank()) {
-                // Unreachable server / network failure: restore restricted offline session
+            }
+
+            // Fast-path: If currently offline, restore offline session immediately without waiting for network timeout
+            if (!isOnlineProvider()) {
                 sessionManager.onRestoreOfflineSession(
                     userId = cachedIdentity.userId,
                     email = cachedIdentity.email,
                     fullName = cachedIdentity.fullName
                 )
                 return@withContext Result.success(true)
-            } else {
-                // Network failed and no cached identity exists: cannot fake user
-                sessionManager.setUnauthenticated()
-                return@withContext Result.success(false)
             }
-        }
 
-        val tokens = refreshRes.getOrThrow()
-        tokenStorage.saveTokens(tokens.accessToken, tokens.refreshToken)
-
-        // Authoritative user info via /me
-        val meRes = fetchMe()
-        if (meRes.isFailure) {
-            val meError = meRes.exceptionOrNull()
-            val isMeAuthRejection = meError is AuthenticationException ||
-                    (meError is ApiException && (meError.statusCode == 401 || meError.statusCode == 403)) ||
-                    (meError?.message?.contains("401") == true || meError?.message?.contains("403") == true)
-
-            if (isMeAuthRejection) {
-                sessionManager.onSessionExpired()
-                return@withContext Result.success(false)
-            } else if (cachedIdentity != null && cachedIdentity.userId.isNotBlank()) {
-                // Online refresh succeeded but /me encountered temporary network issue
-                sessionManager.onLoginSuccess(
-                    accessToken = tokens.accessToken,
-                    refreshToken = tokens.refreshToken,
+            if (refreshToken.isNullOrBlank()) {
+                sessionManager.onRestoreOfflineSession(
                     userId = cachedIdentity.userId,
                     email = cachedIdentity.email,
                     fullName = cachedIdentity.fullName
                 )
                 return@withContext Result.success(true)
-            } else {
-                sessionManager.setUnauthenticated()
-                return@withContext Result.success(false)
             }
-        }
 
-        val user = meRes.getOrThrow()
-        sessionManager.onLoginSuccess(
-            accessToken = tokens.accessToken,
-            refreshToken = tokens.refreshToken,
-            userId = user.id,
-            email = user.email,
-            fullName = user.fullName
-        )
-        try {
-            com.offline_First.data.AppContainer.profileRepository.getUserProfile()
-        } catch (_: Exception) {}
-        Result.success(true)
+            // Try refreshing token online to verify validity and obtain up-to-date access token
+            val refreshRes = authApiClient.refresh(RefreshTokenRequestDto(refreshToken))
+            if (refreshRes.isFailure) {
+                val error = refreshRes.exceptionOrNull()
+                val isExplicitAuthRejection = error is AuthenticationException ||
+                        (error is ApiException && (error.statusCode == 401 || error.statusCode == 403)) ||
+                        (error?.message?.contains("401") == true || error?.message?.contains("403") == true)
+
+                if (isExplicitAuthRejection) {
+                    // Explicit rejection: follow expiry policy
+                    sessionManager.onSessionExpired()
+                    return@withContext Result.success(false)
+                } else if (cachedIdentity.userId.isNotBlank()) {
+                    // Unreachable server / network failure: restore restricted offline session
+                    sessionManager.onRestoreOfflineSession(
+                        userId = cachedIdentity.userId,
+                        email = cachedIdentity.email,
+                        fullName = cachedIdentity.fullName
+                    )
+                    return@withContext Result.success(true)
+                } else {
+                    // Network failed and no cached identity exists: cannot fake user
+                    sessionManager.setUnauthenticated()
+                    return@withContext Result.success(false)
+                }
+            }
+
+            val tokens = refreshRes.getOrThrow()
+            tokenStorage.saveTokens(tokens.accessToken, tokens.refreshToken)
+
+            // Authoritative user info via /me
+            val meRes = fetchMe()
+            if (meRes.isFailure) {
+                val meError = meRes.exceptionOrNull()
+                val isMeAuthRejection = meError is AuthenticationException ||
+                        (meError is ApiException && (meError.statusCode == 401 || meError.statusCode == 403)) ||
+                        (meError?.message?.contains("401") == true || meError?.message?.contains("403") == true)
+
+                if (isMeAuthRejection) {
+                    sessionManager.onSessionExpired()
+                    return@withContext Result.success(false)
+                } else if (cachedIdentity.userId.isNotBlank()) {
+                    // Online refresh succeeded but /me encountered temporary network issue
+                    sessionManager.onLoginSuccess(
+                        accessToken = tokens.accessToken,
+                        refreshToken = tokens.refreshToken,
+                        userId = cachedIdentity.userId,
+                        email = cachedIdentity.email,
+                        fullName = cachedIdentity.fullName
+                    )
+                    return@withContext Result.success(true)
+                } else {
+                    sessionManager.setUnauthenticated()
+                    return@withContext Result.success(false)
+                }
+            }
+
+            val user = meRes.getOrThrow()
+            sessionManager.onLoginSuccess(
+                accessToken = tokens.accessToken,
+                refreshToken = tokens.refreshToken,
+                userId = user.id,
+                email = user.email,
+                fullName = user.fullName
+            )
+            try {
+                com.offline_First.data.AppContainer.profileRepository.getUserProfile()
+            } catch (_: Exception) {}
+            Result.success(true)
+        } catch (error: Exception) {
+            android.util.Log.e("RemoteAuthRepo", "Failed to restore session", error)
+            sessionManager.setUnauthenticated()
+            Result.failure(error)
+        }
     }
 
     override fun observeAuthState(): Flow<AuthState> = sessionManager.authState
