@@ -1,21 +1,26 @@
 package com.offline_First.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +48,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.offline_First.domain.model.EducationMode
 import com.offline_First.domain.model.UserProfile
 import com.offline_First.ui.components.EduNovaFilterChip
+import com.offline_First.ui.theme.EduNovaBorder
+import com.offline_First.ui.theme.EduNovaSurface
 
 @Composable
 fun ProfileScreen(
@@ -156,7 +163,8 @@ fun ProfileScreen(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(padding)
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Surface(
@@ -176,25 +184,57 @@ fun ProfileScreen(
                 Text(savedName.ifBlank { "User" }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(savedEmail, color = onSurfaceVariant)
                 if (!editing) {
-                    ProfileValue("Full Name", savedName)
-                    ProfileValue("Email", savedEmail)
-                    ProfileValue("Mobile Number", mobile.ifBlank { "Not provided" })
-                    ProfileValue(
-                        "Education Mode",
-                        if (savedEducationMode == EducationMode.SCHOOL) "School (Class 9–12)" else "General (College & Beyond)"
-                    )
-                    ProfileValue("Learning interests", interests.ifBlank { "Not set" })
-                    ProfileValue("Current learning level", level.ifBlank { "Beginner" })
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = EduNovaSurface,
+                        border = BorderStroke(1.dp, EduNovaBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ProfileValue("Full Name", savedName)
+                            HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                            ProfileValue("Email", savedEmail)
+                            HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                            ProfileValue("Mobile Number", mobile.ifBlank { "Not provided" })
+                            HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                            ProfileValue(
+                                "Education Mode",
+                                if (savedEducationMode == EducationMode.SCHOOL) "School (Class 9–12)" else "General (College & Beyond)"
+                            )
+                            if (savedEducationMode == EducationMode.SCHOOL) {
+                                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                                ProfileValue("Education Board", board.ifBlank { "Not set" })
+                                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                                ProfileValue("Class / Grade", classGrade.ifBlank { "Not set" })
+                                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                                ProfileValue("Primary Subject", subject.ifBlank { "Not set" })
+                            }
+                            HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                            ProfileValue("Learning interests", interests.ifBlank { "Not set" })
+                            HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
+                            ProfileValue("Current learning level", level.ifBlank { "Beginner" })
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
                     Button(
                         onClick = { editing = true },
                         modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
                     ) {
-                        Text("Edit Profile")
+                        Text("Edit Profile", fontWeight = FontWeight.SemiBold)
                     }
-                OutlinedButton(onClick = onLanguage, modifier = Modifier.fillMaxWidth()) {
-                    Text("Language")
-                }
+                    OutlinedButton(
+                        onClick = onLanguage,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, EduNovaBorder)
+                    ) {
+                        Text("Language", fontWeight = FontWeight.SemiBold)
+                    }
             } else {
                 OutlinedTextField(name, { name = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(

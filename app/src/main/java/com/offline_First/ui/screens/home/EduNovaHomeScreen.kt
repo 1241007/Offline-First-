@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import com.offline_First.R
 import com.offline_First.ui.components.EduNovaBottomNavItem
 import com.offline_First.ui.components.EduNovaBottomNavigation
+import com.offline_First.ui.components.EduNovaTopBar
 import com.offline_First.ui.components.SupportSection
 import com.offline_First.ui.navigation.AppDestination
 import com.offline_First.ui.theme.EduNovaBackground
@@ -156,46 +157,52 @@ fun EduNovaHomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Header (Logo, Search, Notifications, Profile avatar)
-            HomeHeader(
+            // 1. Unified Header (Logo, Search, Notifications, Profile avatar)
+            EduNovaTopBar(
                 onSearch = { showMessage("Search will be available soon.") },
                 onNotifications = { showMessage("No new notifications") },
                 onProfile = onOpenProfile
             )
 
-            // 2. Hero Card: Ask EduNova AI
-            AskEduNovaAIHeroCard(
-                query = aiQueryText,
-                onQueryChange = { aiQueryText = it },
-                onSend = {
-                    val q = aiQueryText.trim()
-                    aiQueryText = ""
-                    onAskAI(if (q.isNotEmpty()) q else null)
-                },
-                onAttach = { showMessage("Attachment support active in AI Workspace") },
-                onVoice = { showMessage("Voice input active in AI Workspace") }
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                // 2. Hero Card: Ask EduNova AI
+                AskEduNovaAIHeroCard(
+                    query = aiQueryText,
+                    onQueryChange = { aiQueryText = it },
+                    onSend = {
+                        val q = aiQueryText.trim()
+                        aiQueryText = ""
+                        onAskAI(if (q.isNotEmpty()) q else null)
+                    },
+                    onAttach = { showMessage("Attachment support active in AI Workspace") },
+                    onVoice = { showMessage("Voice input active in AI Workspace") }
+                )
 
-            // 3. Offline Learning Banner with sync and offline indicators
-            OfflineLearningBanner(
-                syncStatus = syncStatus,
-                isOnline = isOnline,
-                onRetrySync = { scope.launch { syncManager?.syncNow() } },
-                onClick = { showOfflineInfoDialog = true }
-            )
+                // 3. Offline Learning Banner with sync and offline indicators
+                OfflineLearningBanner(
+                    syncStatus = syncStatus,
+                    isOnline = isOnline,
+                    onRetrySync = { scope.launch { syncManager?.syncNow() } },
+                    onClick = { showOfflineInfoDialog = true }
+                )
 
-            // 4. Six Compact Feature Cards in 2x3 Grid (non-clickable showcase cards)
-            FeatureGridSection()
+                // 4. Six Compact Feature Cards in 2x3 Grid (non-clickable showcase cards)
+                FeatureGridSection()
 
-            // 5. Help & Support Section (Moved from Courses screen to Main Landing Page)
-            SupportSection(
-                onSupportAction = showMessage,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+                // 5. Help & Support Section
+                SupportSection(
+                    onSupportAction = showMessage,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
         }
     }
 
@@ -291,135 +298,7 @@ fun EduNovaHomeScreen(
     }
 }
 
-/**
- * Top Header:
- * - Brand logo ("Edu" in navy, "Nova" in brand teal).
- * - Search icon.
- * - Notifications bell icon.
- * - Profile avatar.
- * Note: School/General mode toggle is deliberately omitted from this header.
- */
-@Composable
-private fun HomeHeader(
-    onSearch: () -> Unit,
-    onNotifications: () -> Unit,
-    onProfile: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        // Logo & Branding
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(EduNovaPrimary),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("E", color = Color.White, fontWeight = FontWeight.Black, fontSize = 19.sp)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Edu",
-                    color = EduNovaTextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    letterSpacing = (-0.3).sp
-                )
-                Text(
-                    text = "Nova",
-                    color = EduNovaPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    letterSpacing = (-0.3).sp
-                )
-            }
-        }
-
-        // Action Icons
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Search Button
-            Surface(
-                onClick = onSearch,
-                shape = RoundedCornerShape(11.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, EduNovaBorder),
-                modifier = Modifier
-                    .size(40.dp)
-                    .semantics { contentDescription = "Search" }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        tint = EduNovaTextPrimary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-
-            // Notification Button
-            Surface(
-                onClick = onNotifications,
-                shape = RoundedCornerShape(11.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, EduNovaBorder),
-                modifier = Modifier
-                    .size(40.dp)
-                    .semantics { contentDescription = "Notifications" }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Notifications,
-                        contentDescription = null,
-                        tint = EduNovaTextPrimary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    // Notification indicator dot
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 9.dp, end = 9.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(EduNovaPrimary)
-                    )
-                }
-            }
-
-            // Profile Avatar
-            Surface(
-                onClick = onProfile,
-                shape = CircleShape,
-                color = Color.White,
-                border = BorderStroke(1.dp, EduNovaBorder),
-                modifier = Modifier
-                    .size(40.dp)
-                    .semantics { contentDescription = "Open profile" }
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.avatar_placeholder),
-                    contentDescription = "Profile",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                )
-            }
-        }
-    }
-}
+// Header is provided by shared EduNovaTopBar
 
 /**
  * Hero Card: Ask EduNova AI

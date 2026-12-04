@@ -1,25 +1,30 @@
 package com.offline_First.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.offline_First.domain.model.EducationMode
+import com.offline_First.ui.theme.EduNovaBorder
+import com.offline_First.ui.theme.EduNovaPrimary
+import com.offline_First.ui.theme.EduNovaSurface
 
 private val supportedLanguages = listOf("English", "Hindi", "Marathi")
 
@@ -67,10 +75,14 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(padding)
                 .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             SettingsSection("ACCOUNT") {
                 SettingsRow("Profile", "Manage your personal information", onOpenProfile)
+                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
                 SettingsRow("Change Password", "Password changes are demo-only") {}
+                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
                 LanguageRow(language, languageMenuExpanded, { languageMenuExpanded = true }, {
                     languageMenuExpanded = false
                     onLanguageSelected(it)
@@ -85,12 +97,16 @@ fun SettingsScreen(
                         onEducationModeChanged(if (isSchool) EducationMode.SCHOOL else EducationMode.GENERAL)
                     }
                 )
+                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
                 ToggleRow("Notifications", "Receive learning reminders", notifications) { notifications = it }
+                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
                 ToggleRow("Theme / Appearance", "Use dark appearance", darkTheme) { darkTheme = it }
             }
             SettingsSection("APP") {
                 SettingsRow("About EduNova", "A focused learning experience") {}
+                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
                 SettingsRow("Help & Support", "Support resources are being prepared") {}
+                HorizontalDivider(color = EduNovaBorder.copy(alpha = 0.6f))
                 SettingsRow("Privacy / Terms", "Review demo policies") {}
             }
         }
@@ -99,19 +115,36 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier = Modifier.padding(vertical = 10.dp), content = {
-        Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-        content()
-    })
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = EduNovaSurface,
+            border = BorderStroke(1.dp, EduNovaBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(content = content)
+        }
+    }
 }
 
 @Composable
 private fun SettingsRow(title: String, subtitle: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth()) {
-            Text(title, color = MaterialTheme.colorScheme.onSurface)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -120,11 +153,11 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onCheck
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
@@ -140,14 +173,18 @@ private fun LanguageRow(
     languages: List<String>
 ) {
     Column {
-        TextButton(onClick = onExpand, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Language", color = MaterialTheme.colorScheme.onSurface)
-                    Text(language, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text("Choose")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onExpand)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Language", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
+                Text(language, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Text("Choose", color = EduNovaPrimary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { onSelect(language) }) {
             languages.forEach { option ->
