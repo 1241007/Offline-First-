@@ -119,7 +119,7 @@ import com.offline_First.domain.model.Subject
 import com.offline_First.domain.model.UpcomingExam
 import com.offline_First.ui.components.EduNovaBottomNavItem
 import com.offline_First.ui.components.EduNovaBottomNavigation
-import com.offline_First.ui.components.SupportSection
+import com.offline_First.ui.components.EduNovaTopBar
 import com.offline_First.ui.screens.landing.LandingUiState
 import com.offline_First.ui.screens.landing.LandingViewModel
 import com.offline_First.ui.theme.EduNovaAccent
@@ -128,29 +128,12 @@ import com.offline_First.ui.theme.EduNovaPrimary
 import com.offline_First.ui.utils.IconResolver
 import com.offline_First.ui.theme.EduNovaPrimaryContainer
 import com.offline_First.ui.theme.EduNovaSecondary
+import com.offline_First.ui.theme.EduNovaSuccess
 import com.offline_First.ui.theme.EduNovaSurface
+import com.offline_First.ui.theme.EduNovaTextPrimary
+import com.offline_First.ui.theme.EduNovaTextSecondary
 import com.offline_First.ui.screens.course.GeneralHomeContent
 import kotlinx.coroutines.launch
-
-@Composable
-private fun EduNovaBrandName() {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "Edu",
-            color = MaterialTheme.colorScheme.onBackground,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            letterSpacing = (-0.3).sp
-        )
-        Text(
-            "Nova",
-            color = EduNovaPrimary,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            letterSpacing = (-0.3).sp
-        )
-    }
-}
 
 @Composable
 fun LandingScreen(
@@ -198,142 +181,8 @@ fun LandingScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { padding ->
-        Box(Modifier.fillMaxSize()) {
-            if (isSchoolMode && selectedSubjectForDetails != null) {
-                // Interactive Chapter & Practice Detail views matching Screens 2 & 3 in the design
-                SchoolSubjectDetailScreen(
-                    subject = selectedSubjectForDetails!!,
-                    initialTab = initialSubjectTab,
-                    onBack = { selectedSubjectForDetails = null },
-                    onAskAI = onAskAI,
-                    showMessage = showMessage,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding)
-                        .padding(bottom = 72.dp)
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                        .padding(padding)
-                        .padding(bottom = 80.dp)
-                ) {
-                    if (isSchoolMode) {
-                        SchoolTopBar(
-                            onSearch = { showMessage("Search will be available soon.") },
-                            onNotifications = { showMessage("No new notifications") },
-                            onProfile = onOpenProfile,
-                            onToggleMode = {
-                                viewModel.toggleEducationMode()
-                                showMessage("Switched to General Mode")
-                            }
-                        )
-                    } else {
-                        TopBar(
-                            onSearch = { showMessage("Search will be available soon.") },
-                            onLogin = onLogin,
-                            isLoggedIn = isLoggedIn,
-                            onProfile = onOpenProfile,
-                            onOpenMyLearning = onOpenMyLearning,
-                            onOpenSettings = onOpenSettings,
-                            onLanguageSelected = onLanguageSelected,
-                            onLogout = onLogout,
-                            onToggleMode = {
-                                viewModel.toggleEducationMode()
-                                showMessage("Switched to CBSE School Mode")
-                            }
-                        )
-                    }
-
-                    if (uiState.isLoading) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(280.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = primaryColor)
-                        }
-                    } else {
-                        when (uiState.educationMode) {
-                            EducationMode.SCHOOL -> {
-                                SchoolHomeContent(
-                                    uiState = uiState,
-                                    onAskAI = onAskAI,
-                                    onContinueLearning = {
-                                        selectedSubjectForDetails = uiState.subjects.firstOrNull()
-                                        initialSubjectTab = 0
-                                    },
-                                    onSubjectClick = { subject ->
-                                        selectedSubjectForDetails = subject
-                                        initialSubjectTab = 0
-                                    },
-                                    onViewPlan = onRoadmap,
-                                    onSeeAllSubjects = {
-                                        selectedSubjectForDetails = uiState.subjects.firstOrNull()
-                                        initialSubjectTab = 0
-                                    },
-                                    onSeeAllExams = {
-                                        showMessage("All exams will be listed soon.")
-                                    },
-                                    onSupportAction = showMessage
-                                )
-                            }
-                            EducationMode.GENERAL -> {
-                                GeneralHomeContent(
-                                    uiState = uiState,
-                                    onCourseClick = { course -> onCourseClick(course.id) },
-                                    onRetryCourses = { viewModel.retryCourses() },
-                                    onStartLearning = {
-                                        val targetCourse = uiState.exploreCourses.firstOrNull() ?: uiState.featuredCourses.firstOrNull()
-                                        if (targetCourse != null) {
-                                            onCourseClick(targetCourse.id)
-                                        } else {
-                                            showMessage("Your learning journey will be ready soon.")
-                                        }
-                                    },
-                                    onSupportAction = showMessage
-                                )
-                            }
-
-                        }
-                    }
-                }
-            }
-
-            // Ask AI Floating Action Button: sits cleanly above bottom navigation bar in General mode
-            if (!isSchoolMode) {
-                Button(
-                    onClick = onAskAI,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(end = 20.dp, bottom = 80.dp)
-                        .semantics { contentDescription = "Ask AI" },
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text("Ask AI", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            // EduNova Persistent Bottom Navigation Bar
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
             EduNovaBottomNavigation(
                 selectedItem = if (isSchoolMode) {
                     if (selectedSubjectForDetails != null && initialSubjectTab == 2) {
@@ -342,7 +191,7 @@ fun LandingScreen(
                         EduNovaBottomNavItem.SUBJECTS
                     }
                 } else {
-                    EduNovaBottomNavItem.HOME
+                    EduNovaBottomNavItem.COURSES
                 },
                 isSchoolMode = isSchoolMode,
                 onNavigate = { item ->
@@ -364,256 +213,140 @@ fun LandingScreen(
                         EduNovaBottomNavItem.CHAT -> onAskAI()
                         EduNovaBottomNavItem.TOOLS -> onOpenAITools()
                     }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                }
             )
         }
+    ) { padding ->
+        if (isSchoolMode && selectedSubjectForDetails != null) {
+            SchoolSubjectDetailScreen(
+                subject = selectedSubjectForDetails!!,
+                initialTab = initialSubjectTab,
+                onBack = { selectedSubjectForDetails = null },
+                onAskAI = onAskAI,
+                showMessage = showMessage,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(scrollState)
+                    .padding(bottom = 16.dp)
+            ) {
+                EduNovaTopBar(
+                    onSearch = { showMessage("Search will be available soon.") },
+                    onNotifications = { showMessage("No new notifications") },
+                    onProfile = onOpenProfile,
+                    isLoggedIn = isLoggedIn,
+                    showLoginWhenLoggedOut = true,
+                    showProfileMenu = true,
+                    onLogin = onLogin,
+                    onOpenMyLearning = onOpenMyLearning,
+                    onOpenSettings = onOpenSettings,
+                    onLanguageSelected = onLanguageSelected,
+                    onLogout = onLogout
+                )
+
+                if (uiState.isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(280.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = primaryColor)
+                    }
+                } else {
+                    when (uiState.educationMode) {
+                        EducationMode.SCHOOL -> {
+                            SchoolHomeContent(
+                                uiState = uiState,
+                                onContinueLearning = {
+                                    selectedSubjectForDetails = uiState.subjects.firstOrNull()
+                                    initialSubjectTab = 0
+                                },
+                                onSubjectClick = { subject ->
+                                    selectedSubjectForDetails = subject
+                                    initialSubjectTab = 0
+                                },
+                                onViewPlan = onRoadmap,
+                                onSeeAllSubjects = {
+                                    selectedSubjectForDetails = uiState.subjects.firstOrNull()
+                                    initialSubjectTab = 0
+                                },
+                                onSeeAllExams = {
+                                    showMessage("All exams will be listed soon.")
+                                }
+                            )
+                        }
+                        EducationMode.GENERAL -> {
+                            GeneralHomeContent(
+                                uiState = uiState,
+                                onCourseClick = { course -> onCourseClick(course.id) },
+                                onRetryCourses = { viewModel.retryCourses() },
+                                onStartLearning = {
+                                    val targetCourse = uiState.exploreCourses.firstOrNull() ?: uiState.featuredCourses.firstOrNull()
+                                    if (targetCourse != null) {
+                                        onCourseClick(targetCourse.id)
+                                    } else {
+                                        showMessage("Your learning journey will be ready soon.")
+                                    }
+                                },
+                                onSupportAction = showMessage
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 /**
- * School Mode (Class 9-12):
- * Prioritizes Greeting -> Continue Learning -> My Subjects -> Your Next Step.
- * Academic school subjects, zero dashboard overload, no duplicate courses.
- */
-/**
- * Top Bar for School Mode (matches design):
- * - Left: "EduNova" in bold teal font
- * - Right: Search icon, Notification bell with badge dot, Profile avatar ("A")
- */
-@Composable
-private fun SchoolTopBar(
-    onSearch: () -> Unit,
-    onNotifications: () -> Unit,
-    onProfile: () -> Unit,
-    onToggleMode: () -> Unit = {}
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BrandMark()
-            Spacer(Modifier.width(8.dp))
-            EduNovaBrandName()
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            IconButton(
-                onClick = onSearch,
-                modifier = Modifier.size(38.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = "Search",
-                    tint = Color(0xFF1E293B),
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            Box(contentAlignment = Alignment.TopEnd) {
-                IconButton(
-                    onClick = onNotifications,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Notifications,
-                        contentDescription = "Notifications",
-                        tint = Color(0xFF1E293B),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                // Small unread notification indicator dot
-                Box(
-                    modifier = Modifier
-                        .padding(top = 7.dp, end = 8.dp)
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFFF5722))
-                )
-            }
-
-            Surface(
-                onClick = onProfile,
-                shape = CircleShape,
-                color = EduNovaPrimary,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "A",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * School Mode Homepage:
- * - Greeting removed as specifically requested ("remove good morining asha cbse class10")
- * - Hero Card: "Ask EduNova AI" with 3D cute AI Robot illustration and search pill
- * - "Today's Learning": Quadratic Equations card with math parabola graph graphic
- * - "Your Subjects": 4 horizontal subject cards (Math, Physics, Chemistry, Biology) with progress
- * - "Upcoming Exams": Mathematics Unit Test with purple calendar
+ * School Mode Subjects Dashboard:
+ * Mirrors General Mode's Courses tab by focusing strictly on academic learning:
+ * Today's Learning -> Your Subjects -> Upcoming Exams.
+ * (Ask EduNova AI and Help & Support live on the shared Home tab.)
  */
 @Composable
 private fun SchoolHomeContent(
     uiState: LandingUiState,
-    onAskAI: () -> Unit,
     onContinueLearning: () -> Unit,
     onSubjectClick: (Subject) -> Unit,
     onViewPlan: () -> Unit,
     onSeeAllSubjects: () -> Unit,
-    onSeeAllExams: () -> Unit,
-    onSupportAction: (String) -> Unit = {}
+    onSeeAllExams: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
-            .padding(top = 4.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(top = 8.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Hero Card: "Ask EduNova AI"
-        SchoolAskEduNovaAICard(onAskAI = onAskAI)
-
-        // 2. Today's Learning Section
+        // 1. Today's Learning Section
         SchoolTodaysLearningSection(
             item = uiState.continueLearning,
             onContinue = onContinueLearning,
             onViewPlan = onViewPlan
         )
 
-        // 3. Your Subjects Section
+        // 2. Your Subjects Section
         SchoolYourSubjectsSection(
             subjects = uiState.subjects,
             onSubjectClick = onSubjectClick,
             onSeeAll = onSeeAllSubjects
         )
 
-        // 4. Upcoming Exams Section
+        // 3. Upcoming Exams Section
         SchoolUpcomingExamsSection(
             exams = uiState.upcomingExams,
             onSeeAll = onSeeAllExams,
             onExamClick = onContinueLearning
         )
-
-        // 5. Help & Support Section
-        SupportSection(
-            onSupportAction = onSupportAction,
-            modifier = Modifier.padding(top = 8.dp)
-        )
-    }
-}
-
-/**
- * Hero Card: Ask EduNova AI
- * Features delicate soft teal gradient, robot mascot illustration, and pill input box
- */
-@Composable
-private fun SchoolAskEduNovaAICard(onAskAI: () -> Unit) {
-    Card(
-        onClick = onAskAI,
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        border = BorderStroke(1.dp, Color(0xFFB2DFDB).copy(alpha = 0.8f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFFE8F7F5),
-                            Color(0xFFE3F2FD),
-                            Color(0xFFEFFBF9)
-                        )
-                    )
-                )
-                .padding(18.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Ask EduNova AI",
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
-                        )
-                        Text(
-                            text = "Explain, solve, summarize or get help with any topic.",
-                            fontSize = 13.sp,
-                            color = Color(0xFF64748B),
-                            lineHeight = 18.sp
-                        )
-                    }
-
-                    Spacer(Modifier.width(8.dp))
-
-                    // Cute 3D AI Robot illustration
-                    CuteAIRobotIllustration()
-                }
-
-                // White prompt pill box
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                    shadowElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Ask anything... (text, image, voice, file)",
-                            fontSize = 12.5.sp,
-                            color = Color(0xFF94A3B8),
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Surface(
-                            shape = CircleShape,
-                            color = EduNovaPrimary,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = "Ask",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -661,7 +394,7 @@ private fun CuteAIRobotIllustration(modifier: Modifier = Modifier) {
 
             // Robot screen face
             drawRoundRect(
-                color = Color(0xFF0F172A),
+                color = EduNovaTextPrimary,
                 topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.30f),
                 size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.40f),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f)
@@ -722,8 +455,8 @@ private fun SchoolTodaysLearningSection(
         ) {
             Text(
                 text = "Today's Learning",
-                color = Color(0xFF0F172A),
-                fontSize = 18.sp,
+                color = EduNovaTextPrimary,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
@@ -737,9 +470,9 @@ private fun SchoolTodaysLearningSection(
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+            border = BorderStroke(1.dp, EduNovaBorder),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Row(
@@ -764,13 +497,13 @@ private fun SchoolTodaysLearningSection(
                     )
                     Text(
                         text = item?.topicName ?: "Quadratic Equations",
-                        color = Color(0xFF0F172A),
+                        color = EduNovaTextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = item?.lessonInfo ?: "Lesson 8 of 12",
-                        color = Color(0xFF64748B),
+                        color = EduNovaTextSecondary,
                         fontSize = 12.5.sp
                     )
 
@@ -788,11 +521,11 @@ private fun SchoolTodaysLearningSection(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
                             color = EduNovaPrimary,
-                            trackColor = Color(0xFFE0F2F1)
+                            trackColor = EduNovaPrimaryContainer
                         )
                         Text(
                             text = "${((item?.progress ?: 0.8f) * 100).toInt()}%",
-                            color = Color(0xFF64748B),
+                            color = EduNovaTextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -897,8 +630,8 @@ private fun SchoolYourSubjectsSection(
         ) {
             Text(
                 text = "Your Subjects",
-                color = Color(0xFF0F172A),
-                fontSize = 18.sp,
+                color = EduNovaTextPrimary,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
@@ -944,8 +677,8 @@ private fun SchoolSubjectCardHorizontal(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+        colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+        border = BorderStroke(1.dp, EduNovaBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
@@ -973,7 +706,7 @@ private fun SchoolSubjectCardHorizontal(
 
             Text(
                 text = if (subject.name == "Mathematics") "Math" else subject.name,
-                color = Color(0xFF0F172A),
+                color = EduNovaTextPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -993,7 +726,7 @@ private fun SchoolSubjectCardHorizontal(
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp)),
                 color = progressColor,
-                trackColor = Color(0xFFF1F5F9)
+                trackColor = EduNovaBorder.copy(alpha = 0.5f)
             )
         }
     }
@@ -1016,8 +749,8 @@ private fun SchoolUpcomingExamsSection(
         ) {
             Text(
                 text = "Upcoming Exams",
-                color = Color(0xFF0F172A),
-                fontSize = 18.sp,
+                color = EduNovaTextPrimary,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
@@ -1032,9 +765,9 @@ private fun SchoolUpcomingExamsSection(
         Card(
             onClick = onExamClick,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+            border = BorderStroke(1.dp, EduNovaBorder),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Row(
@@ -1048,13 +781,13 @@ private fun SchoolUpcomingExamsSection(
                     modifier = Modifier
                         .size(46.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFEDE7F6)),
+                        .background(EduNovaPrimaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.CalendarMonth,
                         contentDescription = null,
-                        tint = Color(0xFF7E57C2),
+                        tint = EduNovaPrimary,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1062,13 +795,13 @@ private fun SchoolUpcomingExamsSection(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = exams.firstOrNull()?.title ?: "Mathematics – Unit Test",
-                        color = Color(0xFF0F172A),
+                        color = EduNovaTextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "${exams.firstOrNull()?.daysRemaining ?: 3} days remaining • ${exams.firstOrNull()?.className ?: "Class 10"}",
-                        color = Color(0xFF64748B),
+                        color = EduNovaTextSecondary,
                         fontSize = 12.5.sp
                     )
                 }
@@ -1076,7 +809,7 @@ private fun SchoolUpcomingExamsSection(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = Color(0xFF94A3B8),
+                    tint = EduNovaTextSecondary,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1119,7 +852,7 @@ private fun SchoolSubjectDetailScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color(0xFF0F172A)
+                    tint = EduNovaTextPrimary
                 )
             }
 
@@ -1147,12 +880,12 @@ private fun SchoolSubjectDetailScreen(
                     text = if (subject.name == "Mathematics") "Math" else subject.name,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
-                    color = Color(0xFF0F172A)
+                    color = EduNovaTextPrimary
                 )
                 Text(
                     text = subject.gradeLevel,
                     fontSize = 12.sp,
-                    color = Color(0xFF64748B)
+                    color = EduNovaTextSecondary
                 )
             }
 
@@ -1160,7 +893,7 @@ private fun SchoolSubjectDetailScreen(
                 Icon(
                     imageVector = Icons.Default.BookmarkBorder,
                     contentDescription = "Bookmark",
-                    tint = Color(0xFF0F172A)
+                    tint = EduNovaTextPrimary
                 )
             }
 
@@ -1168,7 +901,7 @@ private fun SchoolSubjectDetailScreen(
                 Icon(
                     imageVector = Icons.Default.MoreVert,
                     contentDescription = "More",
-                    tint = Color(0xFF0F172A)
+                    tint = EduNovaTextPrimary
                 )
             }
         }
@@ -1199,7 +932,7 @@ private fun SchoolSubjectDetailScreen(
                             text = tabTitle,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             fontSize = 13.5.sp,
-                            color = if (isSelected) EduNovaPrimary else Color(0xFF64748B)
+                            color = if (isSelected) EduNovaPrimary else EduNovaTextSecondary
                         )
                     }
                 )
@@ -1253,7 +986,7 @@ private fun SchoolSubjectDetailScreen(
                                         text = "80%",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp,
-                                        color = Color(0xFF0F172A)
+                                        color = EduNovaTextPrimary
                                     )
                                 }
 
@@ -1262,12 +995,12 @@ private fun SchoolSubjectDetailScreen(
                                         text = "Your Progress",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp,
-                                        color = Color(0xFF0F172A)
+                                        color = EduNovaTextPrimary
                                     )
                                     Text(
                                         text = "${subject.completedChapters} of ${subject.totalChapters} chapters completed",
                                         fontSize = 13.sp,
-                                        color = Color(0xFF64748B)
+                                        color = EduNovaTextSecondary
                                     )
                                 }
                             }
@@ -1280,14 +1013,14 @@ private fun SchoolSubjectDetailScreen(
                             text = "Continue Learning",
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp,
-                            color = Color(0xFF0F172A)
+                            color = EduNovaTextPrimary
                         )
 
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White),
-                            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                            colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+                            border = BorderStroke(1.dp, EduNovaBorder)
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -1318,12 +1051,12 @@ private fun SchoolSubjectDetailScreen(
                                             text = "Quadratic Equations",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp,
-                                            color = Color(0xFF0F172A)
+                                            color = EduNovaTextPrimary
                                         )
                                         Text(
                                             text = "Lesson 8 of 12",
                                             fontSize = 12.sp,
-                                            color = Color(0xFF64748B)
+                                            color = EduNovaTextSecondary
                                         )
 
                                         Spacer(Modifier.height(4.dp))
@@ -1345,7 +1078,7 @@ private fun SchoolSubjectDetailScreen(
                                                 text = "80%",
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF64748B)
+                                                color = EduNovaTextSecondary
                                             )
                                         }
                                     }
@@ -1374,15 +1107,15 @@ private fun SchoolSubjectDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.Default.Timer, null, tint = Color(0xFF64748B), modifier = Modifier.size(14.dp))
-                                        Text("~10 min", fontSize = 11.5.sp, color = Color(0xFF64748B))
+                                        Icon(Icons.Default.Timer, null, tint = EduNovaTextSecondary, modifier = Modifier.size(14.dp))
+                                        Text("~10 min", fontSize = 11.5.sp, color = EduNovaTextSecondary)
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Icon(Icons.AutoMirrored.Filled.Assignment, null, tint = Color(0xFF64748B), modifier = Modifier.size(14.dp))
-                                        Text("5 practice questions", fontSize = 11.5.sp, color = Color(0xFF64748B))
+                                        Icon(Icons.AutoMirrored.Filled.Assignment, null, tint = EduNovaTextSecondary, modifier = Modifier.size(14.dp))
+                                        Text("5 practice questions", fontSize = 11.5.sp, color = EduNovaTextSecondary)
                                     }
                                 }
                             }
@@ -1400,7 +1133,7 @@ private fun SchoolSubjectDetailScreen(
                                 text = "Chapter List",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 17.sp,
-                                color = Color(0xFF0F172A)
+                                color = EduNovaTextPrimary
                             )
                             Text(
                                 text = "See All",
@@ -1428,7 +1161,7 @@ private fun SchoolSubjectDetailScreen(
                                 ),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (status == ChapterStatus.IN_PROGRESS) Color(0xFF80CBC4) else Color(0xFFE2E8F0)
+                                    if (status == ChapterStatus.IN_PROGRESS) Color(0xFF80CBC4) else EduNovaBorder
                                 )
                             ) {
                                 Row(
@@ -1467,7 +1200,7 @@ private fun SchoolSubjectDetailScreen(
                                             Icon(
                                                 imageVector = Icons.Default.RadioButtonUnchecked,
                                                 contentDescription = "Not started",
-                                                tint = Color(0xFF94A3B8),
+                                                tint = EduNovaTextSecondary,
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
@@ -1478,7 +1211,7 @@ private fun SchoolSubjectDetailScreen(
                                             text = "$num. $title",
                                             fontWeight = if (status == ChapterStatus.IN_PROGRESS) FontWeight.Bold else FontWeight.SemiBold,
                                             fontSize = 14.sp,
-                                            color = Color(0xFF0F172A)
+                                            color = EduNovaTextPrimary
                                         )
                                         if (status == ChapterStatus.IN_PROGRESS) {
                                             Text(
@@ -1493,7 +1226,7 @@ private fun SchoolSubjectDetailScreen(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = if (status == ChapterStatus.IN_PROGRESS) EduNovaPrimary else Color(0xFF94A3B8),
+                                        tint = if (status == ChapterStatus.IN_PROGRESS) EduNovaPrimary else EduNovaTextSecondary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -1523,12 +1256,12 @@ private fun SchoolSubjectDetailScreen(
                                     text = "Need help with this chapter?",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
-                                    color = Color(0xFF0F172A)
+                                    color = EduNovaTextPrimary
                                 )
                                 Text(
                                     text = "Ask EduNova AI for explanations, examples or extra questions.",
                                     fontSize = 12.sp,
-                                    color = Color(0xFF64748B),
+                                    color = EduNovaTextSecondary,
                                     lineHeight = 16.sp
                                 )
                             }
@@ -1550,12 +1283,12 @@ private fun SchoolSubjectDetailScreen(
                             text = "Practice",
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp,
-                            color = Color(0xFF0F172A)
+                            color = EduNovaTextPrimary
                         )
                         Text(
                             text = "Strengthen your understanding with questions.",
                             fontSize = 13.sp,
-                            color = Color(0xFF64748B)
+                            color = EduNovaTextSecondary
                         )
 
                         Spacer(Modifier.height(4.dp))
@@ -1569,8 +1302,8 @@ private fun SchoolSubjectDetailScreen(
                                 onClick = { showMessage("Starting Topic Quiz...") },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color.White),
-                                border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+                                border = BorderStroke(1.dp, EduNovaBorder)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -1590,11 +1323,11 @@ private fun SchoolSubjectDetailScreen(
                                         ) {
                                             Icon(Icons.Default.Quiz, null, tint = Color(0xFFF57C00), modifier = Modifier.size(20.dp))
                                         }
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = EduNovaTextSecondary, modifier = Modifier.size(18.dp))
                                     }
 
-                                    Text("Topic Quiz", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = Color(0xFF0F172A))
-                                    Text("Practice by topic", fontSize = 12.sp, color = Color(0xFF64748B))
+                                    Text("Topic Quiz", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = EduNovaTextPrimary)
+                                    Text("Practice by topic", fontSize = 12.sp, color = EduNovaTextSecondary)
                                 }
                             }
 
@@ -1603,8 +1336,8 @@ private fun SchoolSubjectDetailScreen(
                                 onClick = { showMessage("Generating AI Mixed Quiz...") },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color.White),
-                                border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+                                border = BorderStroke(1.dp, EduNovaBorder)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -1624,11 +1357,11 @@ private fun SchoolSubjectDetailScreen(
                                         ) {
                                             Icon(Icons.Default.Quiz, null, tint = Color(0xFF7E57C2), modifier = Modifier.size(20.dp))
                                         }
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = EduNovaTextSecondary, modifier = Modifier.size(18.dp))
                                     }
 
-                                    Text("Mixed Quiz", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = Color(0xFF0F172A))
-                                    Text("AI-generated questions", fontSize = 12.sp, color = Color(0xFF64748B))
+                                    Text("Mixed Quiz", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = EduNovaTextPrimary)
+                                    Text("AI-generated questions", fontSize = 12.sp, color = EduNovaTextSecondary)
                                 }
                             }
                         }
@@ -1640,12 +1373,12 @@ private fun SchoolSubjectDetailScreen(
                             text = "Previous Year Questions",
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp,
-                            color = Color(0xFF0F172A)
+                            color = EduNovaTextPrimary
                         )
                         Text(
                             text = "Solve chapter-wise PYQs with detailed solutions.",
                             fontSize = 13.sp,
-                            color = Color(0xFF64748B)
+                            color = EduNovaTextSecondary
                         )
 
                         val pyqItems = listOf(
@@ -1659,8 +1392,8 @@ private fun SchoolSubjectDetailScreen(
                                 onClick = { showMessage("Opening $title...") },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color.White),
-                                border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+                                border = BorderStroke(1.dp, EduNovaBorder)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1687,14 +1420,14 @@ private fun SchoolSubjectDetailScreen(
                                         text = title,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.5.sp,
-                                        color = Color(0xFF0F172A),
+                                        color = EduNovaTextPrimary,
                                         modifier = Modifier.weight(1f)
                                     )
 
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF94A3B8),
+                                        tint = EduNovaTextSecondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1708,12 +1441,12 @@ private fun SchoolSubjectDetailScreen(
                             text = "Study Material",
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp,
-                            color = Color(0xFF0F172A)
+                            color = EduNovaTextPrimary
                         )
                         Text(
                             text = "Revise concepts in different formats.",
                             fontSize = 13.sp,
-                            color = Color(0xFF64748B)
+                            color = EduNovaTextSecondary
                         )
 
                         val materialItems = listOf(
@@ -1726,8 +1459,8 @@ private fun SchoolSubjectDetailScreen(
                                 onClick = { showMessage("Opening $title...") },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color.White),
-                                border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                                colors = CardDefaults.cardColors(containerColor = EduNovaSurface),
+                                border = BorderStroke(1.dp, EduNovaBorder)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1754,14 +1487,14 @@ private fun SchoolSubjectDetailScreen(
                                         text = title,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.5.sp,
-                                        color = Color(0xFF0F172A),
+                                        color = EduNovaTextPrimary,
                                         modifier = Modifier.weight(1f)
                                     )
 
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF94A3B8),
+                                        tint = EduNovaTextSecondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1779,7 +1512,7 @@ private fun SchoolSubjectDetailScreen(
                     ) {
                         Text(
                             text = "${tabs[selectedTab]} will be available soon.",
-                            color = Color(0xFF64748B),
+                            color = EduNovaTextSecondary,
                             fontSize = 14.sp
                         )
                     }
@@ -1790,165 +1523,4 @@ private fun SchoolSubjectDetailScreen(
 }
 
 
-@Composable
-private fun TopBar(
-    onSearch: () -> Unit,
-    onLogin: () -> Unit,
-    isLoggedIn: Boolean,
-    onProfile: () -> Unit,
-    onOpenMyLearning: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onLanguageSelected: (String) -> Unit,
-    onLogout: () -> Unit,
-    onToggleMode: () -> Unit = {}
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    var languageDialogVisible by remember { mutableStateOf(false) }
-    val ink = MaterialTheme.colorScheme.onBackground
-
-    Box(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BrandMark()
-            Spacer(Modifier.width(9.dp))
-            EduNovaBrandName()
-            Spacer(Modifier.weight(1f))
-            Surface(
-                onClick = onSearch,
-                shape = RoundedCornerShape(11.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, EduNovaBorder),
-                modifier = Modifier
-                    .size(42.dp)
-                    .semantics { contentDescription = "Search courses" }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    SearchIcon(primaryDark = ink)
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(modifier = Modifier.align(Alignment.Top)) {
-                if (isLoggedIn) {
-                    Surface(
-                        onClick = { menuExpanded = true },
-                        shape = CircleShape,
-                        color = Color.White,
-                        border = BorderStroke(1.dp, EduNovaBorder),
-                        modifier = Modifier.size(42.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.avatar_placeholder),
-                            contentDescription = "Open profile",
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                        )
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onLogin,
-                        shape = RoundedCornerShape(11.dp),
-                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
-                        border = BorderStroke(1.dp, EduNovaBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ink),
-                        modifier = Modifier
-                            .height(42.dp)
-                            .semantics { contentDescription = "Log in to EduNova" }
-                    ) {
-                        Text("Login", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-        DropdownMenu(
-            expanded = menuExpanded && isLoggedIn,
-            onDismissRequest = { menuExpanded = false },
-            modifier = Modifier
-                .wrapContentWidth(Alignment.End)
-                .align(Alignment.TopEnd),
-            offset = androidx.compose.ui.unit.DpOffset(
-                x = (-8).dp,
-                y = 8.dp
-            )
-        ) {
-            DropdownMenuItem(
-                text = { Text("Profile") },
-                onClick = { menuExpanded = false; onProfile() }
-            )
-            DropdownMenuItem(
-                text = { Text("My Learning") },
-                onClick = { menuExpanded = false; onOpenMyLearning() }
-            )
-            DropdownMenuItem(
-                text = { Text("Setting") },
-                onClick = { menuExpanded = false; onOpenSettings() }
-            )
-            DropdownMenuItem(
-                text = { Text("Language") },
-                onClick = { menuExpanded = false; languageDialogVisible = true }
-            )
-            DropdownMenuItem(
-                text = { Text("Log out") },
-                onClick = { menuExpanded = false; onLogout() }
-            )
-        }
-    }
-    if (languageDialogVisible) {
-        AlertDialog(
-            onDismissRequest = { languageDialogVisible = false },
-            title = { Text("Choose language") },
-            text = {
-                Column {
-                    listOf("English", "Hindi", "Marathi").forEach { language ->
-                        TextButton(
-                            onClick = {
-                                onLanguageSelected(language)
-                                languageDialogVisible = false
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(language, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            },
-            confirmButton = {}
-        )
-    }
-}
-
-@Composable
-private fun SearchIcon(primaryDark: Color) {
-    Canvas(modifier = Modifier.size(19.dp)) {
-        drawCircle(
-            color = primaryDark,
-            radius = size.minDimension * .32f,
-            center = androidx.compose.ui.geometry.Offset(size.width * .4f, size.height * .4f),
-            style = Stroke(width = 2.2f)
-        )
-        drawLine(
-            color = primaryDark,
-            start = androidx.compose.ui.geometry.Offset(size.width * .63f, size.height * .63f),
-            end = androidx.compose.ui.geometry.Offset(size.width * .9f, size.height * .9f),
-            strokeWidth = 2.2f,
-            cap = StrokeCap.Round
-        )
-    }
-}
-
-@Composable
-private fun BrandMark() {
-    Box(
-        modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(EduNovaPrimary),
-        contentAlignment = Alignment.Center
-    ) {
-        Text("E", color = Color.White, fontWeight = FontWeight.Black, fontSize = 19.sp)
-    }
-}
+// TopBar, SearchIcon, and BrandMark are provided by shared EduNovaTopBar

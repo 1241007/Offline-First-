@@ -79,6 +79,7 @@ import com.offline_First.domain.model.Course
 import com.offline_First.domain.model.CourseAccent
 import com.offline_First.ui.components.EduNovaBottomNavItem
 import com.offline_First.ui.components.EduNovaBottomNavigation
+import com.offline_First.ui.components.EduNovaTopBar
 import com.offline_First.ui.screens.landing.LandingUiState
 import com.offline_First.ui.screens.landing.LandingViewModel
 import com.offline_First.ui.theme.EduNovaAccent
@@ -142,19 +143,18 @@ fun CoursesScreen(
                 .verticalScroll(scrollState)
                 .padding(bottom = 16.dp)
         ) {
-            CoursesTopBar(
+            EduNovaTopBar(
                 onSearch = { showMessage("Search will be available soon.") },
-                onLogin = onLogin,
-                isLoggedIn = isLoggedIn,
+                onNotifications = { showMessage("No new notifications") },
                 onProfile = onOpenProfile,
+                isLoggedIn = isLoggedIn,
+                showLoginWhenLoggedOut = true,
+                showProfileMenu = true,
+                onLogin = onLogin,
                 onOpenMyLearning = onOpenMyLearning,
                 onOpenSettings = onOpenSettings,
                 onLanguageSelected = onLanguageSelected,
-                onLogout = onLogout,
-                onToggleMode = {
-                    viewModel.toggleEducationMode()
-                    showMessage("Switched to CBSE School Mode")
-                }
+                onLogout = onLogout
             )
 
             CoursesContent(
@@ -204,188 +204,7 @@ fun CoursesScreen(
     }
 }
 
-@Composable
-private fun CoursesTopBar(
-    onSearch: () -> Unit,
-    onLogin: () -> Unit,
-    isLoggedIn: Boolean,
-    onProfile: () -> Unit,
-    onOpenMyLearning: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onLanguageSelected: (String) -> Unit,
-    onLogout: () -> Unit,
-    onToggleMode: () -> Unit = {}
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    var languageDialogVisible by remember { mutableStateOf(false) }
-    val ink = MaterialTheme.colorScheme.onBackground
-
-    Box(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            BrandMark()
-            Spacer(Modifier.width(9.dp))
-            EduNovaBrandName()
-            Spacer(Modifier.weight(1f))
-            Surface(
-                onClick = onSearch,
-                shape = RoundedCornerShape(11.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, EduNovaBorder),
-                modifier = Modifier
-                    .size(42.dp)
-                    .semantics { contentDescription = "Search courses" }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    SearchIcon(primaryDark = ink)
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(modifier = Modifier.align(Alignment.Top)) {
-                if (isLoggedIn) {
-                    Surface(
-                        onClick = { menuExpanded = true },
-                        shape = CircleShape,
-                        color = Color.White,
-                        border = BorderStroke(1.dp, EduNovaBorder),
-                        modifier = Modifier.size(42.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.avatar_placeholder),
-                            contentDescription = "Open profile",
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                        )
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onLogin,
-                        shape = RoundedCornerShape(11.dp),
-                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
-                        border = BorderStroke(1.dp, EduNovaBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ink),
-                        modifier = Modifier
-                            .height(42.dp)
-                            .semantics { contentDescription = "Log in to EduNova" }
-                    ) {
-                        Text("Login", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-        DropdownMenu(
-            expanded = menuExpanded && isLoggedIn,
-            onDismissRequest = { menuExpanded = false },
-            modifier = Modifier
-                .wrapContentWidth(Alignment.End)
-                .align(Alignment.TopEnd),
-            offset = androidx.compose.ui.unit.DpOffset(
-                x = (-8).dp,
-                y = 8.dp
-            )
-        ) {
-            DropdownMenuItem(
-                text = { Text("Profile") },
-                onClick = { menuExpanded = false; onProfile() }
-            )
-            DropdownMenuItem(
-                text = { Text("My Learning") },
-                onClick = { menuExpanded = false; onOpenMyLearning() }
-            )
-            DropdownMenuItem(
-                text = { Text("Setting") },
-                onClick = { menuExpanded = false; onOpenSettings() }
-            )
-            DropdownMenuItem(
-                text = { Text("Language") },
-                onClick = { menuExpanded = false; languageDialogVisible = true }
-            )
-            DropdownMenuItem(
-                text = { Text("Log out") },
-                onClick = { menuExpanded = false; onLogout() }
-            )
-        }
-    }
-    if (languageDialogVisible) {
-        AlertDialog(
-            onDismissRequest = { languageDialogVisible = false },
-            title = { Text("Choose language") },
-            text = {
-                Column {
-                    listOf("English", "Hindi", "Marathi").forEach { language ->
-                        TextButton(
-                            onClick = {
-                                onLanguageSelected(language)
-                                languageDialogVisible = false
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(language, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            },
-            confirmButton = {}
-        )
-    }
-}
-
-@Composable
-private fun EduNovaBrandName() {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "Edu",
-            color = MaterialTheme.colorScheme.onBackground,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            letterSpacing = (-0.3).sp
-        )
-        Text(
-            "Nova",
-            color = EduNovaPrimary,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp,
-            letterSpacing = (-0.3).sp
-        )
-    }
-}
-
-@Composable
-private fun BrandMark() {
-    Box(
-        modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(EduNovaPrimary),
-        contentAlignment = Alignment.Center
-    ) {
-        Text("E", color = Color.White, fontWeight = FontWeight.Black, fontSize = 19.sp)
-    }
-}
-
-@Composable
-private fun SearchIcon(primaryDark: Color) {
-    Canvas(modifier = Modifier.size(19.dp)) {
-        drawCircle(
-            color = primaryDark,
-            radius = size.minDimension * .32f,
-            center = androidx.compose.ui.geometry.Offset(size.width * .4f, size.height * .4f),
-            style = Stroke(width = 2.2f)
-        )
-        drawLine(
-            color = primaryDark,
-            start = androidx.compose.ui.geometry.Offset(size.width * .63f, size.height * .63f),
-            end = androidx.compose.ui.geometry.Offset(size.width * .9f, size.height * .9f),
-            strokeWidth = 2.2f,
-            cap = StrokeCap.Round
-        )
-    }
-}
+// Top bar is provided by shared EduNovaTopBar
 
 /**
  * Complete Courses Content composable (extracted from GeneralHomeContent in LandingScreen).
