@@ -3,6 +3,7 @@ from .message import Message
 from .course import CourseCategory, Course, CourseModule, Lesson, UserSavedCourse
 from .roadmap import Roadmap, RoadmapItem, UserSavedRoadmap
 from .roadmap_assessment import RoadmapAssessmentSession
+from .roadmap_generation_job import RoadmapGenerationJob
 from .progress import UserCourseProgress, UserLessonProgress, UserRevisionItem
 from .profile import UserProfile
 from .user import User, RefreshToken, PasswordResetToken
@@ -21,6 +22,7 @@ __all__ = [
     "RoadmapItem",
     "UserSavedRoadmap",
     "RoadmapAssessmentSession",
+    "RoadmapGenerationJob",
     "UserCourseProgress",
     "UserLessonProgress",
     "UserRevisionItem",

@@ -127,6 +127,68 @@ class InMemorySyllabusDatabase : SyllabusDatabase(android.content.ContextWrapper
         return packsMap[packId]?.contentHash
     }
 
+    private val stagingMap = mutableMapOf<String, MutableList<SyllabusChunkRecord>>()
+    private val checkpointMap = mutableMapOf<String, com.offline_First.data.local.SyncCheckpointRecord>()
+
+    override fun getSyncCheckpoint(
+        packId: String,
+        manifestHash: String?,
+        embeddingFingerprint: String?
+    ): com.offline_First.data.local.SyncCheckpointRecord? {
+        val cp = checkpointMap[packId] ?: return null
+        return if ((cp.manifestHash ?: "") == (manifestHash ?: "") &&
+            (cp.embeddingFingerprint ?: "") == (embeddingFingerprint ?: "")
+        ) cp else null
+    }
+
+    override fun saveSyncPageToStaging(
+        packId: String,
+        manifestHash: String?,
+        embeddingFingerprint: String?,
+        expectedChunks: Int,
+        records: List<SyllabusChunkRecord>,
+        nextCursor: String?
+    ): Int {
+        val list = stagingMap.getOrPut(packId) { mutableListOf() }
+        for (r in records) {
+            list.removeAll { it.chunkId == r.chunkId }
+            list.add(r)
+        }
+        checkpointMap[packId] = com.offline_First.data.local.SyncCheckpointRecord(
+            packId = packId,
+            manifestHash = manifestHash,
+            embeddingFingerprint = embeddingFingerprint,
+            expectedChunks = expectedChunks,
+            lastCursor = nextCursor,
+            downloadedChunks = list.size,
+            updatedAt = System.currentTimeMillis()
+        )
+        return list.size
+    }
+
+    override fun getStagedCount(packId: String): Int = stagingMap[packId]?.size ?: 0
+
+    override fun commitStagedPack(
+        packId: String,
+        board: String,
+        classGrade: String,
+        subject: String,
+        academicYear: String?,
+        corpusVersion: String?,
+        contentHash: String?,
+        embeddingFingerprint: String?
+    ): Int {
+        val records = stagingMap[packId]?.toList() ?: emptyList()
+        replacePackChunks(packId, board, classGrade, subject, academicYear, corpusVersion, contentHash, records)
+        clearSyncStaging(packId)
+        return records.size
+    }
+
+    override fun clearSyncStaging(packId: String) {
+        stagingMap.remove(packId)
+        checkpointMap.remove(packId)
+    }
+
     fun searchOffline(
         query: String,
         board: String? = null,

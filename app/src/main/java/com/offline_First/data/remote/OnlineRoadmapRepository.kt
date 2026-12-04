@@ -5,6 +5,7 @@ import android.util.Log
 import com.offline_First.data.local.ChatCacheDatabase
 import com.offline_First.data.repository.RoadmapRepository
 import com.offline_First.domain.model.*
+import kotlinx.coroutines.delay
 
 class OnlineRoadmapRepository(
     context: Context? = null,
@@ -54,230 +55,6 @@ class OnlineRoadmapRepository(
             accentTheme = mapAccentTheme(accentTheme),
             isPersonalized = false
         )
-    }
-
-    private fun AssessmentQuizPublicDto.toDomain(): DiagnosticQuiz {
-        return DiagnosticQuiz(
-            question = question,
-            options = options,
-            skillTested = effectiveSkillTested,
-            difficulty = difficulty,
-            selectionRationale = effectiveSelectionRationale
-        )
-    }
-
-    private fun PersonalizedTaskDto.toDomain(): PersonalizedTask {
-        return PersonalizedTask(
-            id = id,
-            title = title,
-            description = description ?: "",
-            instructions = instructions,
-            estimatedHours = estimatedHours,
-            resources = resources,
-            completionCriteria = completionCriteria,
-            isCompleted = isCompleted,
-            dependencies = dependencies,
-            topicId = topicId,
-            status = status,
-            subtopics = subtopics,
-            learningObjectives = learningObjectives,
-            codeExample = codeExample,
-            skipReason = skipReason
-        )
-    }
-
-    private fun SkillGapItemDto.toDomain(): SkillGapItem {
-        return SkillGapItem(
-            skill = skill,
-            status = status,
-            source = source,
-            confidence = confidence,
-            rationale = rationale
-        )
-    }
-
-    private fun AssessmentMessageItemDto.toDomain(): AssessmentMessage {
-        val spk = if (sender.lowercase() == "mentor" || sender.lowercase() == "assistant") {
-            AssessmentSpeaker.MENTOR
-        } else {
-            AssessmentSpeaker.LEARNER
-        }
-        return AssessmentMessage(
-            speaker = spk,
-            text = text,
-            options = options,
-            quiz = quiz?.toDomain(),
-            stepId = stepId,
-            timestamp = timestamp
-        )
-    }
-
-    private fun AssessmentSessionResponseDto.toDomain(): AssessmentSessionState {
-        val isDone = state.equals("READY_FOR_GENERATION", ignoreCase = true) ||
-            currentStepId.equals("READY_FOR_GENERATION", ignoreCase = true) ||
-            state.equals("SUMMARY", ignoreCase = true) ||
-            completenessPercentage >= 100 ||
-            !roadmapId.isNullOrBlank()
-
-        val determinedPhase = when {
-            isDone || state.equals("SUMMARY", ignoreCase = true) || currentStepId.equals("STAGE_REVIEW", ignoreCase = true) ->
-                AssessmentPhase.SUMMARY
-            quiz != null || currentStepId?.contains("SKILL", ignoreCase = true) == true ->
-                AssessmentPhase.DIAGNOSTIC
-            else ->
-                AssessmentPhase.PROFILE_COLLECTION
-        }
-
-        val domainName = this.domain.takeIf { it.isNotBlank() }
-            ?: goal?.takeIf { it.isNotBlank() }
-            ?: "Python"
-
-        val effectivePrompt = quiz?.question
-            ?: latestMessage
-            ?: messages.lastOrNull { it.sender.lowercase() == "mentor" || it.sender.lowercase() == "assistant" }?.text
-            ?: "Please select an option to continue:"
-
-        val effectiveOptions = when {
-            quiz != null && quiz.options.isNotEmpty() -> quiz.options
-            options.isNotEmpty() -> options
-            else -> messages.lastOrNull { it.sender.lowercase() == "mentor" || it.sender.lowercase() == "assistant" }?.options ?: emptyList()
-        }
-
-        val question = if (determinedPhase == AssessmentPhase.SUMMARY) {
-            null
-        } else {
-            AssessmentQuestion(
-                id = "${currentStepId ?: state}_${completedSteps.size}_${quiz?.effectiveSkillTested ?: effectivePrompt.hashCode()}",
-                topicTag = quiz?.effectiveSkillTested ?: currentStepId ?: "general",
-                questionType = AssessmentQuestionType.MULTIPLE_CHOICE,
-                prompt = effectivePrompt,
-                options = effectiveOptions,
-                difficultyLevel = when (quiz?.difficulty?.lowercase()) {
-                    "advanced" -> 3
-                    "intermediate" -> 2
-                    else -> 1
-                },
-                explanation = quiz?.effectiveSelectionRationale ?: ""
-            )
-        }
-
-        val qNum = (completedSteps.size + 1).coerceAtMost(5)
-
-        return AssessmentSessionState(
-            id = id,
-            sessionId = id,
-            state = state,
-            currentStepId = currentStepId,
-            completedSteps = completedSteps,
-            goal = goal,
-            targetLevel = targetLevel,
-            targetTimeline = targetTimeline,
-            weeklyHours = weeklyHours,
-            latestMessage = latestMessage,
-            options = options,
-            quiz = quiz?.toDomain(),
-            completenessPercentage = completenessPercentage,
-            roadmapId = roadmapId,
-            messages = messages.map { it.toDomain() },
-            phase = determinedPhase,
-            domain = domainName,
-            currentQuestion = question,
-            questionNumber = qNum,
-            totalQuestions = 5,
-            isComplete = isDone
-        )
-    }
-
-    private fun PersonalizedMilestoneDto.toDomain(): PersonalizedMilestone {
-        return PersonalizedMilestone(
-            title = title,
-            completionCriteria = completionCriteria,
-            assessment = assessment,
-            passingCriteria = passingCriteria
-        )
-    }
-
-    private fun PersonalizedPhaseDto.toDomain(): PersonalizedPhase {
-        return PersonalizedPhase(
-            title = title,
-            objective = objective,
-            durationWeeks = durationWeeks,
-            topics = topics,
-            tasks = tasks.map { it.toDomain() },
-            activities = activities,
-            resources = resources,
-            milestones = milestones.map { it.toDomain() },
-            recommendedCourseIds = recommendedCourseIds
-        )
-    }
-
-    private fun WeeklyScheduleItemDto.toDomain(): WeeklyScheduleItem {
-        return WeeklyScheduleItem(
-            dayOrWeek = dayOrWeek,
-            focusTopic = focusTopic,
-            estimatedHours = estimatedHours,
-            tasks = tasks
-        )
-    }
-
-    private fun AssessmentSummaryDto.toDomain(): AssessmentSummary {
-        return AssessmentSummary(
-            strengths = strengths,
-            skillGaps = skillGaps,
-            verifiedEvidence = verifiedEvidence,
-            selfReportedInformation = selfReportedInformation,
-            unknowns = unknowns,
-            skillGapBreakdown = skillGapBreakdown.map { it.toDomain() },
-            curriculumRationale = curriculumRationale
-        )
-    }
-
-    private fun PersonalizedRoadmapDetailResponseDto.toDomain(): PersonalizedRoadmapDetail {
-        val mappedTopics = structure.topics.map { dto ->
-            PersonalizedRoadmapTopic(
-                id = dto.id,
-                topicTag = dto.id,
-                title = dto.title,
-                shortDescription = dto.description,
-                estimatedMinutes = (dto.estimatedHours * 60).toInt().coerceAtLeast(15),
-                prerequisiteTopicIds = dto.prerequisiteTopicIds,
-                status = when (dto.status.uppercase()) {
-                    "COMPLETED" -> PersonalizedTopicStatus.COMPLETED
-                    "SKIPPED" -> PersonalizedTopicStatus.SKIPPED
-                    "IN_PROGRESS" -> PersonalizedTopicStatus.IN_PROGRESS
-                    "UNLOCKED" -> PersonalizedTopicStatus.UNLOCKED
-                    else -> PersonalizedTopicStatus.LOCKED
-                },
-                explanation = dto.skipReason ?: dto.description
-            )
-        }
-        val mappedEdges = structure.edges.map { dto ->
-            PersonalizedRoadmapEdge(fromTopicId = dto.fromTopicId, toTopicId = dto.toTopicId)
-        }
-
-        return PersonalizedRoadmapDetail(
-            id = id,
-            title = title,
-            goal = goal,
-            category = category,
-            level = level,
-            duration = duration,
-            stages = stages,
-            icon = icon,
-            accentTheme = mapAccentTheme(accentTheme),
-            weeklyHours = structure.weeklyHours,
-            assessmentSummary = structure.assessmentSummary.toDomain(),
-            phases = structure.phases.map { it.toDomain() },
-            weeklySchedule = structure.weeklySchedule.map { it.toDomain() },
-            assumptions = structure.assumptions,
-            capstoneProject = structure.capstoneProject,
-            nextAction = structure.nextAction,
-            completedMilestones = structure.completedMilestones,
-            createdAt = createdAt,
-            domain = structure.domain ?: (goal.ifBlank { title }),
-            topics = mappedTopics,
-            edges = mappedEdges
-        ).withSynthesizedTopicsIfEmpty()
     }
 
     override suspend fun getRoadmaps(
@@ -341,8 +118,21 @@ class OnlineRoadmapRepository(
     }
 
     override suspend fun startPersonalizedAssessment(domain: String): Result<AssessmentSessionState> {
-        return ChatApiClient.startPersonalizedAssessment(domain)
-            .map { it.toDomain() }
+        return startPersonalizedAssessment(domain = domain, goal = null, level = null, weeklyHours = null)
+    }
+
+    override suspend fun startPersonalizedAssessment(
+        domain: String,
+        goal: String?,
+        level: String?,
+        weeklyHours: Double?
+    ): Result<AssessmentSessionState> {
+        return ChatApiClient.startPersonalizedAssessment(
+            domain = domain,
+            goal = goal,
+            level = level,
+            weeklyHours = weeklyHours
+        ).map { it.toDomain() }
     }
 
     override suspend fun getActiveAssessmentSession(): Result<AssessmentSessionState?> {
@@ -367,6 +157,20 @@ class OnlineRoadmapRepository(
         ).map { it.toDomain() }
     }
 
+    override suspend fun editAssessmentAnswer(
+        sessionId: String,
+        turnIndex: Int?,
+        dimension: String?,
+        newAnswer: String
+    ): Result<AssessmentSessionState> {
+        return ChatApiClient.editAssessmentAnswer(
+            sessionId = sessionId,
+            turnIndex = turnIndex,
+            dimension = dimension,
+            newAnswer = newAnswer
+        ).map { it.toDomain() }
+    }
+
     override suspend fun correctProfileField(
         sessionId: String,
         field: String,
@@ -379,13 +183,112 @@ class OnlineRoadmapRepository(
         ).map { it.toDomain() }
     }
 
-    override suspend fun generatePersonalizedRoadmap(sessionId: String): Result<PersonalizedRoadmapDetail> {
-        return ChatApiClient.generatePersonalizedRoadmap(sessionId)
-            .map { dto ->
-                val domain = dto.toDomain()
-                cacheDb?.upsertPersonalizedRoadmaps(listOf(domain), currentUserId, syncStatus = "synced")
-                domain
+    override suspend fun enqueueRoadmapGeneration(
+        sessionId: String,
+        idempotencyKey: String?,
+        forceRetry: Boolean
+    ): Result<GenerationJobState> {
+        return ChatApiClient.enqueueRoadmapGeneration(
+            sessionId = sessionId,
+            idempotencyKey = idempotencyKey,
+            forceRetry = forceRetry
+        ).map { dto ->
+            val job = dto.toDomain()
+            cacheDb?.upsertGenerationJob(job, currentUserId)
+            job.roadmap?.let { roadmap ->
+                cacheDb?.upsertPersonalizedRoadmaps(listOf(roadmap), currentUserId, syncStatus = "synced")
             }
+            job
+        }
+    }
+
+    override suspend fun getGenerationJob(jobId: String): Result<GenerationJobState> {
+        return ChatApiClient.getGenerationJob(jobId)
+            .map { dto ->
+                val job = dto.toDomain()
+                cacheDb?.upsertGenerationJob(job, currentUserId)
+                job.roadmap?.let { roadmap ->
+                    cacheDb?.upsertPersonalizedRoadmaps(listOf(roadmap), currentUserId, syncStatus = "synced")
+                }
+                job
+            }
+            .recoverCatching { err ->
+                cacheDb?.getGenerationJob(jobId, currentUserId) ?: throw err
+            }
+    }
+
+    override suspend fun getSessionGenerationJob(sessionId: String): Result<GenerationJobState?> {
+        return ChatApiClient.getSessionGenerationJob(sessionId)
+            .map { dto ->
+                val job = dto?.toDomain()
+                if (job != null) {
+                    cacheDb?.upsertGenerationJob(job, currentUserId)
+                    job.roadmap?.let { roadmap ->
+                        cacheDb?.upsertPersonalizedRoadmaps(listOf(roadmap), currentUserId, syncStatus = "synced")
+                    }
+                }
+                job
+            }
+            .recoverCatching {
+                cacheDb?.getLatestSessionGenerationJob(sessionId, currentUserId)
+            }
+    }
+
+    override suspend fun retryGenerationJob(jobId: String): Result<GenerationJobState> {
+        return ChatApiClient.retryGenerationJob(jobId)
+            .map { dto ->
+                val job = dto.toDomain()
+                cacheDb?.upsertGenerationJob(job, currentUserId)
+                job
+            }
+    }
+
+    override suspend fun generatePersonalizedRoadmap(sessionId: String): Result<PersonalizedRoadmapDetail> {
+        val initialJob = enqueueRoadmapGeneration(sessionId).getOrElse { return Result.failure(it) }
+        var currentJob = initialJob
+        if (currentJob.status == "COMPLETED" && currentJob.roadmap != null) {
+            return Result.success(currentJob.roadmap!!)
+        }
+        repeat(60) {
+            if (currentJob.status == "COMPLETED") {
+                val ready = currentJob.roadmap ?: currentJob.roadmapId?.let { rid ->
+                    getPersonalizedRoadmapDetail(rid).getOrNull()
+                }
+                if (ready != null) return Result.success(ready)
+            }
+            if (currentJob.status == "FAILED") {
+                return Result.failure(IllegalStateException(currentJob.errorMessage ?: "Roadmap generation failed"))
+            }
+            delay(1000L)
+            currentJob = getGenerationJob(currentJob.jobId).getOrElse { return Result.failure(it) }
+        }
+        return if (currentJob.status == "COMPLETED" && currentJob.roadmap != null) {
+            Result.success(currentJob.roadmap!!)
+        } else {
+            Result.failure(IllegalStateException("Generation still running in background (job=${currentJob.jobId})"))
+        }
+    }
+
+    override suspend fun updateTopicProgress(
+        roadmapId: String,
+        topicId: String,
+        status: String?,
+        timeSpentMinutes: Int?,
+        mistakeNote: String?
+    ): Result<RoadmapRecommendations> {
+        return ChatApiClient.updateTopicProgress(
+            roadmapId = roadmapId,
+            topicId = topicId,
+            status = status,
+            timeSpentMinutes = timeSpentMinutes,
+            mistakeNote = mistakeNote
+        ).map { it.toDomain() }
+    }
+
+    override suspend fun getRoadmapRecommendations(roadmapId: String): Result<RoadmapRecommendations> {
+        return ChatApiClient.getRoadmapRecommendations(roadmapId)
+            .map { it.toDomain() }
+            .recoverCatching { RoadmapRecommendations(roadmapId = roadmapId) }
     }
 
     override fun getMyPersonalizedRoadmapsCached(): List<PersonalizedRoadmapDetail> {
@@ -934,92 +837,6 @@ class OnlineRoadmapRepository(
         )
     }
 
-    private fun PersonalizedRoadmapDetail.toSaveRequestDto(): SavePersonalizedRoadmapRequestDto {
-        val phaseDtos = phases.map { p ->
-            PersonalizedPhaseDto(
-                title = p.title,
-                objective = p.objective,
-                durationWeeks = p.durationWeeks,
-                topics = p.topics,
-                tasks = p.tasks.map { t ->
-                    PersonalizedTaskDto(
-                        id = t.id,
-                        title = t.title,
-                        description = t.description,
-                        instructions = t.instructions,
-                        estimatedHours = t.estimatedHours,
-                        resources = t.resources,
-                        completionCriteria = t.completionCriteria,
-                        isCompleted = t.isCompleted,
-                        dependencies = t.dependencies
-                    )
-                },
-                activities = p.activities,
-                resources = p.resources,
-                milestones = p.milestones.map { m ->
-                    PersonalizedMilestoneDto(
-                        title = m.title,
-                        completionCriteria = m.completionCriteria,
-                        assessment = m.assessment,
-                        passingCriteria = m.passingCriteria
-                    )
-                },
-                recommendedCourseIds = p.recommendedCourseIds
-            )
-        }
-        val schedDtos = weeklySchedule.map { s ->
-            WeeklyScheduleItemDto(
-                dayOrWeek = s.dayOrWeek,
-                focusTopic = s.focusTopic,
-                estimatedHours = s.estimatedHours,
-                tasks = s.tasks
-            )
-        }
-        val sumDto = AssessmentSummaryDto(
-            strengths = assessmentSummary.strengths,
-            skillGaps = assessmentSummary.skillGaps,
-            verifiedEvidence = assessmentSummary.verifiedEvidence,
-            selfReportedInformation = assessmentSummary.selfReportedInformation,
-            unknowns = assessmentSummary.unknowns,
-            skillGapBreakdown = assessmentSummary.skillGapBreakdown.map {
-                SkillGapItemDto(
-                    skill = it.skill,
-                    status = it.status,
-                    source = it.source,
-                    confidence = it.confidence,
-                    rationale = it.rationale
-                )
-            },
-            curriculumRationale = assessmentSummary.curriculumRationale
-        )
-        val structureDto = PersonalizedRoadmapStructureDto(
-            title = title,
-            goal = goal,
-            startingLevel = level,
-            category = category,
-            estimatedDuration = duration,
-            weeklyHours = weeklyHours,
-            assessmentSummary = sumDto,
-            phases = phaseDtos,
-            weeklySchedule = schedDtos,
-            assumptions = assumptions,
-            capstoneProject = capstoneProject,
-            nextAction = nextAction,
-            completedMilestones = completedMilestones
-        )
-        return SavePersonalizedRoadmapRequestDto(
-            id = id,
-            title = title,
-            goal = goal,
-            category = category,
-            level = level,
-            duration = duration,
-            icon = icon,
-            accentTheme = accentTheme.name.lowercase(),
-            structure = structureDto
-        )
-    }
-
     // -----------------------------------------------------------------------
     // Saved Roadmaps (System & Personalized)
     // -----------------------------------------------------------------------
@@ -1153,45 +970,6 @@ class OnlineRoadmapRepository(
         // 2. Offline fallback: load strictly user-saved roadmaps from SQLite
         val offlineSaved = cacheDb?.getSavedRoadmaps(uId) ?: emptyList()
         return Result.success(offlineSaved)
-    }
-
-    // -----------------------------------------------------------------------
-    // Dedicated WebSocket Methods
-    // -----------------------------------------------------------------------
-
-    private val wsClient: RoadmapWebSocketClient by lazy {
-        RoadmapWebSocketClient(
-            okHttpClient = ChatApiClient.okHttpClient,
-            tokenProvider = tokenProvider,
-            userIdProvider = { currentUserId }
-        )
-    }
-
-    override fun isWsConnected(): Boolean = wsClient.isConnected
-
-    override fun observeRoadmapWsEvents(): kotlinx.coroutines.flow.Flow<RoadmapWsEvent> {
-        return wsClient.events
-    }
-
-    override fun connectRoadmapWs(sessionId: String?) {
-        val baseUrl = ChatApiClient.customBaseUrl ?: ChatApiConfig.BASE_URL
-        wsClient.connect(baseUrl = baseUrl, sessionId = sessionId)
-    }
-
-    override fun sendWsStartRoadmap(domain: String, goal: String?, level: String?, weeklyHours: Float?) {
-        wsClient.startRoadmap(domain = domain, goal = goal, level = level, weeklyHours = weeklyHours)
-    }
-
-    override fun sendWsSubmitAnswer(sessionId: String, questionId: String?, answerText: String?, quizIndex: Int?) {
-        wsClient.submitAnswer(sessionId = sessionId, questionId = questionId, answerText = answerText, quizIndex = quizIndex)
-    }
-
-    override fun sendWsGenerateRoadmap(sessionId: String) {
-        wsClient.generateRoadmap(sessionId = sessionId)
-    }
-
-    override fun disconnectRoadmapWs() {
-        wsClient.disconnect()
     }
 }
 

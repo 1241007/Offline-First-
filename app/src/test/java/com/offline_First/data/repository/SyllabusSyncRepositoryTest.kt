@@ -85,6 +85,84 @@ class FakeSyllabusDatabase : SyllabusDatabase(
     override fun isPackCurrent(packId: String, remoteContentHash: String?): Boolean {
         return isCurrentResult
     }
+
+    var recordedFingerprint: String? = null
+    override fun getPackEmbeddingFingerprint(packId: String): String? = recordedFingerprint
+
+    override fun isPackCurrent(
+        packId: String,
+        remoteContentHash: String?,
+        remoteEmbeddingFingerprint: String?
+    ): Boolean {
+        if (!isCurrentResult) return false
+        if (!remoteEmbeddingFingerprint.isNullOrBlank()) {
+            return !recordedFingerprint.isNullOrBlank() &&
+                recordedFingerprint.equals(remoteEmbeddingFingerprint.trim(), ignoreCase = true)
+        }
+        return true
+    }
+
+    private val stagingMap = mutableMapOf<String, MutableList<SyllabusChunkRecord>>()
+    private val checkpointMap = mutableMapOf<String, com.offline_First.data.local.SyncCheckpointRecord>()
+
+    override fun getSyncCheckpoint(
+        packId: String,
+        manifestHash: String?,
+        embeddingFingerprint: String?
+    ): com.offline_First.data.local.SyncCheckpointRecord? {
+        val cp = checkpointMap[packId] ?: return null
+        return if ((cp.manifestHash ?: "") == (manifestHash ?: "") &&
+            (cp.embeddingFingerprint ?: "") == (embeddingFingerprint ?: "")
+        ) cp else null
+    }
+
+    override fun saveSyncPageToStaging(
+        packId: String,
+        manifestHash: String?,
+        embeddingFingerprint: String?,
+        expectedChunks: Int,
+        records: List<SyllabusChunkRecord>,
+        nextCursor: String?
+    ): Int {
+        val list = stagingMap.getOrPut(packId) { mutableListOf() }
+        for (r in records) {
+            list.removeAll { it.chunkId == r.chunkId }
+            list.add(r)
+        }
+        checkpointMap[packId] = com.offline_First.data.local.SyncCheckpointRecord(
+            packId = packId,
+            manifestHash = manifestHash,
+            embeddingFingerprint = embeddingFingerprint,
+            expectedChunks = expectedChunks,
+            lastCursor = nextCursor,
+            downloadedChunks = list.size,
+            updatedAt = System.currentTimeMillis()
+        )
+        return list.size
+    }
+
+    override fun getStagedCount(packId: String): Int = stagingMap[packId]?.size ?: 0
+
+    override fun commitStagedPack(
+        packId: String,
+        board: String,
+        classGrade: String,
+        subject: String,
+        academicYear: String?,
+        corpusVersion: String?,
+        contentHash: String?,
+        embeddingFingerprint: String?
+    ): Int {
+        val records = stagingMap[packId]?.toList() ?: emptyList()
+        replacePackChunks(packId, board, classGrade, subject, academicYear, corpusVersion, contentHash, records)
+        clearSyncStaging(packId)
+        return records.size
+    }
+
+    override fun clearSyncStaging(packId: String) {
+        stagingMap.remove(packId)
+        checkpointMap.remove(packId)
+    }
 }
 
 class SyllabusSyncRepositoryTest {
@@ -388,5 +466,111 @@ class SyllabusSyncRepositoryTest {
         assertEquals(1, fakeDb.importedRecords.size)
         assertEquals("v1-chunk-1", fakeDb.importedRecords[0].chunkId)
         assertEquals("old-v1-hash", fakeDb.recordedHash)
+    }
+
+    @Test
+    fun testNormalizedSubjectMatchingPreventsSubstringCollision() = runBlocking {
+        val dummyVector = List(384) { 0.05f }
+        val fakeClient = FakeSyllabusSyncClient(
+            packsToReturn = listOf(
+                SyllabusPackSummaryDto(
+                    packId = "cbse-11-computer-science",
+                    board = "CBSE",
+                    classGrade = "11",
+                    subject = "Computer Science",
+                    chunkCount = 1
+                ),
+                SyllabusPackSummaryDto(
+                    packId = "cbse-10-social-science",
+                    board = "CBSE",
+                    classGrade = "10",
+                    subject = "Social_Science",
+                    chunkCount = 1
+                )
+            ),
+            manifestToReturn = SyllabusManifestDto(
+                packId = "cbse-10-social-science",
+                board = "CBSE",
+                classGrade = "10",
+                subject = "Social Science",
+                chunkCount = 1,
+                corpusVersion = "1.0",
+                embeddingModel = "intfloat/multilingual-e5-small",
+                embeddingVersion = "1.0",
+                embeddingDimension = 384,
+                embeddingFingerprint = "fp-1",
+                contentHash = "hash-ss-10"
+            ),
+            chunksToReturn = SyllabusChunksResponseDto(
+                packId = "cbse-10-social-science",
+                chunks = listOf(
+                    SyllabusChunkDto(
+                        chunkId = "ss-1",
+                        content = "Social Science curriculum",
+                        board = "CBSE",
+                        classGrade = "10",
+                        subject = "Social Science",
+                        embedding = dummyVector
+                    )
+                ),
+                totalChunks = 1
+            )
+        )
+        val repo = SyllabusSyncRepository(fakeClient, FakeSyllabusDatabase())
+
+        // Asking for "Science" in Class 11 must NOT match "Computer Science"
+        val noMatch = repo.syncCurriculumPack("CBSE", "11", "Science")
+        assertTrue(noMatch.isFailure)
+
+        // Asking for "Social Science" in Class 10 MUST match "Social_Science"
+        val match = repo.syncCurriculumPack("CBSE", "10", "Social Science")
+        assertTrue(match.isSuccess)
+        assertEquals(1, match.getOrNull())
+    }
+
+    @Test
+    fun testRejectsChunkWithInvalidEmbeddingDimension() = runBlocking {
+        val fakeClient = FakeSyllabusSyncClient(
+            packsToReturn = listOf(
+                SyllabusPackSummaryDto(
+                    packId = "cbse-10-science",
+                    board = "CBSE",
+                    classGrade = "10",
+                    subject = "Science",
+                    chunkCount = 1
+                )
+            ),
+            manifestToReturn = SyllabusManifestDto(
+                packId = "cbse-10-science",
+                board = "CBSE",
+                classGrade = "10",
+                subject = "Science",
+                chunkCount = 1,
+                corpusVersion = "1.0",
+                embeddingModel = "intfloat/multilingual-e5-small",
+                embeddingVersion = "1.0",
+                embeddingDimension = 384,
+                contentHash = "hash-bad-dim"
+            ),
+            chunksToReturn = SyllabusChunksResponseDto(
+                packId = "cbse-10-science",
+                chunks = listOf(
+                    SyllabusChunkDto(
+                        chunkId = "bad-1",
+                        content = "Bad vector length",
+                        board = "CBSE",
+                        classGrade = "10",
+                        subject = "Science",
+                        embedding = listOf(0.1f, 0.2f) // Not 384!
+                    )
+                ),
+                totalChunks = 1
+            )
+        )
+        val fakeDb = FakeSyllabusDatabase()
+        val repo = SyllabusSyncRepository(fakeClient, fakeDb)
+        val result = repo.syncCurriculumPack("CBSE", "10", "Science")
+        assertTrue(result.isFailure)
+        assertEquals(0, fakeDb.importedRecords.size)
     }
 }

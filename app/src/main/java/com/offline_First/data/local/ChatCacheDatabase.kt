@@ -18,12 +18,23 @@ import com.offline_First.domain.model.PersonalizedMilestone
 import com.offline_First.domain.model.WeeklyScheduleItem
 import com.offline_First.domain.model.AssessmentSummary
 import com.offline_First.domain.model.SkillGapItem
+import com.offline_First.domain.model.GenerationJobState
+import com.offline_First.domain.model.EdgeRelationshipType
+import com.offline_First.domain.model.PersonalizedRoadmapEdge
+import com.offline_First.domain.model.PersonalizedRoadmapTopic
+import com.offline_First.domain.model.PersonalizedTopicStatus
 import com.offline_First.data.remote.PersonalizedPhaseDto
 import com.offline_First.data.remote.PersonalizedTaskDto
 import com.offline_First.data.remote.PersonalizedMilestoneDto
+import com.offline_First.data.remote.PersonalizedTopicDto
+import com.offline_First.data.remote.PersonalizedEdgeDto
 import com.offline_First.data.remote.WeeklyScheduleItemDto
 import com.offline_First.data.remote.AssessmentSummaryDto
 import com.offline_First.data.remote.SkillGapItemDto
+import com.offline_First.data.remote.WorkloadSummaryDto
+import com.offline_First.data.remote.PersonalizationSummaryDto
+import com.offline_First.data.remote.toDomain
+import com.offline_First.data.remote.toDto
 import com.offline_First.domain.model.Course
 import com.offline_First.domain.model.CourseAccent
 import com.offline_First.domain.model.CourseDetail
@@ -35,7 +46,15 @@ import kotlinx.serialization.decodeFromString
 
 private const val TAG = "ChatCacheDatabase"
 private const val DB_NAME = "edunova_chat_cache.db"
-private const val DB_VERSION = 6
+private const val DB_VERSION = 7
+
+private const val PERSONALIZED_ROADMAP_SELECT_COLUMNS = """
+    id, title, goal, category, level, duration, stages, icon, accent_theme,
+    weekly_hours, assessment_summary_json, phases_json, weekly_schedule_json,
+    assumptions_json, capstone_project, next_action, created_at,
+    schema_version, domain, is_fallback, generation_mode, learning_outcomes_json,
+    personalization_summary_json, workload_summary_json, nodes_json, edges_json
+"""
 
 data class LocalSavedCourse(
     val userId: String,
@@ -169,7 +188,36 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                 next_action TEXT NOT NULL DEFAULT '',
                 created_at TEXT DEFAULT NULL,
                 updated_at INTEGER NOT NULL,
-                sync_status TEXT NOT NULL DEFAULT 'synced'
+                sync_status TEXT NOT NULL DEFAULT 'synced',
+                schema_version TEXT NOT NULL DEFAULT '1.0',
+                domain TEXT NOT NULL DEFAULT 'Python',
+                is_fallback INTEGER NOT NULL DEFAULT 0,
+                generation_mode TEXT NOT NULL DEFAULT 'ai_personalized',
+                learning_outcomes_json TEXT NOT NULL DEFAULT '[]',
+                personalization_summary_json TEXT DEFAULT NULL,
+                workload_summary_json TEXT DEFAULT NULL,
+                nodes_json TEXT NOT NULL DEFAULT '[]',
+                edges_json TEXT NOT NULL DEFAULT '[]'
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS local_roadmap_generation_jobs (
+                job_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                stage TEXT NOT NULL DEFAULT 'ANALYZING_CONTEXT',
+                stage_label TEXT NOT NULL DEFAULT '',
+                progress_pct INTEGER NOT NULL DEFAULT 0,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 3,
+                is_retryable INTEGER NOT NULL DEFAULT 1,
+                error_code TEXT DEFAULT NULL,
+                error_message TEXT DEFAULT NULL,
+                roadmap_id TEXT DEFAULT NULL,
+                updated_at INTEGER NOT NULL
             )
         """.trimIndent())
 
@@ -292,6 +340,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_memories_user ON local_memories(user_id, active)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sys_roadmaps_user_cat ON local_system_roadmaps(user_id, category, updated_at DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_pers_roadmaps_user ON local_personalized_roadmaps(user_id, updated_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_roadmap_gen_jobs_user_session ON local_roadmap_generation_jobs(user_id, session_id, updated_at DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_milestone_sync ON local_milestone_progress(user_id, sync_status)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_saved_courses_user ON local_saved_courses(user_id, is_offline_ready)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_saved_roadmaps_user ON local_saved_roadmaps(user_id, is_offline_ready)")
@@ -414,6 +463,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
 
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_sys_roadmaps_user_cat ON local_system_roadmaps(user_id, category, updated_at DESC)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_pers_roadmaps_user ON local_personalized_roadmaps(user_id, updated_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_roadmap_gen_jobs_user_session ON local_roadmap_generation_jobs(user_id, session_id, updated_at DESC)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_milestone_sync ON local_milestone_progress(user_id, sync_status)")
         }
 
@@ -530,6 +580,49 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                 }
             } catch (e: Exception) {
                 Log.e("ChatCacheDatabase", "Failed to migrate local_messages to v6 with action_type: ${e.message}", e)
+                throw e
+            }
+        }
+        if (oldVersion < 7) {
+            try {
+                val newCols = listOf(
+                    "schema_version" to "TEXT NOT NULL DEFAULT '1.0'",
+                    "domain" to "TEXT NOT NULL DEFAULT 'Python'",
+                    "is_fallback" to "INTEGER NOT NULL DEFAULT 0",
+                    "generation_mode" to "TEXT NOT NULL DEFAULT 'ai_personalized'",
+                    "learning_outcomes_json" to "TEXT NOT NULL DEFAULT '[]'",
+                    "personalization_summary_json" to "TEXT DEFAULT NULL",
+                    "workload_summary_json" to "TEXT DEFAULT NULL",
+                    "nodes_json" to "TEXT NOT NULL DEFAULT '[]'",
+                    "edges_json" to "TEXT NOT NULL DEFAULT '[]'"
+                )
+                for ((colName, colDef) in newCols) {
+                    if (!hasColumn(db, "local_personalized_roadmaps", colName)) {
+                        db.execSQL("ALTER TABLE local_personalized_roadmaps ADD COLUMN $colName $colDef")
+                    }
+                }
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS local_roadmap_generation_jobs (
+                        job_id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        idempotency_key TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL,
+                        stage TEXT NOT NULL DEFAULT 'ANALYZING_CONTEXT',
+                        stage_label TEXT NOT NULL DEFAULT '',
+                        progress_pct INTEGER NOT NULL DEFAULT 0,
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
+                        max_attempts INTEGER NOT NULL DEFAULT 3,
+                        is_retryable INTEGER NOT NULL DEFAULT 1,
+                        error_code TEXT DEFAULT NULL,
+                        error_message TEXT DEFAULT NULL,
+                        roadmap_id TEXT DEFAULT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_roadmap_gen_jobs_user_session ON local_roadmap_generation_jobs(user_id, session_id, updated_at DESC)")
+            } catch (e: Exception) {
+                Log.e("ChatCacheDatabase", "Failed to migrate personalized roadmaps to v7: ${e.message}", e)
                 throw e
             }
         }
@@ -1074,63 +1167,11 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         db.beginTransaction()
         try {
             for (r in roadmaps) {
-                val phaseDtos = r.phases.map { p ->
-                    PersonalizedPhaseDto(
-                        title = p.title,
-                        objective = p.objective,
-                        durationWeeks = p.durationWeeks,
-                        topics = p.topics,
-                        tasks = p.tasks.map { t ->
-                            PersonalizedTaskDto(
-                                id = t.id,
-                                title = t.title,
-                                description = t.description,
-                                instructions = t.instructions,
-                                estimatedHours = t.estimatedHours,
-                                resources = t.resources,
-                                completionCriteria = t.completionCriteria,
-                                isCompleted = t.isCompleted,
-                                dependencies = t.dependencies
-                            )
-                        },
-                        activities = p.activities,
-                        resources = p.resources,
-                        milestones = p.milestones.map { m ->
-                            PersonalizedMilestoneDto(
-                                title = m.title,
-                                completionCriteria = m.completionCriteria,
-                                assessment = m.assessment,
-                                passingCriteria = m.passingCriteria
-                            )
-                        },
-                        recommendedCourseIds = p.recommendedCourseIds
-                    )
-                }
-                val schedDtos = r.weeklySchedule.map { s ->
-                    WeeklyScheduleItemDto(
-                        dayOrWeek = s.dayOrWeek,
-                        focusTopic = s.focusTopic,
-                        estimatedHours = s.estimatedHours,
-                        tasks = s.tasks
-                    )
-                }
-                val sumDto = AssessmentSummaryDto(
-                    strengths = r.assessmentSummary.strengths,
-                    skillGaps = r.assessmentSummary.skillGaps,
-                    verifiedEvidence = r.assessmentSummary.verifiedEvidence,
-                    selfReportedInformation = r.assessmentSummary.selfReportedInformation,
-                    unknowns = r.assessmentSummary.unknowns,
-                    skillGapBreakdown = r.assessmentSummary.skillGapBreakdown.map {
-                        SkillGapItemDto(
-                            skill = it.skill,
-                            status = it.status,
-                            source = it.source,
-                            confidence = it.confidence,
-                            rationale = it.rationale
-                        )
-                    },
-                    curriculumRationale = r.assessmentSummary.curriculumRationale
-                )
+                val phaseDtos = r.phases.map { it.toDto() }
+                val schedDtos = r.weeklySchedule.map { it.toDto() }
+                val sumDto = r.assessmentSummary.toDto()
+                val nodeDtos = r.topics.map { it.toDto() }
+                val edgeDtos = r.edges.map { it.toDto() }
 
                 val values = ContentValues().apply {
                     put("id", r.id)
@@ -1153,6 +1194,21 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                     put("created_at", r.createdAt)
                     put("updated_at", now)
                     put("sync_status", syncStatus)
+                    put("schema_version", r.schemaVersion)
+                    put("domain", r.domain)
+                    put("is_fallback", if (r.isFallback) 1 else 0)
+                    put("generation_mode", r.generationMode)
+                    put("learning_outcomes_json", json.encodeToString(r.learningOutcomes))
+                    put(
+                        "personalization_summary_json",
+                        r.personalizationSummary?.let { json.encodeToString(it.toDto()) }
+                    )
+                    put(
+                        "workload_summary_json",
+                        r.workloadSummary?.let { json.encodeToString(it.toDto()) }
+                    )
+                    put("nodes_json", json.encodeToString(nodeDtos))
+                    put("edges_json", json.encodeToString(edgeDtos))
                 }
                 db.insertWithOnConflict("local_personalized_roadmaps", null, values, SQLiteDatabase.CONFLICT_REPLACE)
 
@@ -1199,11 +1255,9 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         val result = mutableListOf<PersonalizedRoadmapDetail>()
         val cursor = readableDatabase.rawQuery(
             """
-            SELECT id, title, goal, category, level, duration, stages, icon, accent_theme, 
-                   weekly_hours, assessment_summary_json, phases_json, weekly_schedule_json, 
-                   assumptions_json, capstone_project, next_action, created_at 
-            FROM local_personalized_roadmaps 
-            WHERE user_id = ? OR user_id = 'default_user' 
+            SELECT $PERSONALIZED_ROADMAP_SELECT_COLUMNS
+            FROM local_personalized_roadmaps
+            WHERE user_id = ? OR user_id = 'default_user'
             ORDER BY updated_at DESC
             """.trimIndent(),
             arrayOf(userId)
@@ -1224,10 +1278,8 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
     open fun getPersonalizedRoadmapById(roadmapId: String, userId: String): PersonalizedRoadmapDetail? {
         val cursor = readableDatabase.rawQuery(
             """
-            SELECT id, title, goal, category, level, duration, stages, icon, accent_theme, 
-                   weekly_hours, assessment_summary_json, phases_json, weekly_schedule_json, 
-                   assumptions_json, capstone_project, next_action, created_at 
-            FROM local_personalized_roadmaps 
+            SELECT $PERSONALIZED_ROADMAP_SELECT_COLUMNS
+            FROM local_personalized_roadmaps
             WHERE id = ? AND (user_id = ? OR user_id = 'default_user')
             """.trimIndent(),
             arrayOf(roadmapId, userId)
@@ -1245,10 +1297,8 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         val result = mutableListOf<PersonalizedRoadmapDetail>()
         val cursor = readableDatabase.rawQuery(
             """
-            SELECT id, title, goal, category, level, duration, stages, icon, accent_theme, 
-                   weekly_hours, assessment_summary_json, phases_json, weekly_schedule_json, 
-                   assumptions_json, capstone_project, next_action, created_at 
-            FROM local_personalized_roadmaps 
+            SELECT $PERSONALIZED_ROADMAP_SELECT_COLUMNS
+            FROM local_personalized_roadmaps
             WHERE (user_id = ? OR user_id = 'default_user') AND sync_status = 'pending_sync'
             ORDER BY updated_at ASC
             """.trimIndent(),
@@ -1304,6 +1354,16 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
     }
 
 
+    private fun Cursor.optString(col: String, default: String = ""): String {
+        val idx = getColumnIndex(col)
+        return if (idx >= 0 && !isNull(idx)) getString(idx) else default
+    }
+
+    private fun Cursor.optInt(col: String, default: Int = 0): Int {
+        val idx = getColumnIndex(col)
+        return if (idx >= 0 && !isNull(idx)) getInt(idx) else default
+    }
+
     private fun parsePersonalizedRoadmapCursor(
         cursor: Cursor,
         completedMilestones: List<String>
@@ -1327,76 +1387,67 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
             val nextAction = cursor.getString(15).orEmpty()
             val createdAt = cursor.getString(16)
 
+            val schemaVersion = cursor.optString("schema_version", "1.0")
+            val domain = cursor.optString("domain", goal.ifBlank { title })
+            val isFallback = cursor.optInt("is_fallback", 0) == 1
+            val generationMode = cursor.optString("generation_mode", "ai_personalized")
+            val learningOutcomesJson = cursor.optString("learning_outcomes_json", "[]")
+            val persSumIdx = cursor.getColumnIndex("personalization_summary_json")
+            val persSumJson = if (persSumIdx >= 0 && !cursor.isNull(persSumIdx)) cursor.getString(persSumIdx) else null
+            val workloadIdx = cursor.getColumnIndex("workload_summary_json")
+            val workloadJson = if (workloadIdx >= 0 && !cursor.isNull(workloadIdx)) cursor.getString(workloadIdx) else null
+            val nodesJson = cursor.optString("nodes_json", "[]")
+            val edgesJson = cursor.optString("edges_json", "[]")
+
             val sumDto = json.decodeFromString<AssessmentSummaryDto>(sumJson)
             val phaseDtos = json.decodeFromString<List<PersonalizedPhaseDto>>(phasesJson)
             val schedDtos = json.decodeFromString<List<WeeklyScheduleItemDto>>(schedJson)
             val assumptions = json.decodeFromString<List<String>>(assumptionsJson)
+            val learningOutcomes = runCatching { json.decodeFromString<List<String>>(learningOutcomesJson) }.getOrDefault(emptyList())
+            val personalizationSummary = persSumJson?.let {
+                runCatching { json.decodeFromString<PersonalizationSummaryDto>(it).toDomain() }.getOrNull()
+            }
+            val workloadSummary = workloadJson?.let {
+                runCatching { json.decodeFromString<WorkloadSummaryDto>(it).toDomain() }.getOrNull()
+            }
+            val edgeDtos = runCatching { json.decodeFromString<List<PersonalizedEdgeDto>>(edgesJson) }.getOrDefault(emptyList())
+            val nodeDtos = runCatching { json.decodeFromString<List<PersonalizedTopicDto>>(nodesJson) }.getOrDefault(emptyList())
 
             val phases = phaseDtos.mapIndexed { pIdx, p ->
-                PersonalizedPhase(
-                    title = p.title,
-                    objective = p.objective,
-                    durationWeeks = p.durationWeeks,
-                    topics = p.topics,
-                    tasks = p.tasks.map { t ->
+                val basePhase = p.toDomain()
+                basePhase.copy(
+                    tasks = basePhase.tasks.map { t ->
                         val isDone = completedMilestones.contains("${id}_task_${t.id}") || completedMilestones.contains(t.id)
-                        PersonalizedTask(
-                            id = t.id,
-                            title = t.title,
-                            description = t.description.orEmpty(),
-                            instructions = t.instructions,
-                            estimatedHours = t.estimatedHours,
-                            resources = t.resources,
-                            completionCriteria = t.completionCriteria,
-                            isCompleted = isDone,
-                            dependencies = t.dependencies
-                        )
+                        t.copy(isCompleted = isDone || t.isCompleted)
                     },
-                    activities = p.activities,
-                    resources = p.resources,
-                    milestones = p.milestones.mapIndexed { mIdx, m ->
+                    milestones = basePhase.milestones.mapIndexed { mIdx, m ->
                         val mKey = "${id}_${pIdx}_${mIdx}_${m.title}"
                         val isDone = completedMilestones.contains(mKey) || completedMilestones.contains(m.title)
-                        PersonalizedMilestone(
-                            title = m.title,
-                            completionCriteria = m.completionCriteria,
-                            assessment = m.assessment,
-                            passingCriteria = m.passingCriteria,
-                            isCompleted = isDone
-                        )
-                    },
-                    recommendedCourseIds = p.recommendedCourseIds
+                        m.copy(isCompleted = isDone || m.isCompleted)
+                    }
                 )
             }
 
-            val schedules = schedDtos.map { s ->
-                WeeklyScheduleItem(
-                    dayOrWeek = s.dayOrWeek,
-                    focusTopic = s.focusTopic,
-                    estimatedHours = s.estimatedHours,
-                    tasks = s.tasks
-                )
+            val schedules = schedDtos.map { it.toDomain() }
+            val summary = sumDto.toDomain()
+
+            val mappedEdges = edgeDtos.map { it.toDomain() }
+            val prereqLookup = mappedEdges
+                .filter { it.relationshipType == EdgeRelationshipType.PREREQUISITE }
+                .groupBy({ it.toTopicId }, { it.fromTopicId })
+
+            val mappedTopics = nodeDtos.map { dto ->
+                val base = dto.toDomain(prereqIdsFromEdges = prereqLookup[dto.id].orEmpty())
+                if (completedMilestones.contains(base.id) && !base.status.isDone) {
+                    base.copy(status = PersonalizedTopicStatus.COMPLETED)
+                } else {
+                    base
+                }
             }
+            val doneIds = mappedTopics.filter { it.status.isDone }.map { it.id }.toSet() + completedMilestones
+            val inProgressIds = mappedTopics.filter { it.status == PersonalizedTopicStatus.IN_PROGRESS }.map { it.id }.toSet()
 
-            val summary = AssessmentSummary(
-                strengths = sumDto.strengths,
-                skillGaps = sumDto.skillGaps,
-                verifiedEvidence = sumDto.verifiedEvidence,
-                selfReportedInformation = sumDto.selfReportedInformation,
-                unknowns = sumDto.unknowns,
-                skillGapBreakdown = sumDto.skillGapBreakdown.map {
-                    SkillGapItem(
-                        skill = it.skill,
-                        status = it.status,
-                        source = it.source,
-                        confidence = it.confidence,
-                        rationale = it.rationale
-                    )
-                },
-                curriculumRationale = sumDto.curriculumRationale
-            )
-
-            PersonalizedRoadmapDetail(
+            val detail = PersonalizedRoadmapDetail(
                 id = id,
                 title = title,
                 goal = goal,
@@ -1414,10 +1465,99 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                 capstoneProject = capstone,
                 nextAction = nextAction,
                 completedMilestones = completedMilestones,
-                createdAt = createdAt
-            ).withSynthesizedTopicsIfEmpty()
+                createdAt = createdAt,
+                domain = domain,
+                studyHoursPerWeek = weeklyHours.toInt().coerceAtLeast(1),
+                estimatedWeeks = workloadSummary?.expectedCalendarWeeks ?: 0,
+                topics = mappedTopics,
+                edges = mappedEdges,
+                completedTopicIds = doneIds,
+                inProgressTopicIds = inProgressIds,
+                schemaVersion = schemaVersion,
+                isFallback = isFallback,
+                generationMode = generationMode,
+                learningOutcomes = learningOutcomes,
+                workloadSummary = workloadSummary,
+                personalizationSummary = personalizationSummary
+            )
+            if (mappedTopics.isNotEmpty()) detail.withRecomputedStatuses() else detail.withSynthesizedTopicsIfEmpty()
         }.getOrNull()
     }
+
+    // --- Resumable Generation Jobs Cache ---
+
+    fun upsertGenerationJob(job: GenerationJobState, userId: String) {
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        val values = ContentValues().apply {
+            put("job_id", job.jobId)
+            put("user_id", userId)
+            put("session_id", job.sessionId)
+            put("idempotency_key", job.idempotencyKey)
+            put("status", job.status)
+            put("stage", job.stage)
+            put("stage_label", job.stageLabel)
+            put("progress_pct", job.progressPct)
+            put("attempt_count", job.attemptCount)
+            put("max_attempts", job.maxAttempts)
+            put("is_retryable", if (job.isRetryable) 1 else 0)
+            put("error_code", job.errorCode)
+            put("error_message", job.errorMessage)
+            put("roadmap_id", job.roadmapId)
+            put("updated_at", now)
+        }
+        db.insertWithOnConflict("local_roadmap_generation_jobs", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getGenerationJob(jobId: String, userId: String): GenerationJobState? {
+        val cursor = readableDatabase.rawQuery(
+            """
+            SELECT job_id, session_id, idempotency_key, status, stage, stage_label, progress_pct,
+                   attempt_count, max_attempts, is_retryable, error_code, error_message, roadmap_id
+            FROM local_roadmap_generation_jobs
+            WHERE job_id = ? AND (user_id = ? OR user_id = 'default_user')
+            """.trimIndent(),
+            arrayOf(jobId, userId)
+        )
+        cursor.use {
+            if (it.moveToFirst()) return parseGenerationJobCursor(it)
+        }
+        return null
+    }
+
+    fun getLatestSessionGenerationJob(sessionId: String, userId: String): GenerationJobState? {
+        val cursor = readableDatabase.rawQuery(
+            """
+            SELECT job_id, session_id, idempotency_key, status, stage, stage_label, progress_pct,
+                   attempt_count, max_attempts, is_retryable, error_code, error_message, roadmap_id
+            FROM local_roadmap_generation_jobs
+            WHERE session_id = ? AND (user_id = ? OR user_id = 'default_user')
+            ORDER BY updated_at DESC
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(sessionId, userId)
+        )
+        cursor.use {
+            if (it.moveToFirst()) return parseGenerationJobCursor(it)
+        }
+        return null
+    }
+
+    private fun parseGenerationJobCursor(c: Cursor): GenerationJobState = GenerationJobState(
+        jobId = c.getString(0),
+        sessionId = c.getString(1),
+        idempotencyKey = c.getString(2),
+        status = c.getString(3),
+        stage = c.getString(4),
+        stageLabel = c.getString(5),
+        progressPct = c.getInt(6),
+        attemptCount = c.getInt(7),
+        maxAttempts = c.getInt(8),
+        isRetryable = c.getInt(9) == 1,
+        errorCode = if (c.isNull(10)) null else c.getString(10),
+        errorMessage = if (c.isNull(11)) null else c.getString(11),
+        roadmapId = if (c.isNull(12)) null else c.getString(12)
+    )
 
 
     // --- Milestone Progress & Sync Queue ---

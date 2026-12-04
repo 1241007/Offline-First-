@@ -4,7 +4,7 @@ import pytest
 from app.services.adaptive_assessment_engine import AdaptiveAssessmentEngine
 from app.services.roadmap_planner import RoadmapPlanner
 from app.services.roadmap_graph_validator import RoadmapGraphValidator
-from app.schemas.roadmap_websocket import SkillStatusEnum
+from app.schemas.personalized_roadmap import SkillStatusEnum
 
 
 def test_adaptive_assessment_question_influence():

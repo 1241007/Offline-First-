@@ -550,5 +550,120 @@ class OnlineRoadmapRepositoryTest {
         assertTrue(result.isSuccess)
         assertEquals(0, server.requestCount)
     }
+
+    @Test
+    fun enqueueGenerationJobAndEditAnswerAndRecommendations_parseV2Contracts() = runBlocking {
+        // 1. Edit answer endpoint
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""
+                    {
+                        "id": "sess-1",
+                        "state": "ASSESSING_AVAILABILITY",
+                        "domain": "Backend Developer",
+                        "targetLevel": "Intermediate",
+                        "completenessPercentage": 50,
+                        "allowFreeText": true,
+                        "coveredDimensions": ["goal", "baseline_proficiency"],
+                        "missingDimensions": ["availability", "prerequisites"]
+                    }
+                """.trimIndent())
+        )
+        val editRes = repository.editAssessmentAnswer("sess-1", dimension = "baseline_proficiency", newAnswer = "Intermediate")
+        assertTrue(editRes.isSuccess)
+        assertEquals("Intermediate", editRes.getOrThrow().targetLevel)
+
+        // 2. Enqueue 202 job -> COMPLETED poll
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(202)
+                .setBody("""
+                    {
+                        "jobId": "job-v2-1",
+                        "sessionId": "sess-1",
+                        "idempotencyKey": "idem-1",
+                        "status": "QUEUED",
+                        "stage": "ANALYZING_CONTEXT",
+                        "stageLabel": "Queued",
+                        "progressPct": 5,
+                        "attemptCount": 0,
+                        "maxAttempts": 3,
+                        "isRetryable": true
+                    }
+                """.trimIndent())
+        )
+        val enqueueRes = repository.enqueueRoadmapGeneration("sess-1", idempotencyKey = "idem-1")
+        assertTrue(enqueueRes.isSuccess)
+        assertEquals("QUEUED", enqueueRes.getOrThrow().status)
+
+        // 3. Adaptive topic progress + recommendations
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""
+                    {
+                        "roadmapId": "rm-v2",
+                        "recommendedNextTopics": [
+                            {"id": "t2", "title": "PostgreSQL Indexing", "reason": "Unlocked prerequisite completed", "nodeType": "topic", "estimatedHours": 4.0, "classification": "mandatory"}
+                        ],
+                        "revisionRequiredTopics": [],
+                        "weakPrerequisiteTopics": [],
+                        "newlyUnlockedBranches": [],
+                        "scheduleAdjustment": "On track at 8h/week"
+                    }
+                """.trimIndent())
+        )
+        val recRes = repository.updateTopicProgress("rm-v2", "t1", status = "COMPLETED", timeSpentMinutes = 45)
+        assertTrue(recRes.isSuccess)
+        assertEquals("PostgreSQL Indexing", recRes.getOrThrow().recommendedNextTopics.first().title)
+    }
+
+    @Test
+    fun enqueueRoadmapGeneration_handlesLegacySynchronousRoadmapResponseWithoutMissingFieldCrash() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(201)
+                .setBody("""
+                    {
+                        "id": "rm-legacy-sync-1",
+                        "title": "LLM Evals Roadmap",
+                        "goal": "I Have To Create Roadmap For Llm Evals",
+                        "category": "AI",
+                        "level": "Intermediate",
+                        "duration": "6 weeks",
+                        "stages": 1,
+                        "icon": "school",
+                        "accentTheme": "primary",
+                        "structure": {
+                            "title": "LLM Evals Roadmap",
+                            "goal": "LLM Evals",
+                            "startingLevel": "Intermediate",
+                            "estimatedDuration": "6 weeks",
+                            "weeklyHours": 6.0,
+                            "phases": [
+                                {
+                                    "title": "Phase 1: Eval Foundations",
+                                    "objective": "Learn eval metrics",
+                                    "durationWeeks": 3,
+                                    "topics": ["Precision & Recall", "LLM-as-a-Judge"],
+                                    "tasks": [
+                                        {"id": "eval-1", "title": "Evaluation Harness Setup", "dependencies": []}
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                """.trimIndent())
+        )
+
+        val res = repository.enqueueRoadmapGeneration("sess-legacy-1")
+        assertTrue(res.isSuccess)
+        val job = res.getOrThrow()
+        assertEquals("COMPLETED", job.status)
+        assertEquals("rm-legacy-sync-1", job.roadmapId)
+        assertNotNull(job.roadmap)
+        assertEquals("LLM Evals Roadmap", job.roadmap?.title)
+    }
 }
 

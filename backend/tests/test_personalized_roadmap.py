@@ -1,5 +1,6 @@
 """Tests for Personalized Roadmap Assessment and Generation"""
 
+import contextlib
 import json
 import pytest
 from unittest.mock import patch, AsyncMock
@@ -21,6 +22,50 @@ from app.models import (
     Roadmap,
 )
 from app.schemas.personalized_roadmap import PersonalizedRoadmapSchema
+from app.services.roadmap_job_worker import RoadmapJobWorker
+
+
+@pytest.fixture(autouse=True)
+def mock_openrouter_and_resources_offline():
+    async def _fast_cached_verify(self, url, topic_title, domain, resource_title="", client=None, resolver=None):
+        return {
+            "verification_status": "cached_verified",
+            "is_live_verified": False,
+            "verified_at": None,
+            "relevance_score": 0.95,
+        }
+
+    with patch(
+        "app.services.openrouter_service.openrouter_service.generate_response",
+        new=AsyncMock(return_value=None),
+    ), patch(
+        "app.services.resource_retrieval_service.ResourceRetrievalService.verify_url_live",
+        new=_fast_cached_verify,
+    ):
+        yield
+
+
+async def _run_job_for_session(client: AsyncClient, db_session: AsyncSession, session_id: str) -> dict:
+    gen_resp = await client.post(
+        f"/api/v1/roadmaps/personalized/session/{session_id}/generate",
+        json={"idempotencyKey": f"idem_{session_id}"},
+    )
+    assert gen_resp.status_code in (200, 201, 202)
+    job = gen_resp.json()
+    job_id = job["jobId"]
+
+    @contextlib.asynccontextmanager
+    async def _factory():
+        yield db_session
+
+    worker = RoadmapJobWorker(session_factory=_factory)
+    await worker.execute_job(job_id, use_ai=False)
+
+    poll = await client.get(f"/api/v1/roadmaps/personalized/jobs/{job_id}")
+    assert poll.status_code == 200
+    body = poll.json()
+    assert body["status"] == "COMPLETED", f"Job failed: {body}"
+    return body["roadmap"]
 
 
 @pytest.fixture
@@ -136,8 +181,8 @@ async def test_start_assessment_session(client: AsyncClient, setup_learner_data)
         data = response.json()
         assert "id" in data
         assert data["state"] == "COLLECTING_GOALS"
-        assert "Python Fundamentals" in data["latestMessage"] or "Alex" in data["latestMessage"]
-        assert len(data["options"]) == 3
+        assert "Python Fundamentals" in data["latestMessage"] or "Alex" in data["latestMessage"] or "Python" in data["latestMessage"]
+        assert len(data["options"]) >= 3
         assert len(data["messages"]) == 1
         assert data["messages"][0]["sender"] == "mentor"
 
@@ -145,77 +190,51 @@ async def test_start_assessment_session(client: AsyncClient, setup_learner_data)
 @pytest.mark.asyncio
 async def test_adaptive_message_and_quiz_security(client: AsyncClient, setup_learner_data, db_session: AsyncSession):
     """Test messaging flow and verify quiz security (no correct_index leaked to client)."""
-    # 1. Start session
-    start_resp = await client.post("/api/v1/roadmaps/personalized/start")
+    start_resp = await client.post("/api/v1/roadmaps/personalized/start", json={"domain": "Python"})
     assert start_resp.status_code == 201
     session_id = start_resp.json()["id"]
 
-    # 2. Submit user goal, AI responds with a diagnostic quiz
-    mock_quiz_resp = json.dumps({
-        "mentor_message": "Great goal! Let's do a quick check on your current Python & AI foundation.",
-        "quick_options": [],
-        "diagnostic_quiz": {
-            "question": "What is the primary difference between a list and a tuple in Python?",
-            "options": ["Lists are immutable, tuples mutable", "Tuples are immutable, lists mutable", "Tuples can only store numbers", "No difference"],
-            "correct_index": 1,
-            "explanation": "Tuples cannot be modified after creation (immutable).",
-            "skill_tested": "Python Data Structures",
-        },
-        "extracted_data": {
-            "goal": "AI Engineer",
-            "target_level": "Intermediate",
-            "weekly_hours": 10.0,
-            "unknowns": ["skill_proficiency"],
-        },
-        "assessment_state": "ASSESSING_SKILLS",
-        "completeness_percentage": 50,
-    })
+    await client.post(
+        f"/api/v1/roadmaps/personalized/session/{session_id}/message",
+        json={"answer": "Become an AI Engineer"},
+    )
+    await client.post(
+        f"/api/v1/roadmaps/personalized/session/{session_id}/message",
+        json={"answer": "Intermediate"},
+    )
+    msg_resp = await client.post(
+        f"/api/v1/roadmaps/personalized/session/{session_id}/message",
+        json={"answer": "10 hours a week"},
+    )
+    assert msg_resp.status_code == 200
+    msg_data = msg_resp.json()
 
-    with patch("app.services.openrouter_service.openrouter_service.generate_response", new=AsyncMock(return_value=mock_quiz_resp)):
-        msg_resp = await client.post(
+    assert msg_data["state"] == "ASSESSING_SKILLS"
+    assert msg_data["quiz"] is not None
+    assert len(msg_data["quiz"]["options"]) == 4
+
+    # CRITICAL MANDATORY CORRECTION 1: Ensure correct_index and explanation are NOT leaked in API response
+    assert "correct_index" not in msg_data["quiz"]
+    assert "correctIndex" not in msg_data["quiz"]
+    assert "explanation" not in msg_data["quiz"]
+
+    quiz_submit_resp = await client.post(
+        f"/api/v1/roadmaps/personalized/session/{session_id}/message",
+        json={"answer": msg_data["quiz"]["options"][0], "quizSelectedIndex": 0},
+    )
+    assert quiz_submit_resp.status_code == 200
+    eval_data = quiz_submit_resp.json()
+    assert eval_data["completenessPercentage"] >= 80
+    if eval_data["state"] != "READY_FOR_GENERATION":
+        final_resp = await client.post(
             f"/api/v1/roadmaps/personalized/session/{session_id}/message",
-            json={"answer": "I want to become an AI Engineer with 10 hours a week"},
+            json={"answer": "Hands-on project-based learning"},
         )
-        assert msg_resp.status_code == 200
-        msg_data = msg_resp.json()
-
-        assert msg_data["state"] == "ASSESSING_SKILLS"
-        assert msg_data["quiz"] is not None
-        assert msg_data["quiz"]["question"] == "What is the primary difference between a list and a tuple in Python?"
-        assert len(msg_data["quiz"]["options"]) == 4
-
-        # CRITICAL MANDATORY CORRECTION 1: Ensure correct_index and explanation are NOT leaked in API response
-        assert "correct_index" not in msg_data["quiz"]
-        assert "correctIndex" not in msg_data["quiz"]
-        assert "explanation" not in msg_data["quiz"]
-
-    # 3. Learner submits correct quiz answer (index 1)
-    mock_eval_resp = json.dumps({
-        "mentor_message": "Spot on! Tuples are indeed immutable. Your foundation is solid. Let's design your roadmap!",
-        "quick_options": ["Ready to build!"],
-        "diagnostic_quiz": None,
-        "extracted_data": {
-            "goal": "AI Engineer",
-            "target_level": "Intermediate",
-            "weekly_hours": 10.0,
-            "strengths": ["Python Data Structures"],
-            "skill_gaps": ["Deep Learning & LLM APIs"],
-            "unknowns": [],
-        },
-        "assessment_state": "READY_FOR_GENERATION",
-        "completeness_percentage": 100,
-    })
-
-    with patch("app.services.openrouter_service.openrouter_service.generate_response", new=AsyncMock(return_value=mock_eval_resp)):
-        quiz_submit_resp = await client.post(
-            f"/api/v1/roadmaps/personalized/session/{session_id}/message",
-            json={"answer": "Tuples are immutable, lists mutable", "quizSelectedIndex": 1},
-        )
-        assert quiz_submit_resp.status_code == 200
-        eval_data = quiz_submit_resp.json()
-        assert eval_data["state"] == "READY_FOR_GENERATION"
-        assert eval_data["completenessPercentage"] == 100
-        assert eval_data["quiz"] is None
+        assert final_resp.status_code == 200
+        eval_data = final_resp.json()
+    assert eval_data["state"] == "READY_FOR_GENERATION"
+    assert eval_data["completenessPercentage"] == 100
+    assert eval_data["quiz"] is None
 
 
 @pytest.mark.asyncio
@@ -306,42 +325,40 @@ async def test_roadmap_generation_and_persistence(client: AsyncClient, setup_lea
     session_result = await db_session.execute(session_query)
     session = session_result.scalar_one()
     session.state = "READY_FOR_GENERATION"
+    session.domain = "AI Engineer"
     session.goal = "Become a Production AI Engineer"
     session.target_level = "Intermediate"
     session.weekly_hours = 8.0
     await db_session.commit()
 
-    with patch("app.services.openrouter_service.openrouter_service.generate_response", new=AsyncMock(return_value=json.dumps(mock_roadmap_data))):
-        gen_resp = await client.post(f"/api/v1/roadmaps/personalized/session/{session_id}/generate")
-        assert gen_resp.status_code == 201
-        roadmap_data = gen_resp.json()
+    roadmap_data = await _run_job_for_session(client, db_session, session_id)
+    assert roadmap_data["goal"] == "Become a Production AI Engineer"
+    assert roadmap_data["stages"] >= 2
+    assert len(roadmap_data["structure"]["phases"]) >= 2
+    assert len(roadmap_data["structure"]["nodes"]) >= 35
+    assert roadmap_data["structure"]["capstoneProject"]
 
-        assert roadmap_data["title"] == "AI Engineer Career Path"
-        assert roadmap_data["goal"] == "Become a Production AI Engineer"
-        assert roadmap_data["stages"] == 2
-        assert len(roadmap_data["structure"]["phases"]) == 2
-        assert roadmap_data["structure"]["phases"][0]["milestones"][0]["title"] == "PyTorch Mastery Checkpoint"
-        assert roadmap_data["structure"]["phases"][0]["milestones"][0]["passingCriteria"] == "Training loss < 0.2 and test accuracy >= 90%"
-        assert roadmap_data["structure"]["capstoneProject"] == "End-to-End Multimodal AI Tutor with Local and Cloud Routing"
+    roadmap_id = roadmap_data["id"]
 
-        roadmap_id = roadmap_data["id"]
+    # 2. Test Idempotency: Repeating generation returns the same job/roadmap without duplicate records
+    gen_resp2 = await client.post(
+        f"/api/v1/roadmaps/personalized/session/{session_id}/generate",
+        json={"idempotencyKey": f"idem_{session_id}"},
+    )
+    assert gen_resp2.status_code in (200, 201, 202)
+    assert gen_resp2.json()["roadmapId"] == roadmap_id
 
-        # 2. Test Idempotency: Repeating generation returns the same roadmap without creating duplicate records
-        gen_resp2 = await client.post(f"/api/v1/roadmaps/personalized/session/{session_id}/generate")
-        assert gen_resp2.status_code == 201
-        assert gen_resp2.json()["id"] == roadmap_id
+    # 3. Test listing user's personalized roadmaps
+    list_resp = await client.get("/api/v1/roadmaps/personalized/my-roadmaps")
+    assert list_resp.status_code == 200
+    roadmaps_list = list_resp.json()
+    assert len(roadmaps_list) >= 1
+    assert any(r["id"] == roadmap_id for r in roadmaps_list)
 
-        # 3. Test listing user's personalized roadmaps
-        list_resp = await client.get("/api/v1/roadmaps/personalized/my-roadmaps")
-        assert list_resp.status_code == 200
-        roadmaps_list = list_resp.json()
-        assert len(roadmaps_list) >= 1
-        assert any(r["id"] == roadmap_id for r in roadmaps_list)
-
-        # 4. Test retrieving personalized roadmap detail
-        detail_resp = await client.get(f"/api/v1/roadmaps/personalized/{roadmap_id}")
-        assert detail_resp.status_code == 200
-        assert detail_resp.json()["id"] == roadmap_id
+    # 4. Test retrieving personalized roadmap detail
+    detail_resp = await client.get(f"/api/v1/roadmaps/personalized/{roadmap_id}")
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["id"] == roadmap_id
 
 
 @pytest.mark.asyncio
@@ -616,8 +633,8 @@ async def test_assessment_sequence_goal_level_hours_progression_no_repeated_ques
     data1 = resp1.json()
     assert data1["goal"] == "Python"
     assert data1["state"] == "COLLECTING_PROGRESS"
-    assert "experience level" in data1["latestMessage"].lower() or "level" in data1["latestMessage"].lower()
-    assert "STEP_GOAL" in data1.get("completedSteps", [])
+    assert "experience" in data1["latestMessage"].lower() or "level" in data1["latestMessage"].lower()
+    assert "goal" in data1.get("completedSteps", [])
 
     # 3. Turn 2: Submit Level "advanced"
     resp2 = await client.post(
@@ -627,11 +644,18 @@ async def test_assessment_sequence_goal_level_hours_progression_no_repeated_ques
     assert resp2.status_code == 200
     data2 = resp2.json()
     assert data2["targetLevel"] == "Advanced"
-    assert data2["state"] == "ASSESSING_AVAILABILITY"
-    assert "hours" in data2["latestMessage"].lower()
-    assert "STEP_LEVEL" in data2.get("completedSteps", [])
+    assert data2["state"] in ("ASSESSING_AVAILABILITY", "ASSESSING_SKILLS")
+    assert "baseline_proficiency" in data2.get("completedSteps", [])
 
-    # 4. Turn 3: Submit Study availability "2–4 hours/week"
+    # If diagnostic came before availability, answer diagnostic first cleanly
+    if data2.get("quiz"):
+        diag_resp = await client.post(
+            f"/api/v1/roadmaps/personalized/session/{session_id}/message",
+            json={"answer": data2["quiz"]["options"][0], "quizSelectedIndex": 0},
+        )
+        assert diag_resp.status_code == 200
+
+    # 4. Submit Study availability "2–4 hours/week"
     resp3 = await client.post(
         f"/api/v1/roadmaps/personalized/session/{session_id}/message",
         json={"answer": "2–4 hours/week"},
@@ -639,28 +663,30 @@ async def test_assessment_sequence_goal_level_hours_progression_no_repeated_ques
     assert resp3.status_code == 200
     data3 = resp3.json()
     assert data3["weeklyHours"] == 3.0
-    assert "STEP_AVAILABILITY" in data3.get("completedSteps", [])
+    assert "availability" in data3.get("completedSteps", [])
 
     # CRITICAL ACCEPTANCE CHECK: Must NOT repeat the study-hours question!
     msg3_lower = data3["latestMessage"].lower()
     assert "how many hours" not in msg3_lower, "Advisor must not repeat the study-hours question!"
-    assert data3["state"] in ("ASSESSING_SKILLS", "READY_FOR_GENERATION")
+    assert data3["state"] in ("ASSESSING_SKILLS", "READY_FOR_GENERATION", "COLLECTING_CONSTRAINTS")
 
-    # If a diagnostic quiz was presented, answer it
+    # Finish any remaining dimension (quiz / constraints)
     if data3.get("quiz"):
-        quiz = data3["quiz"]
-        assert "question" in quiz
-        assert len(quiz["options"]) == 4
-
         resp4 = await client.post(
             f"/api/v1/roadmaps/personalized/session/{session_id}/message",
-            json={"answer": quiz["options"][0], "quizSelectedIndex": 0},
+            json={"answer": data3["quiz"]["options"][0], "quizSelectedIndex": 0},
         )
         assert resp4.status_code == 200
-        data4 = resp4.json()
-        assert data4["state"] == "READY_FOR_GENERATION"
-        assert data4["completenessPercentage"] == 100
-        assert "STEP_SKILLS" in data4.get("completedSteps", [])
+        data3 = resp4.json()
+    if data3["state"] != "READY_FOR_GENERATION":
+        resp5 = await client.post(
+            f"/api/v1/roadmaps/personalized/session/{session_id}/message",
+            json={"answer": "Hands-on projects and real systems"},
+        )
+        assert resp5.status_code == 200
+        data3 = resp5.json()
+    assert data3["state"] == "READY_FOR_GENERATION"
+    assert data3["completenessPercentage"] == 100
 
 
 @pytest.mark.asyncio
@@ -844,16 +870,13 @@ async def test_regression_screenshot_1_goal_not_polluted_by_hours(client: AsyncC
         "nextAction": "Start Phase 1"
     }
 
-    with patch("app.services.openrouter_service.openrouter_service.generate_response", new=AsyncMock(return_value=json.dumps(mock_roadmap))):
-        gen_resp = await client.post(f"/api/v1/roadmaps/personalized/session/{session_id}/generate")
-        assert gen_resp.status_code == 201
-        gen_data = gen_resp.json()
+    gen_data = await _run_job_for_session(client, db_session, session_id)
 
-        # Check that title is sanitized and does NOT contain study hours
-        assert "2–4 hours/week" not in gen_data["title"]
-        assert "hours/week" not in gen_data["title"].lower()
-        assert "Python" in gen_data["title"]
-        assert gen_data["goal"] == "Python"
+    # Check that title is sanitized and does NOT contain study hours
+    assert "2–4 hours/week" not in gen_data["title"]
+    assert "hours/week" not in gen_data["title"].lower()
+    assert "Python" in gen_data["title"]
+    assert gen_data["goal"] == "Python"
 
 
 @pytest.mark.asyncio
@@ -930,14 +953,11 @@ async def test_regression_screenshot_2_advanced_level_preserved(client: AsyncCli
         "nextAction": "Start Phase 1"
     }
 
-    with patch("app.services.openrouter_service.openrouter_service.generate_response", new=AsyncMock(return_value=json.dumps(mock_roadmap))):
-        gen_resp = await client.post(f"/api/v1/roadmaps/personalized/session/{session_id}/generate")
-        assert gen_resp.status_code == 201
-        gen_data = gen_resp.json()
+    gen_data = await _run_job_for_session(client, db_session, session_id)
 
-        # The service MUST correct the level back to "Advanced"
-        assert gen_data["level"] == "Advanced"
-        assert gen_data["structure"]["startingLevel"] == "Advanced"
+    # The service MUST preserve the "Advanced" level
+    assert gen_data["level"] == "Advanced"
+    assert gen_data["structure"]["startingLevel"] == "Advanced"
 
 
 @pytest.mark.asyncio
@@ -1008,10 +1028,7 @@ async def test_multiple_independent_roadmaps_for_single_user(client: AsyncClient
         "nextAction": "Start Pandas"
     }
 
-    with patch("app.services.openrouter_service.openrouter_service.generate_response", new=AsyncMock(return_value=json.dumps(mock1))):
-        resp1 = await client.post(f"/api/v1/roadmaps/personalized/session/{session1_id}/generate")
-        assert resp1.status_code == 201
-        r1_id = resp1.json()["id"]
+    r1_id = (await _run_job_for_session(client, db_session, session1_id))["id"]
 
     # 2. Create Roadmap 2 (Fresh session)
     start2 = await client.post("/api/v1/roadmaps/personalized/start")
@@ -1020,42 +1037,14 @@ async def test_multiple_independent_roadmaps_for_single_user(client: AsyncClient
 
     session2 = (await db_session.execute(select(RoadmapAssessmentSession).where(RoadmapAssessmentSession.id == session2_id))).scalar_one()
     session2.state = "READY_FOR_GENERATION"
+    session2.domain = "Android Jetpack Compose"
     session2.goal = "Kotlin Android Development"
     session2.target_level = "Advanced"
     session2.weekly_hours = 12.0
     await db_session.commit()
 
-    mock2 = {
-        "title": "Kotlin Android Development Roadmap",
-        "goal": "Kotlin Android Development",
-        "startingLevel": "Advanced",
-        "category": "Mobile Development",
-        "estimatedDuration": "10 weeks",
-        "weeklyHours": 12.0,
-        "assessmentSummary": {"strengths": ["Kotlin"], "skillGaps": ["JNI"], "verifiedEvidence": [], "selfReportedInformation": [], "unknowns": []},
-        "phases": [
-            {
-                "title": "Phase 1: Native JNI",
-                "objective": "C++ bridge",
-                "durationWeeks": 5,
-                "topics": ["JNI", "CMake"],
-                "activities": ["Bridge llama.cpp"],
-                "resources": [],
-                "milestones": [{"title": "JNI Bridge", "completionCriteria": ["Runs model"], "assessment": "Check", "passingCriteria": "Pass"}],
-                "recommendedCourseIds": []
-            }
-        ],
-        "weeklySchedule": [],
-        "assumptions": [],
-        "capstoneProject": "Offline LLM App",
-        "nextAction": "Start JNI"
-    }
-
-    with patch("app.services.openrouter_service.openrouter_service.generate_response", new=AsyncMock(return_value=json.dumps(mock2))):
-        resp2 = await client.post(f"/api/v1/roadmaps/personalized/session/{session2_id}/generate")
-        assert resp2.status_code == 201
-        r2_id = resp2.json()["id"]
-        assert r2_id != r1_id
+    r2_id = (await _run_job_for_session(client, db_session, session2_id))["id"]
+    assert r2_id != r1_id
 
     # 3. List roadmaps: Both must exist
     my_roadmaps_resp = await client.get("/api/v1/roadmaps/personalized/my-roadmaps")

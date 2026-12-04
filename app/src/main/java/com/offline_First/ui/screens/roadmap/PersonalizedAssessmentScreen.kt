@@ -28,6 +28,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.offline_First.domain.model.AssessmentPhase
 import com.offline_First.domain.model.AssessmentQuestion
 import com.offline_First.domain.model.AssessmentQuestionType
+import com.offline_First.domain.model.AssessmentSpeaker
 import com.offline_First.domain.model.TopicMasteryLevel
 import com.offline_First.ui.theme.EduNovaAccent
 import com.offline_First.ui.theme.EduNovaPrimary
@@ -42,6 +43,12 @@ fun PersonalizedAssessmentScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val session = uiState.assessmentState
+
+    LaunchedEffect(Unit) {
+        if (session == null) {
+            viewModel.checkActiveAssessmentSession()
+        }
+    }
 
     LaunchedEffect(uiState.roadmapJustGenerated) {
         if (uiState.roadmapJustGenerated) {
@@ -156,6 +163,42 @@ fun PersonalizedAssessmentScreen(
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                uiState.resumableSession?.let { resumable ->
+                    item(key = "resumable_banner") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = EduNovaPrimary.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, EduNovaPrimary.copy(alpha = 0.3f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Resume Unfinished Assessment: ${resumable.domain}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EduNovaPrimary
+                                )
+                                Text(
+                                    text = "You reached ${resumable.completenessPercentage}% progress. Pick up right where you left off.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { viewModel.resumeActiveSession() }) {
+                                        Text("Resume Session")
+                                    }
+                                    TextButton(onClick = { viewModel.dismissResumableSession() }) {
+                                        Text("Start Fresh")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -173,7 +216,7 @@ fun PersonalizedAssessmentScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Enter any programming language, framework, database, or technical skill. EduNova will design a customized diagnostic assessment and adaptive roadmap.",
+                                text = "Enter a career path or specific technology (e.g., Backend Developer, AI Engineer, Java Developer, Python). EduNova adapts questions from your learning history and builds an interactive roadmap.sh-style path.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = onSurfaceVariant
                             )
@@ -181,8 +224,8 @@ fun PersonalizedAssessmentScreen(
                             OutlinedTextField(
                                 value = uiState.targetCourseInput,
                                 onValueChange = { viewModel.updateCourseInput(it) },
-                                label = { Text("Course, Language or Skill") },
-                                placeholder = { Text("e.g. React, Java, SQL, DSA, Python, Machine Learning") },
+                                label = { Text("Career Track, Language or Skill") },
+                                placeholder = { Text("e.g. Backend Developer, Java Developer, ML Engineer") },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 singleLine = true,
@@ -198,7 +241,7 @@ fun PersonalizedAssessmentScreen(
                             }
 
                             Text(
-                                text = "Popular Suggestions:",
+                                text = "Popular Career Tracks & Skills:",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = onSurfaceVariant
@@ -208,7 +251,18 @@ fun PersonalizedAssessmentScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                listOf("React", "Python", "Java", "SQL", "DSA", "Machine Learning", "Go", "Docker").forEach { chip ->
+                                listOf(
+                                    "Backend Developer",
+                                    "Java Developer",
+                                    "Python Developer",
+                                    "Machine Learning Engineer",
+                                    "Data Scientist",
+                                    "Full Stack Developer",
+                                    "AI Engineer",
+                                    "React",
+                                    "SQL",
+                                    "Docker"
+                                ).forEach { chip ->
                                     FilterChip(
                                         selected = uiState.targetCourseInput.equals(chip, ignoreCase = true),
                                         onClick = { viewModel.updateCourseInput(chip) },
@@ -305,8 +359,15 @@ fun PersonalizedAssessmentScreen(
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold
                                         )
+                                        val evidenceCount = session.masteryMap.size.takeIf { it > 0 }
+                                            ?: session.coveredDimensions.size.coerceAtLeast(session.completedSteps.size)
+                                        val summarySubtitle = if (session.masteryMap.isNotEmpty()) {
+                                            "Diagnostic evaluation gathered across $evidenceCount core topics."
+                                        } else {
+                                            "Profile & readiness captured across $evidenceCount dimensions."
+                                        }
                                         Text(
-                                            text = "Diagnostic evaluation gathered across ${session.masteryMap.size} core topics.",
+                                            text = summarySubtitle,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = onSurfaceVariant
                                         )
@@ -315,11 +376,30 @@ fun PersonalizedAssessmentScreen(
 
                                 HorizontalDivider()
 
-                                Text(
-                                    text = "Topic Mastery Evidence",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                if (session.masteryMap.isNotEmpty()) {
+                                    Text(
+                                        text = "Topic Mastery Evidence",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "Captured Learning Profile",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        session.goal?.let {
+                                            Text("Goal: $it", style = MaterialTheme.typography.bodySmall, color = onSurfaceVariant)
+                                        }
+                                        session.targetLevel?.let {
+                                            Text("Level: $it", style = MaterialTheme.typography.bodySmall, color = onSurfaceVariant)
+                                        }
+                                        session.weeklyHours?.let {
+                                            Text("Weekly Pace: ${it.toInt()} hrs/week", style = MaterialTheme.typography.bodySmall, color = onSurfaceVariant)
+                                        }
+                                    }
+                                }
 
                                 session.masteryMap.values.forEach { mastery ->
                                     Row(
@@ -405,6 +485,41 @@ fun PersonalizedAssessmentScreen(
                                     }
                                 }
 
+                                uiState.generationJob?.let { job ->
+                                    Surface(
+                                        color = primaryColor.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = job.stageLabel.ifBlank { job.stage },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = primaryColor
+                                                )
+                                                Text(
+                                                    text = "${job.progressPct}% (Attempt ${job.attemptCount.coerceAtLeast(1)}/${job.maxAttempts})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = onSurfaceVariant
+                                                )
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { (job.progressPct / 100f).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                                color = if (job.status == "FAILED") MaterialTheme.colorScheme.error else primaryColor
+                                            )
+                                        }
+                                    }
+                                }
+
                                 if (uiState.errorMessage != null) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
@@ -422,8 +537,24 @@ fun PersonalizedAssessmentScreen(
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
+                                val jobFailed = uiState.generationJob?.status == "FAILED"
+                                if (jobFailed) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.retryGeneration() },
+                                        enabled = !uiState.isGenerating,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Retry Resumable Generation")
+                                    }
+                                }
+
                                 Button(
-                                    onClick = { viewModel.generateRoadmap() },
+                                    onClick = {
+                                        if (jobFailed) viewModel.retryGeneration() else viewModel.generateRoadmap()
+                                    },
                                     enabled = !uiState.isGenerating,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth()
@@ -435,7 +566,7 @@ fun PersonalizedAssessmentScreen(
                                             strokeWidth = 2.dp
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Building Personalized Roadmap...")
+                                        Text(uiState.generationJob?.stageLabel?.takeIf { it.isNotBlank() } ?: "Building Personalized Roadmap...")
                                     } else {
                                         Icon(Icons.Default.AutoAwesome, contentDescription = null)
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -580,6 +711,29 @@ fun PersonalizedAssessmentScreen(
                                         }
                                     }
 
+                                    // Free-text input when supported or no MCQ options
+                                    if (question.allowFreeText || question.options.isEmpty()) {
+                                        OutlinedTextField(
+                                            value = selectedTextAnswer,
+                                            onValueChange = {
+                                                selectedTextAnswer = it
+                                                if (it.isNotBlank()) selectedOptionIndex = null
+                                            },
+                                            label = {
+                                                Text(
+                                                    if (question.options.isEmpty()) "Your answer"
+                                                    else "Or type your own detailed answer (optional)"
+                                                )
+                                            },
+                                            placeholder = { Text("Describe your experience, goal, or answer...") },
+                                            enabled = !hasAnsweredCurrent && !uiState.isSubmittingAnswer,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            minLines = if (question.options.isEmpty()) 2 else 1,
+                                            maxLines = 4
+                                        )
+                                    }
+
                                     // Feedback explanation card (shown after answering in diagnostic mode)
                                     if (hasAnsweredCurrent && question.explanation.isNotEmpty()) {
                                         Card(
@@ -608,11 +762,13 @@ fun PersonalizedAssessmentScreen(
 
                                     Spacer(modifier = Modifier.height(8.dp))
 
+                                    val canSubmit = (selectedOptionIndex != null || selectedTextAnswer.isNotBlank()) && !uiState.isSubmittingAnswer
+
                                     // Action Button
                                     if (!hasAnsweredCurrent) {
                                         Button(
                                             onClick = {
-                                                if (session.phase == AssessmentPhase.DIAGNOSTIC && question.correctOptionIndex != null) {
+                                                if (session.phase == AssessmentPhase.DIAGNOSTIC && question.correctOptionIndex != null && selectedOptionIndex != null) {
                                                     hasAnsweredCurrent = true
                                                 } else {
                                                     viewModel.submitAnswer(
@@ -621,7 +777,7 @@ fun PersonalizedAssessmentScreen(
                                                     )
                                                 }
                                             },
-                                            enabled = selectedOptionIndex != null && !uiState.isSubmittingAnswer,
+                                            enabled = canSubmit,
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
@@ -645,6 +801,88 @@ fun PersonalizedAssessmentScreen(
                                 }
                             }
                         }
+
+                    val learnerAnswers = session.messages.mapIndexedNotNull { idx, msg ->
+                        if (msg.speaker == AssessmentSpeaker.LEARNER) idx to msg else null
+                    }
+                    if (learnerAnswers.isNotEmpty()) {
+                        item(key = "edit_previous_answers") {
+                            var editingTurnIdx by remember { mutableStateOf<Int?>(null) }
+                            var editDraft by remember { mutableStateOf("") }
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Your Answers (Tap to Edit)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    learnerAnswers.takeLast(5).forEach { (msgIdx, msg) ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    editingTurnIdx = msgIdx
+                                                    editDraft = msg.text
+                                                }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = msg.text,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Icon(
+                                                Icons.Default.Edit,
+                                                contentDescription = "Edit answer",
+                                                tint = primaryColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (editingTurnIdx != null) {
+                                AlertDialog(
+                                    onDismissRequest = { editingTurnIdx = null },
+                                    title = { Text("Update Answer") },
+                                    text = {
+                                        OutlinedTextField(
+                                            value = editDraft,
+                                            onValueChange = { editDraft = it },
+                                            singleLine = false,
+                                            maxLines = 3,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    },
+                                    confirmButton = {
+                                        TextButton(
+                                            onClick = {
+                                                val tIdx = editingTurnIdx
+                                                editingTurnIdx = null
+                                                if (tIdx != null && editDraft.isNotBlank()) {
+                                                    viewModel.editAssessmentAnswer(turnIndex = tIdx, newAnswer = editDraft)
+                                                }
+                                            }
+                                        ) { Text("Save") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { editingTurnIdx = null }) { Text("Cancel") }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

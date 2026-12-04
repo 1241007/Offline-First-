@@ -1,96 +1,126 @@
-"""Deterministic Quality Rubric Evaluation for 4 Representative Learner Fixtures"""
+"""Deterministic Quality & Curriculum Coverage Rubric Evaluation for Representative Learner Fixtures"""
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.services.personalized_roadmap_service import PersonalizedRoadmapService
+from app.services.curriculum_composer import CurriculumComposer
+from app.services.curriculum_coverage_evaluator import CurriculumCoverageEvaluator
+from app.services.resource_retrieval_service import ResourceRetrievalService
+from app.services.roadmap_graph_validator import RoadmapGraphValidator
+
+
+def _offline_composer() -> CurriculumComposer:
+    return CurriculumComposer(resource_service=ResourceRetrievalService(enable_live_verification=False))
 
 
 @pytest.mark.asyncio
-async def test_quality_fixture_1_beginner_python_data_analysis(db_session: AsyncSession):
-    """Fixture 1: Beginner Python for Data Analysis (Goal: Data Analysis, Level: Beginner, 5 hrs/week)."""
-    service = PersonalizedRoadmapService(db_session)
-    profile = {
-        "goal": "Python for Data Analysis",
-        "starting_level": "Beginner",
-        "weekly_hours": 5.0,
-        "verified_evidence": [],
-        "strengths": ["Basic Computer Literacy"],
-        "skill_gaps": ["Pandas", "NumPy", "Data Cleaning"],
-    }
-    gap_model = service._step2_build_skill_gap_model(profile)
-    phases = service._step3_design_curriculum_phases(profile, gap_model, catalog=[])
+async def test_quality_fixture_1_beginner_python_data_analysis():
+    """Fixture 1: Beginner Python for Data Analysis (Level: Beginner, 5 hrs/week)."""
+    composer = _offline_composer()
+    validator = RoadmapGraphValidator()
+    evaluator = CurriculumCoverageEvaluator()
 
-    # Evaluate against rubric
-    assert len(phases) >= 2
-    assert "Foundations" in phases[0]["title"]
-    assert any("Syntax" in t["title"] or "Setup" in t["title"] for t in phases[0]["tasks"])
-    assert phases[0]["durationWeeks"] > 0
-    assert phases[1]["durationWeeks"] > 0
-    # Workload plausibility
-    total_task_hours = sum(t["estimatedHours"] for p in phases for t in p["tasks"])
-    assert 5.0 <= total_task_hours <= 40.0
+    roadmap = await composer.compose_context_aware_fallback(
+        domain="Python Developer",
+        goal="Python for Data Analysis",
+        starting_level="Beginner",
+        weekly_hours=5.0,
+        learner_context={"verified_topic_mastery": [], "weak_or_revision_skills": []},
+        collected_profile={
+            "strengths": ["Basic Computer Literacy"],
+            "skill_gaps": ["Pandas", "NumPy", "Data Cleaning"],
+        },
+        mastered_skills=[],
+        weak_skills=["Pandas", "NumPy", "Data Cleaning"],
+    )
+    verdict = validator.evaluate_publishability(roadmap)
+    cov = evaluator.evaluate(roadmap, roadmap["domain"], roadmap["goal"])
 
-
-@pytest.mark.asyncio
-async def test_quality_fixture_2_advanced_python_data_analysis(db_session: AsyncSession):
-    """Fixture 2: Advanced Python for Data Analysis (Goal: Data Analysis, Level: Advanced, 8 hrs/week).
-    Verifies absence of redundant beginner syntax and focus on performance / architecture."""
-    service = PersonalizedRoadmapService(db_session)
-    profile = {
-        "goal": "Advanced Python Data Engineering",
-        "starting_level": "Advanced",
-        "weekly_hours": 8.0,
-        "verified_evidence": ["Completed Python Fundamentals"],
-        "strengths": ["Pandas Vectorization", "OOP"],
-        "skill_gaps": ["Out-of-Core Processing", "Polars", "Distributed Query Optimization"],
-    }
-    gap_model = service._step2_build_skill_gap_model(profile)
-    phases = service._step3_design_curriculum_phases(profile, gap_model, catalog=[])
-
-    # Rubric: Advanced plan must NOT contain beginner setup or basic syntax tasks
-    p1_tasks_titles = [t["title"].lower() for t in phases[0]["tasks"]]
-    assert not any("basic syntax" in t for t in p1_tasks_titles)
-    assert not any("install python" in t for t in p1_tasks_titles)
-    # Must focus on Architecture, Profiling, or Concurrency
-    assert any("profile" in t or "benchmark" in t or "concurrency" in t or "architecture" in t for t in p1_tasks_titles)
+    assert verdict["publishable"] is True, f"Errors={verdict['errors']}"
+    assert cov["sufficient_coverage"] is True
+    assert len(roadmap["phases"]) >= 2
+    assert len(roadmap["nodes"]) >= 35
+    assert roadmap["workloadSummary"]["mandatoryHours"] > 0
+    assert roadmap["workloadSummary"]["expectedCalendarWeeks"] >= 2
 
 
 @pytest.mark.asyncio
-async def test_quality_fixture_3_android_kotlin_compose(db_session: AsyncSession):
-    """Fixture 3: Modern Android Development with Kotlin & Compose (Level: Intermediate, 6 hrs/week)."""
-    service = PersonalizedRoadmapService(db_session)
-    profile = {
-        "goal": "Android Jetpack Compose & Offline-First Apps",
-        "starting_level": "Intermediate",
-        "weekly_hours": 6.0,
-        "verified_evidence": [],
-        "strengths": ["Kotlin Basics", "OOP"],
-        "skill_gaps": ["Room SQLite", "Offline Sync Flow", "LaunchedEffect"],
-    }
-    gap_model = service._step2_build_skill_gap_model(profile)
-    phases = service._step3_design_curriculum_phases(profile, gap_model, catalog=[])
+async def test_quality_fixture_2_advanced_python_data_analysis():
+    """Fixture 2: Advanced Python Data Engineering (Level: Advanced, 8 hrs/week).
+    Verifies preservation of Advanced startingLevel and strong verified topics accelerated."""
+    composer = _offline_composer()
+    validator = RoadmapGraphValidator()
 
-    assert len(phases) == 2
-    assert "Persistence" in phases[1]["tasks"][0]["title"] or "Integration" in phases[1]["title"]
-    assert phases[1]["milestones"][0]["passingCriteria"] != ""
+    roadmap = await composer.compose_context_aware_fallback(
+        domain="Python Developer",
+        goal="Advanced Python Data Engineering",
+        starting_level="Advanced",
+        weekly_hours=8.0,
+        learner_context={
+            "verified_topic_mastery": [{"skill": "Python Syntax", "confidence": 0.95}],
+            "weak_or_revision_skills": [],
+        },
+        collected_profile={
+            "strengths": ["Pandas Vectorization", "OOP"],
+            "skill_gaps": ["Out-of-Core Processing", "Polars", "Distributed Query Optimization"],
+        },
+        mastered_skills=["Python Syntax", "OOP"],
+        weak_skills=["Out-of-Core Processing", "Polars"],
+    )
+    verdict = validator.evaluate_publishability(roadmap)
+
+    assert verdict["publishable"] is True, f"Errors={verdict['errors']}"
+    assert roadmap["startingLevel"] == "Advanced"
+    assert len(roadmap["nodes"]) >= 35
+    assert roadmap["workloadSummary"]["criticalPathHours"] > 0
 
 
 @pytest.mark.asyncio
-async def test_quality_fixture_4_machine_learning_interview(db_session: AsyncSession):
-    """Fixture 4: Machine Learning Interview Preparation (Level: Advanced, 10 hrs/week)."""
-    service = PersonalizedRoadmapService(db_session)
-    profile = {
-        "goal": "Machine Learning Engineering Interviews",
-        "starting_level": "Advanced",
-        "weekly_hours": 10.0,
-        "verified_evidence": ["Completed Linear Algebra"],
-        "strengths": ["PyTorch Basics", "Loss Functions"],
-        "skill_gaps": ["Transformer Attention Optimization", "Distributed Training"],
-    }
-    gap_model = service._step2_build_skill_gap_model(profile)
-    phases = service._step3_design_curriculum_phases(profile, gap_model, catalog=[])
+async def test_quality_fixture_3_focused_android_kotlin_compose():
+    """Fixture 3: Focused Skill Objective (Android Jetpack Compose & Offline-First Apps)."""
+    composer = _offline_composer()
+    validator = RoadmapGraphValidator()
 
-    assert len(phases) >= 2
-    # Verify measurable capstone project
-    assert phases[1]["milestones"][0]["completionCriteria"] is not None
-    assert len(phases[1]["milestones"][0]["completionCriteria"]) >= 1
+    roadmap = await composer.compose_context_aware_fallback(
+        domain="Android Jetpack Compose",
+        goal="Android Jetpack Compose & Offline-First Apps",
+        starting_level="Intermediate",
+        weekly_hours=6.0,
+        learner_context={"verified_topic_mastery": [], "weak_or_revision_skills": []},
+        collected_profile={
+            "strengths": ["Kotlin Basics", "OOP"],
+            "skill_gaps": ["Room SQLite", "Offline Sync Flow", "LaunchedEffect"],
+        },
+        mastered_skills=[],
+        weak_skills=["Room SQLite", "Offline Sync Flow"],
+    )
+    verdict = validator.evaluate_publishability(roadmap)
+
+    assert verdict["publishable"] is True, f"Errors={verdict['errors']}"
+    assert verdict["metadata"]["nodeCounts"]["project"] >= 1
+    assert verdict["metadata"]["nodeCounts"]["checkpoint"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_quality_fixture_4_machine_learning_engineer():
+    """Fixture 4: Broad Career Track (Machine Learning Engineer, Level: Advanced, 10 hrs/week)."""
+    composer = _offline_composer()
+    validator = RoadmapGraphValidator()
+
+    roadmap = await composer.compose_context_aware_fallback(
+        domain="Machine Learning Engineer",
+        goal="Machine Learning Engineering & Production MLOps",
+        starting_level="Advanced",
+        weekly_hours=10.0,
+        learner_context={"verified_topic_mastery": [], "weak_or_revision_skills": []},
+        collected_profile={
+            "strengths": ["PyTorch Basics", "Loss Functions"],
+            "skill_gaps": ["Transformer Attention Optimization", "Distributed Training"],
+        },
+        mastered_skills=[],
+        weak_skills=["Transformer Attention Optimization"],
+    )
+    verdict = validator.evaluate_publishability(roadmap)
+
+    assert verdict["publishable"] is True, f"Errors={verdict['errors']}"
+    assert len(roadmap["nodes"]) >= 40
+    assert verdict["metadata"]["nodeCounts"]["career_milestone"] >= 1
+    assert verdict["metadata"]["nodeCounts"]["project"] >= 2

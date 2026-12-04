@@ -78,7 +78,10 @@ data class AssessmentSessionState(
     val lastAnswerCorrect: Boolean? = null,
     val lastAnswerExplanation: String = "",
     val correctionPrompt: CorrectionPrompt? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val allowFreeText: Boolean = true,
+    val coveredDimensions: List<String> = emptyList(),
+    val missingDimensions: List<String> = emptyList()
 )
 
 data class PersonalizedTask(
@@ -108,9 +111,11 @@ data class PersonalizedMilestone(
 )
 
 data class PersonalizedPhase(
+    val id: String? = null,
     val title: String,
     val objective: String,
     val durationWeeks: Int,
+    val nodeIds: List<String> = emptyList(),
     val topics: List<String> = emptyList(),
     val tasks: List<PersonalizedTask> = emptyList(),
     val activities: List<String> = emptyList(),
@@ -176,7 +181,15 @@ data class PersonalizedRoadmapDetail(
 
     // Derived progress
     val completedTopicIds: Set<String> = emptySet(),
-    val inProgressTopicIds: Set<String> = emptySet()
+    val inProgressTopicIds: Set<String> = emptySet(),
+
+    // Canonical v2.0 metadata
+    val schemaVersion: String = "2.0",
+    val isFallback: Boolean = false,
+    val generationMode: String = "ai_personalized",
+    val learningOutcomes: List<String> = emptyList(),
+    val workloadSummary: WorkloadSummary? = null,
+    val personalizationSummary: PersonalizationSummary? = null
 ) {
     val totalTopics: Int get() = if (topics.isNotEmpty()) topics.size else phases.sumOf { it.milestones.size }
     val completedCount: Int get() = if (completedTopicIds.isNotEmpty()) completedTopicIds.size else completedMilestones.size
@@ -189,28 +202,49 @@ data class PersonalizedRoadmapDetail(
 
     val recommendedNextTopic: PersonalizedRoadmapTopic?
         get() = topics
-            .filter { it.status == PersonalizedTopicStatus.UNLOCKED }
+            .filter { it.status == PersonalizedTopicStatus.UNLOCKED && it.classification == TopicClassification.MANDATORY }
             .maxByOrNull { it.priorityScore }
+            ?: topics.filter { it.status == PersonalizedTopicStatus.UNLOCKED }.maxByOrNull { it.priorityScore }
+
+    /**
+     * Single source of truth for prerequisite lookup derived from PREREQUISITE edges
+     * (fromTopicId = prerequisite -> toTopicId = dependent). Falls back to topic.prerequisiteTopicIds
+     * only when canonical prerequisite edges are absent (v1 compatibility).
+     */
+    fun prerequisitesOf(nodeId: String): List<String> {
+        val fromEdges = edges
+            .filter { it.toTopicId == nodeId && it.relationshipType == EdgeRelationshipType.PREREQUISITE }
+            .map { it.fromTopicId }
+        if (fromEdges.isNotEmpty()) return fromEdges
+        return topics.find { it.id == nodeId }?.prerequisiteTopicIds ?: emptyList()
+    }
 
     fun withRecomputedStatuses(): PersonalizedRoadmapDetail {
         val skippedTopicIds = topics.filter { it.status == PersonalizedTopicStatus.SKIPPED }.map { it.id }.toSet()
         val satisfiedTopicIds = completedTopicIds + skippedTopicIds
+        val prereqMap: Map<String, List<String>> = if (edges.any { it.relationshipType == EdgeRelationshipType.PREREQUISITE }) {
+            edges.filter { it.relationshipType == EdgeRelationshipType.PREREQUISITE }
+                .groupBy({ it.toTopicId }, { it.fromTopicId })
+        } else {
+            topics.associate { it.id to it.prerequisiteTopicIds }
+        }
 
         val updatedTopics = topics.map { topic ->
+            val reqPrereqs = prereqMap[topic.id] ?: emptyList()
             when {
                 topic.status == PersonalizedTopicStatus.SKIPPED ->
                     topic
                 completedTopicIds.contains(topic.id) ->
                     if (topic.status == PersonalizedTopicStatus.MASTERED) topic else topic.copy(status = PersonalizedTopicStatus.VERIFIED_COMPLETE)
                 topic.status in setOf(PersonalizedTopicStatus.REVIEWED, PersonalizedTopicStatus.NEEDS_REVISION) &&
-                    topic.prerequisiteTopicIds.all { satisfiedTopicIds.contains(it) } ->
+                    reqPrereqs.all { satisfiedTopicIds.contains(it) } ->
                     topic
                 inProgressTopicIds.contains(topic.id) ->
                     topic.copy(status = PersonalizedTopicStatus.IN_PROGRESS)
-                topic.prerequisiteTopicIds.all { prereqId ->
-                    satisfiedTopicIds.contains(prereqId)
-                } -> topic.copy(status = PersonalizedTopicStatus.UNLOCKED)
-                else -> topic.copy(status = PersonalizedTopicStatus.LOCKED)
+                reqPrereqs.all { prereqId -> satisfiedTopicIds.contains(prereqId) } ->
+                    topic.copy(status = PersonalizedTopicStatus.UNLOCKED)
+                else ->
+                    topic.copy(status = PersonalizedTopicStatus.LOCKED)
             }
         }
         return copy(topics = updatedTopics)

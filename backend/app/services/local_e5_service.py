@@ -12,11 +12,12 @@ Guarantees:
 
 import asyncio
 import hashlib
+import json
 import logging
 import math
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 import urllib.request
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,12 @@ logger = logging.getLogger(__name__)
 EMBEDDING_DIM = 384
 DEFAULT_MODEL_NAME = "intfloat/multilingual-e5-small"
 MODEL_VERSION = "1.0"
+MAX_SEQ_LENGTH = 512
+QUERY_PREFIX = "query: "
+PASSAGE_PREFIX = "passage: "
+POOLING_STRATEGY = "attention_mask_mean"
+NORMALIZATION_STRATEGY = "l2"
+PIPELINE_IMPLEMENTATION_VERSION = "2"
 
 # Exact quantized ONNX artifact URLs and checksums (shared between FastAPI and Android)
 ONNX_QUANTIZED_URL = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx"
@@ -34,6 +41,32 @@ ONNX_QUANTIZED_SIZE_BYTES = 118308185
 TOKENIZER_URL = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json"
 TOKENIZER_SHA256 = "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"
 TOKENIZER_SIZE_BYTES = 17082730
+
+
+def get_embedding_pipeline_config() -> Dict[str, object]:
+    """Canonical specification of the complete E5 embedding pipeline."""
+    return {
+        "model_name": DEFAULT_MODEL_NAME,
+        "model_version": MODEL_VERSION,
+        "onnx_quantized_sha256": ONNX_QUANTIZED_SHA256,
+        "tokenizer_sha256": TOKENIZER_SHA256,
+        "embedding_dim": EMBEDDING_DIM,
+        "max_seq_length": MAX_SEQ_LENGTH,
+        "query_prefix": QUERY_PREFIX,
+        "passage_prefix": PASSAGE_PREFIX,
+        "pooling_strategy": POOLING_STRATEGY,
+        "normalization_strategy": NORMALIZATION_STRATEGY,
+        "pipeline_implementation_version": PIPELINE_IMPLEMENTATION_VERSION,
+    }
+
+
+def get_embedding_pipeline_fingerprint() -> str:
+    """Deterministic SHA-256 fingerprint of the full embedding pipeline configuration."""
+    payload = json.dumps(get_embedding_pipeline_config(), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+EMBEDDING_PIPELINE_FINGERPRINT = get_embedding_pipeline_fingerprint()
 
 CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "models" / "e5_small_quantized"
 
@@ -187,13 +220,15 @@ class LocalE5EmbeddingService:
         return True
 
     async def embed_query(self, text: str) -> List[float]:
-        """Embed a query text with 'query: ' prefix."""
-        prefixed = f"query: {text.strip()}" if not text.strip().startswith("query: ") else text.strip()
+        """Embed a query text with canonical query prefix."""
+        stripped = text.strip()
+        prefixed = f"{QUERY_PREFIX}{stripped}" if not stripped.startswith(QUERY_PREFIX) else stripped
         return await self._embed_text(prefixed)
 
     async def embed_passage(self, text: str) -> List[float]:
-        """Embed a document passage with 'passage: ' prefix."""
-        prefixed = f"passage: {text.strip()}" if not text.strip().startswith("passage: ") else text.strip()
+        """Embed a document passage with canonical passage prefix."""
+        stripped = text.strip()
+        prefixed = f"{PASSAGE_PREFIX}{stripped}" if not stripped.startswith(PASSAGE_PREFIX) else stripped
         return await self._embed_text(prefixed)
 
     async def embed_passages_batch(self, texts: List[str]) -> List[List[float]]:
@@ -234,10 +269,10 @@ class LocalE5EmbeddingService:
             # If session is active, run inference
             if self._session and self._tokenizer:
                 enc = self._tokenizer.encode(text)
-                # Truncate to maximum sequence length (512 tokens) supported by position embeddings
-                input_ids = [enc.ids[:512]]
-                attention_mask = [enc.attention_mask[:512]]
-                token_type_ids = [enc.type_ids[:512]] if hasattr(enc, "type_ids") else [[0] * len(input_ids[0])]
+                # Truncate to maximum sequence length supported by position embeddings
+                input_ids = [enc.ids[:MAX_SEQ_LENGTH]]
+                attention_mask = [enc.attention_mask[:MAX_SEQ_LENGTH]]
+                token_type_ids = [enc.type_ids[:MAX_SEQ_LENGTH]] if hasattr(enc, "type_ids") else [[0] * len(input_ids[0])]
                 feed = {
                     "input_ids": input_ids,
                     "attention_mask": attention_mask,

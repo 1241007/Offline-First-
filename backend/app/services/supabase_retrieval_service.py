@@ -15,7 +15,7 @@ from app.schemas.rag import (
     RAGRequestContext,
     RetrieveResponse,
 )
-from app.core.curriculum_manifest import curriculum_manifest_registry
+from app.core.curriculum_manifest import curriculum_manifest_registry, canonical_subject_name
 from app.services.embedding_service import embedding_service, EmbeddingConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -304,8 +304,25 @@ class SupabaseRetrievalService:
                     error_detail="No authorized syllabus curriculum chunks table found in database."
                 )
 
+        norm_board = context.board.strip().upper() if context.board else None
+        norm_class = context.class_grade.strip() if context.class_grade else None
+        norm_subject = canonical_subject_name(context.subject) if context.subject else None
+
+        filter_clauses = []
+        base_params: Dict[str, Any] = {"query": query}
+        if norm_board:
+            filter_clauses.append("AND sc.board = :board")
+            base_params["board"] = norm_board
+        if norm_class:
+            filter_clauses.append("AND sc.class_grade = :class_grade")
+            base_params["class_grade"] = norm_class
+        if norm_subject:
+            filter_clauses.append("AND sc.subject = :subject")
+            base_params["subject"] = norm_subject
+        dynamic_filters = "\n                      ".join(filter_clauses)
+
         if not is_degraded_keyword and query_embedding is not None:
-            sql = """
+            sql = f"""
                 WITH vector_matches AS (
                     SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
                            sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
@@ -321,9 +338,7 @@ class SupabaseRetrievalService:
                       AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
                       AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
                       AND sd.title IS NOT NULL AND sd.title != ''
-                      AND (CAST(:board AS text) IS NULL OR sc.board = CAST(:board AS varchar))
-                      AND (CAST(:class_grade AS text) IS NULL OR sc.class_grade = CAST(:class_grade AS varchar))
-                      AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar))
+                      {dynamic_filters}
                     LIMIT 20
                 ),
                 keyword_matches AS (
@@ -340,9 +355,7 @@ class SupabaseRetrievalService:
                       AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
                       AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
                       AND sd.title IS NOT NULL AND sd.title != ''
-                      AND (CAST(:board AS text) IS NULL OR sc.board = CAST(:board AS varchar))
-                      AND (CAST(:class_grade AS text) IS NULL OR sc.class_grade = CAST(:class_grade AS varchar))
-                      AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar))
+                      {dynamic_filters}
                     LIMIT 20
                 )
                 SELECT 
@@ -367,15 +380,12 @@ class SupabaseRetrievalService:
                 FULL OUTER JOIN keyword_matches k ON v.id = k.id;
             """
             params = {
+                **base_params,
                 "embedding": str(query_embedding),
-                "query": query,
                 "max_cosine_distance": DENSE_MAX_COSINE_DISTANCE,
-                "board": context.board,
-                "class_grade": context.class_grade,
-                "subject": f"%{context.subject}%" if context.subject else None,
             }
         else:
-            sql = """
+            sql = f"""
                 SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
                        sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
                        sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
@@ -391,17 +401,10 @@ class SupabaseRetrievalService:
                   AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
                   AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
                   AND sd.title IS NOT NULL AND sd.title != ''
-                  AND (CAST(:board AS text) IS NULL OR sc.board = CAST(:board AS varchar))
-                  AND (CAST(:class_grade AS text) IS NULL OR sc.class_grade = CAST(:class_grade AS varchar))
-                  AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar))
+                  {dynamic_filters}
                 LIMIT 20;
             """
-            params = {
-                "query": query,
-                "board": context.board,
-                "class_grade": context.class_grade,
-                "subject": f"%{context.subject}%" if context.subject else None,
-            }
+            params = base_params
 
         result = await self.db.execute(text(sql), params)
         rows = result.fetchall()
@@ -528,9 +531,18 @@ class SupabaseRetrievalService:
         if not self.db or not context.board:
             return None
 
+        norm_board = context.board.strip().upper()
+        norm_class = context.class_grade.strip() if context.class_grade else ""
+        norm_subject = canonical_subject_name(context.subject) if context.subject else None
+        exclude_clause = (
+            "AND NOT (sc.class_grade = :class_grade AND sc.subject = :subject)"
+            if norm_subject
+            else "AND NOT (sc.class_grade = :class_grade)"
+        )
+
         try:
             if query_embedding is not None:
-                cross_sql = """
+                cross_sql = f"""
                     WITH vector_matches AS (
                         SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
                                sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
@@ -546,8 +558,8 @@ class SupabaseRetrievalService:
                           AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
                           AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
                           AND sd.title IS NOT NULL AND sd.title != ''
-                          AND sc.board = CAST(:board AS varchar)
-                          AND NOT (sc.class_grade = CAST(:class_grade AS varchar) AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar)))
+                          AND sc.board = :board
+                          {exclude_clause}
                         LIMIT 10
                     ),
                     keyword_matches AS (
@@ -564,8 +576,8 @@ class SupabaseRetrievalService:
                           AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
                           AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
                           AND sd.title IS NOT NULL AND sd.title != ''
-                          AND sc.board = CAST(:board AS varchar)
-                          AND NOT (sc.class_grade = CAST(:class_grade AS varchar) AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar)))
+                          AND sc.board = :board
+                          {exclude_clause}
                         LIMIT 10
                     )
                     SELECT 
@@ -593,12 +605,13 @@ class SupabaseRetrievalService:
                     "embedding": str(query_embedding),
                     "query": query,
                     "max_cosine_distance": DENSE_MAX_COSINE_DISTANCE,
-                    "board": context.board,
-                    "class_grade": context.class_grade or "",
-                    "subject": f"%{context.subject}%" if context.subject else None,
+                    "board": norm_board,
+                    "class_grade": norm_class,
                 }
+                if norm_subject:
+                    cross_params["subject"] = norm_subject
             else:
-                cross_sql = """
+                cross_sql = f"""
                     SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
                            sc.textbook_title, sc.page_reference, sc.source_id, sc.corpus_version,
                            sd.source_url as doc_source_url, sd.ingestion_status as doc_ingestion_status, sd.title as doc_title,
@@ -614,16 +627,17 @@ class SupabaseRetrievalService:
                       AND sc.board = sd.board AND sc.class_grade = sd.class_grade AND sc.subject = sd.subject
                       AND (sd.ingestion_status IS NULL OR sd.ingestion_status NOT IN ('rejected', 'failed', 'pending'))
                       AND sd.title IS NOT NULL AND sd.title != ''
-                      AND sc.board = CAST(:board AS varchar)
-                      AND NOT (sc.class_grade = CAST(:class_grade AS varchar) AND (CAST(:subject AS text) IS NULL OR sc.subject ILIKE CAST(:subject AS varchar)))
+                      AND sc.board = :board
+                      {exclude_clause}
                     LIMIT 10;
                 """
                 cross_params = {
                     "query": query,
-                    "board": context.board,
-                    "class_grade": context.class_grade or "",
-                    "subject": f"%{context.subject}%" if context.subject else None,
+                    "board": norm_board,
+                    "class_grade": norm_class,
                 }
+                if norm_subject:
+                    cross_params["subject"] = norm_subject
 
             res = await self.db.execute(text(cross_sql), cross_params)
             rows = res.fetchall()

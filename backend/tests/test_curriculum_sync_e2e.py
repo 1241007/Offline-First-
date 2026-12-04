@@ -111,6 +111,7 @@ async def sync_test_setup(db_session):
         SyllabusChunk(
             id=f"chunk-sci-{i}",
             document_id=doc_science.id,
+            chunk_index=i,
             board="CBSE",
             class_grade="10",
             subject="Science",
@@ -132,6 +133,7 @@ async def sync_test_setup(db_session):
         SyllabusChunk(
             id=f"chunk-math-{i}",
             document_id=doc_math.id,
+            chunk_index=i,
             board="CBSE",
             class_grade="10",
             subject="Mathematics",
@@ -153,6 +155,7 @@ async def sync_test_setup(db_session):
         SyllabusChunk(
             id=f"chunk-phy-{i}",
             document_id=doc_physics.id,
+            chunk_index=i,
             board="CBSE",
             class_grade="12",
             subject="Physics",
@@ -256,11 +259,12 @@ async def test_002_authenticated_users_receive_allowed_packs_only(db_session, sy
             data = resp.json()
             packs = data["packs"]
 
-            # Must contain only authorized Class 10 Science pack
+            # Must contain only authorized Class 10 packs (Science & Mathematics)
             pack_ids = [p["pack_id"] for p in packs]
             assert "cbse-10-science" in pack_ids
+            assert "cbse-10-mathematics" in pack_ids
             assert "cbse-12-physics" not in pack_ids
-            assert data["total_count"] == 1
+            assert data["total_count"] == 2
     finally:
         app.dependency_overrides.clear()
 

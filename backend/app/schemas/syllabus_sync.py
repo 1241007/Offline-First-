@@ -36,6 +36,7 @@ class SyllabusManifestResponse(BaseModel):
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_version: str = "1.0"
     embedding_dimension: int = 384
+    embedding_fingerprint: Optional[str] = None
     content_hash: Optional[str] = None
     last_updated: Optional[datetime] = None
 
