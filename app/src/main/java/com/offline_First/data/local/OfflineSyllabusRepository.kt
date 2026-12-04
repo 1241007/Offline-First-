@@ -48,14 +48,16 @@ open class OfflineSyllabusRepository(
             if (domainWords.isEmpty()) return true
 
             val matches = domainWords.filter { w ->
-                w in contentLower || (w.length >= 6 && w.substring(0, 5) in contentLower)
+                SyllabusDatabase.containsWordOrStem(contentLower, w)
             }
 
-            return if (domainWords.size <= 2) {
-                matches.isNotEmpty()
-            } else {
-                matches.size >= 2 || (matches.size.toFloat() / domainWords.size.toFloat()) >= 0.30f
+            if (domainWords.size <= 2) {
+                return matches.isNotEmpty()
             }
+            if (domainWords.size <= 4) {
+                return matches.size >= 2
+            }
+            return matches.size >= 3 || (matches.size.toFloat() / domainWords.size.toFloat()) >= 0.30f
         }
 
         /**
@@ -82,8 +84,11 @@ open class OfflineSyllabusRepository(
             val hasKeyword = topChunk.sparseRank != null && topChunk.sparseRank > 0
             val simScore = topChunk.similarityScore
 
-            // 2. Dual retriever match (score >= 0.70)
+            // 2. Dual retriever match (score >= 0.70), corroborated against query domain terms
             if (score >= SUFFICIENT_NORMALIZED_THRESHOLD) {
+                if (query != null && !checkLexicalCorroboration(query, topChunk.content)) {
+                    return EvidenceOutcome.MISSING
+                }
                 return EvidenceOutcome.SUFFICIENT
             }
 
