@@ -21,13 +21,19 @@ from app.core.errors import AuthException
 from app.core.rate_limit import limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from app.middleware.correlation import CorrelationIdMiddleware
+from app.middleware.correlation import CorrelationIdMiddleware, correlation_id_var
+from app.observability.logging_config import configure_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
+configure_logging()
 logger = logging.getLogger(__name__)
+
+
+def _get_correlation_id(request: Request) -> str:
+    return (
+        getattr(request.state, "correlation_id", None)
+        or correlation_id_var.get()
+        or str(uuid.uuid4())
+    )
 
 
 @asynccontextmanager
@@ -79,9 +85,11 @@ app.add_middleware(CorrelationIdMiddleware)
 
 @app.exception_handler(RateLimitExceeded)
 async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    cid = _get_correlation_id(request)
     return JSONResponse(
         status_code=429,
         content={"code": "RATE_LIMITED", "message": "Too many requests. Please try again later."},
+        headers={"X-Correlation-ID": cid},
     )
 
 # CORS — loaded from settings so production origins are configurable via env var
@@ -99,9 +107,11 @@ app.add_middleware(
 @app.exception_handler(AuthException)
 async def auth_exception_handler(request: Request, exc: AuthException):
     """Return structured auth errors."""
+    cid = _get_correlation_id(request)
     return JSONResponse(
         status_code=exc.status_code,
         content={"code": exc.code, "message": exc.auth_message},
+        headers={"X-Correlation-ID": cid},
     )
 
 
@@ -115,9 +125,11 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         loc = " → ".join(str(p) for p in err.get("loc", []) if p != "body")
         msg = err.get("msg", "Invalid value")
         messages.append(f"{loc}: {msg}" if loc else msg)
+    cid = _get_correlation_id(request)
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={"code": "VALIDATION_ERROR", "message": "; ".join(messages)},
+        headers={"X-Correlation-ID": cid},
     )
 
 
@@ -126,14 +138,16 @@ async def global_unhandled_exception_handler(request: Request, exc: Exception):
     """Log server-side traceback with correlation ID and return safe, sanitized error response."""
     # If it is an HTTPException, let FastAPI's default handling or re-wrap safely
     from fastapi import HTTPException
+    cid = _get_correlation_id(request)
     if isinstance(exc, HTTPException):
+        headers = dict(exc.headers) if exc.headers else {}
+        headers.setdefault("X-Correlation-ID", cid)
         return JSONResponse(
             status_code=exc.status_code,
             content={"code": "HTTP_ERROR", "message": exc.detail},
-            headers=exc.headers,
+            headers=headers,
         )
 
-    cid = getattr(request.state, "correlation_id", None) or str(uuid.uuid4())
     logger.error(
         f"Unhandled Server Error [Correlation-ID: {cid}] on {request.method} {request.url.path}: {exc}",
         exc_info=True,
