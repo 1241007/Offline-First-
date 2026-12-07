@@ -466,3 +466,197 @@ async def test_app_lifespan_starts_and_flushes_cleanly_when_langsmith_unreachabl
             assert langsmith_config.get_langsmith_client() is not None
         elapsed = time.perf_counter() - started
         assert elapsed < 4.0
+
+
+# ── 6. Wave 1 regression coverage: idempotency, expanded CONTENT_KEYS, single-sampling, tracing ──
+
+
+def test_pseudonymize_id_idempotent_across_metadata_and_hide_hook(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    first = pseudonymize_id("raw-user-99")
+    assert first is not None and first.startswith("uid_")
+    assert pseudonymize_id(first) == first
+
+    with _failing_langsmith_server() as endpoint:
+        monkeypatch.setattr(settings, "observability_enabled", True)
+        monkeypatch.setattr(settings, "langsmith_tracing", True)
+        monkeypatch.setattr(settings, "langsmith_api_key", "lsv2_pt_idempotent_test")
+        monkeypatch.setattr(settings, "langsmith_endpoint", endpoint)
+        monkeypatch.setattr(settings, "langsmith_capture_content", False)
+
+        meta = build_trace_metadata(user_id="raw-user-99")
+        assert meta["user_id"] == first
+
+        client = configure_langsmith()
+        assert client is not None
+        hidden_meta = client._hide_run_metadata(meta)
+        assert hidden_meta["user_id"] == meta["user_id"]
+        flush_langsmith(timeout_seconds=1.0)
+
+
+def test_redact_payload_masks_expanded_content_keys_and_preserves_diagnostics():
+    payload = {
+        "output": "Newton's second law says F = ma.",
+        "query": "Explain Newton's second law",
+        "query_used": "explain newton second law",
+        "text": "query: Explain Newton's second law",
+        "texts": ["passage: chunk one", "passage: chunk two"],
+        "first_message": "Can you help with physics?",
+        "standalone_query": "What is Newton's second law of motion?",
+        "response": "Force equals mass times acceleration.",
+        "chunk": "Textbook chapter 3 paragraph...",
+        "grounded_context": "[Source 1] Force equals mass times acceleration.",
+        "combined_memory": "User prefers concise explanations.",
+        "route": "RAG",
+        "decision": "RAG",
+        "evidence_outcome": "SUFFICIENT",
+        "result_count": 3,
+        "top_score": 0.91,
+        "citation_count": 2,
+        "course_id": "physics-10",
+        "error_detail": "Missing board metadata",
+    }
+
+    redacted = redact_payload(payload, capture_content=False)
+
+    for content_key in (
+        "output",
+        "query",
+        "query_used",
+        "text",
+        "texts",
+        "first_message",
+        "standalone_query",
+        "response",
+        "chunk",
+        "grounded_context",
+        "combined_memory",
+    ):
+        assert redacted[content_key].startswith("[REDACTED len="), content_key
+
+    assert redacted["route"] == "RAG"
+    assert redacted["decision"] == "RAG"
+    assert redacted["evidence_outcome"] == "SUFFICIENT"
+    assert redacted["result_count"] == 3
+    assert redacted["top_score"] == 0.91
+    assert redacted["citation_count"] == 2
+    assert redacted["course_id"] == "physics-10"
+    assert redacted["error_detail"] == "Missing board metadata"
+
+
+def test_configure_langsmith_avoids_double_sampling_with_client(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("LANGSMITH_TRACING_SAMPLING_RATE", "0.5")
+
+    with _failing_langsmith_server() as endpoint:
+        monkeypatch.setattr(settings, "observability_enabled", True)
+        monkeypatch.setattr(settings, "langsmith_tracing", True)
+        monkeypatch.setattr(settings, "langsmith_api_key", "lsv2_pt_sampling_test")
+        monkeypatch.setattr(settings, "langsmith_endpoint", endpoint)
+        monkeypatch.setattr(settings, "langsmith_sample_rate", 0.5)
+
+        client = configure_langsmith()
+        assert client is not None
+        assert client.tracing_sample_rate is None
+        assert "LANGSMITH_TRACING_SAMPLING_RATE" not in os.environ
+        flush_langsmith(timeout_seconds=1.0)
+
+
+@pytest.mark.asyncio
+async def test_tracing_helpers_fail_open_usage_redaction_and_telemetry_scope(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from unittest.mock import MagicMock
+
+    from app.observability.tracing import (
+        llm_call_telemetry_scope,
+        normalize_openrouter_usage,
+        record_llm_call_telemetry,
+        safe_set_usage_metadata,
+        safe_trace,
+        safe_traceable,
+        traceable_redact_outputs,
+    )
+    from app.schemas.rag import ChunkResult, EvidenceOutcome, RetrieveResponse
+
+    usage = normalize_openrouter_usage({
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "cost": 0.001,
+        "prompt_tokens_details": {"cached_tokens": 2},
+        "completion_tokens_details": {"reasoning_tokens": 3},
+    })
+    assert usage == {
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "total_tokens": 15,
+        "total_cost": 0.001,
+        "input_token_details": {"cache_read": 2},
+        "output_token_details": {"reasoning": 3},
+    }
+    assert normalize_openrouter_usage({"prompt_tokens": True, "cost": float("nan")}) is None
+
+    monkeypatch.setattr(settings, "langsmith_capture_content", False)
+    assert traceable_redact_outputs([0.1] * 384) == {"embedding_dim": 384}
+    assert traceable_redact_outputs([[0.1, 0.2], [0.3, 0.4]]) == {
+        "embedding_count": 2,
+        "embedding_dim": 2,
+    }
+    retrieve_out = traceable_redact_outputs(
+        RetrieveResponse(
+            chunks=[ChunkResult(chunk_id="chunk-1", content="Secret textbook body")],
+            evidence_outcome=EvidenceOutcome.SUFFICIENT,
+            query_used="Secret student query",
+        )
+    )
+    assert retrieve_out["chunks"] == {"result_count": 1, "chunk_ids": ["chunk-1"]}
+    assert retrieve_out["query_used"].startswith("[REDACTED len=")
+    assert retrieve_out["evidence_outcome"] == "SUFFICIENT"
+
+    monkeypatch.setattr(settings, "observability_enabled", True)
+    monkeypatch.setattr(settings, "langsmith_tracing", True)
+    monkeypatch.setattr(settings, "langsmith_api_key", "lsv2_pt_fail_open")
+    monkeypatch.setattr(settings, "langsmith_sample_rate", 1.0)
+
+    boom_client = MagicMock(auto_batch_tracing=False)
+    boom_client.create_run.side_effect = RuntimeError("create failed")
+    boom_client.update_run.side_effect = RuntimeError("update failed")
+    monkeypatch.setattr(langsmith_config, "_langsmith_client", boom_client)
+
+    async with safe_trace("fail-open-probe", inputs={"query": "hello"}) as run_tree:
+        assert run_tree is None
+
+    rec_client = MagicMock(auto_batch_tracing=False)
+    monkeypatch.setattr(langsmith_config, "_langsmith_client", rec_client)
+
+    @safe_traceable(name="probe_op", run_type="llm")
+    async def _probe_op(query: str) -> str:
+        return f"ans:{query}"
+
+    monkeypatch.setattr(settings, "langsmith_tracing", False)
+    assert await _probe_op("one") == "ans:one"
+    assert rec_client.create_run.call_count == 0
+
+    monkeypatch.setattr(settings, "langsmith_tracing", True)
+    assert await _probe_op("two") == "ans:two"
+    assert rec_client.create_run.call_count == 1
+
+    async with safe_trace("usage-probe") as active_run:
+        assert active_run is not None
+        safe_set_usage_metadata(active_run, {"prompt_tokens": 4, "completion_tokens": 6})
+        assert active_run.metadata["usage_metadata"]["total_tokens"] == 10
+
+    async def _worker(idx: int) -> dict[str, str]:
+        with llm_call_telemetry_scope() as slot:
+            record_llm_call_telemetry(model_used=f"model-{idx}")
+            await asyncio.sleep(0.01)
+            record_llm_call_telemetry(finish_reason=f"stop-{idx}")
+            return dict(slot)
+
+    results = await asyncio.gather(*(_worker(i) for i in range(4)))
+    assert results == [
+        {"model_used": f"model-{i}", "finish_reason": f"stop-{i}"}
+        for i in range(4)
+    ]

@@ -96,6 +96,7 @@ def _disable_langsmith_locked() -> None:
         os.environ.pop(key, None)
     _managed_env_keys.clear()
     os.environ.pop("LANGSMITH_TRACING_SAMPLING_RATE", None)
+    os.environ.pop("LANGSMITH_TRACING_V2", None)
 
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
@@ -106,7 +107,13 @@ def _disable_langsmith_locked() -> None:
 
     if callable(langsmith_configure):
         try:
-            langsmith_configure(enabled=False, client=None)
+            langsmith_configure(
+                enabled=None,
+                client=None,
+                project_name=None,
+                tags=None,
+                metadata=None,
+            )
         except Exception as exc:
             logger.debug(
                 "LangSmith disable cleanup ignored error: %s",
