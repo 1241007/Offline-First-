@@ -17,10 +17,18 @@ HEADER_NAME = "X-Correlation-ID"
 class CorrelationIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         # Use client-supplied ID if present; otherwise generate a new one
-        cid = request.headers.get(HEADER_NAME) or str(uuid.uuid4())
-        correlation_id_var.set(cid)
+        raw_cid = (request.headers.get(HEADER_NAME) or "").strip()
+        cid = (
+            raw_cid
+            if raw_cid and "\r" not in raw_cid and "\n" not in raw_cid
+            else str(uuid.uuid4())
+        )
+        token = correlation_id_var.set(cid)
         request.state.correlation_id = cid
 
-        response: Response = await call_next(request)
-        response.headers[HEADER_NAME] = cid
-        return response
+        try:
+            response: Response = await call_next(request)
+            response.headers[HEADER_NAME] = cid
+            return response
+        finally:
+            correlation_id_var.reset(token)
