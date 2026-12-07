@@ -5,6 +5,13 @@ from typing import List, Optional
 import httpx
 
 from app.core.config import settings
+from app.observability.tracing import (
+    safe_get_current_run_tree,
+    safe_traceable,
+    safe_update_run,
+    traceable_redact_inputs,
+    traceable_redact_outputs,
+)
 from app.services.local_e5_service import local_e5_service, EmbeddingUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -88,11 +95,29 @@ class EmbeddingService:
             return False
         return True
 
+    def _record_trace_metadata(self, *, batch_size: Optional[int] = None) -> None:
+        """Attach non-PII embedding configuration metadata to the active LangSmith span."""
+        metadata = {
+            "provider": self.provider,
+            "model": self.model,
+            "dimensions": self.dimensions,
+            "is_local": self.provider in ["local_e5", "onnx", "local"],
+        }
+        if batch_size is not None:
+            metadata["batch_size"] = batch_size
+        safe_update_run(safe_get_current_run_tree(), metadata=metadata)
+
+    @safe_traceable(
+        run_type="embedding",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def embed_query(self, text: str) -> List[float]:
         """
         Generate embedding vector for a single query string.
         Applies 'query: ' prefix for E5 models.
         """
+        self._record_trace_metadata()
         if not self.is_configured:
             raise EmbeddingConfigurationError(
                 "Embedding service is not configured with a valid API key for provider "
@@ -113,11 +138,17 @@ class EmbeddingService:
 
         return await self._remote_embed(input_text)
 
+    @safe_traceable(
+        run_type="embedding",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def embed_passage(self, text: str) -> List[float]:
         """
         Generate embedding vector for a document passage.
         Applies 'passage: ' prefix for E5 models.
         """
+        self._record_trace_metadata()
         if not self.is_configured:
             raise EmbeddingConfigurationError(
                 "Embedding service is not configured with a valid API key for provider "
@@ -138,8 +169,14 @@ class EmbeddingService:
 
         return await self._remote_embed(input_text)
 
+    @safe_traceable(
+        run_type="embedding",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def embed_passages_batch(self, texts: List[str]) -> List[List[float]]:
         """Batch embed document passages."""
+        self._record_trace_metadata(batch_size=len(texts))
         if not self.is_configured:
             raise EmbeddingConfigurationError(
                 "Embedding service is not configured with a valid API key for provider "

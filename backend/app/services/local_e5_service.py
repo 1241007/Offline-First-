@@ -20,6 +20,14 @@ from pathlib import Path
 from typing import Dict, List, Optional
 import urllib.request
 
+from app.observability.tracing import (
+    safe_get_current_run_tree,
+    safe_traceable,
+    safe_update_run,
+    traceable_redact_inputs,
+    traceable_redact_outputs,
+)
+
 logger = logging.getLogger(__name__)
 
 # Constants for verified quantized artifact
@@ -219,20 +227,50 @@ class LocalE5EmbeddingService:
 
         return True
 
+    def _record_trace_metadata(self, *, batch_size: Optional[int] = None) -> None:
+        """Attach non-PII local embedding metadata to the active LangSmith span."""
+        metadata: Dict[str, object] = {
+            "provider": "local_e5",
+            "model": self.model_id,
+            "dimensions": EMBEDDING_DIM,
+            "pipeline_fingerprint": EMBEDDING_PIPELINE_FINGERPRINT[:12],
+        }
+        if batch_size is not None:
+            metadata["batch_size"] = batch_size
+        safe_update_run(safe_get_current_run_tree(), metadata=metadata)
+
+    @safe_traceable(
+        run_type="embedding",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def embed_query(self, text: str) -> List[float]:
         """Embed a query text with canonical query prefix."""
+        self._record_trace_metadata()
         stripped = text.strip()
         prefixed = f"{QUERY_PREFIX}{stripped}" if not stripped.startswith(QUERY_PREFIX) else stripped
         return await self._embed_text(prefixed)
 
+    @safe_traceable(
+        run_type="embedding",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def embed_passage(self, text: str) -> List[float]:
         """Embed a document passage with canonical passage prefix."""
+        self._record_trace_metadata()
         stripped = text.strip()
         prefixed = f"{PASSAGE_PREFIX}{stripped}" if not stripped.startswith(PASSAGE_PREFIX) else stripped
         return await self._embed_text(prefixed)
 
+    @safe_traceable(
+        run_type="embedding",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def embed_passages_batch(self, texts: List[str]) -> List[List[float]]:
         """Batch embed multiple document passages."""
+        self._record_trace_metadata(batch_size=len(texts))
         return [await self.embed_passage(t) for t in texts]
 
     async def _embed_text(self, text: str) -> List[float]:
