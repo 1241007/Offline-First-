@@ -2,21 +2,16 @@
 
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
-- **Phase**: 1 (Observability Foundation)
-- **Task**: Planning complete
-- **Status**: Ready for execution
+- **Phase**: 1 (completed)
+- **Task**: All tasks complete
+- **Status**: Verified
+
+## Last Session Summary
+Phase 1 (Observability Foundation) executed successfully across 2 waves: 3 plans, 6 tasks completed and verified (`6/6` must-haves passed via `gsd-verifier`, report at `.gsd/phases/1/1-VERIFICATION.md`).
 
 ## Completed Phases
-- **Phase 0 — Architecture Audit & Specification**:
-  - Audited `backend/` and `app/` boundaries in [ARCHITECTURE_AUDIT.md](file:///e:/Offline%20First/.gsd/ARCHITECTURE_AUDIT.md).
-  - Archived Milestone 1.0/2.0 docs to `.gsd/archive/`.
-  - Finalized [SPEC.md](file:///e:/Offline%20First/.gsd/SPEC.md) (`Status: FINALIZED`) and [ROADMAP.md](file:///e:/Offline%20First/.gsd/ROADMAP.md) (Phases 0–6).
-  - Baseline verification: `backend/tests/test_health.py` + `backend/tests/test_routing_contract.py` — 18 passed in 70.63s.
-
-## Phase 1 Plans Ready
-- [1-1-PLAN.md](file:///e:/Offline%20First/.gsd/phases/1/1-1-PLAN.md) (Wave 1): Environment Configuration & LangSmith Dependency
-- [1-2-PLAN.md](file:///e:/Offline%20First/.gsd/phases/1/1-2-PLAN.md) (Wave 1): Telemetry Redaction & Correlation ID Log Propagation
-- [1-3-PLAN.md](file:///e:/Offline%20First/.gsd/phases/1/1-3-PLAN.md) (Wave 2): Fail-Open LangSmith Integration, Lifespan Flush & Phase 1 Tests
+- **Phase 0 — Architecture Audit & Specification**: Complete ([ARCHITECTURE_AUDIT.md](file:///e:/Offline%20First/.gsd/ARCHITECTURE_AUDIT.md), [SPEC.md](file:///e:/Offline%20First/.gsd/SPEC.md)).
+- **Phase 1 — Observability Foundation**: Complete (LangSmith fail-open config, `.env.example`, Pydantic settings, PII/secret redaction, correlation ID structured logging & error headers, lifespan flush, and foundation tests).
 
 ## Next Steps
-1. `/execute 1` — Execute Phase 1 plans (Waves 1 and 2) with atomic commits and empirical verification.
+1. `/plan 2` — Create execution plans for Phase 2 (LLM & RAG Instrumentation).
