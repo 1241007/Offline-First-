@@ -22,6 +22,11 @@ from app.core.rate_limit import limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware, correlation_id_var
+from app.observability.langsmith_config import (
+    configure_langsmith,
+    flush_langsmith,
+    is_langsmith_enabled,
+)
 from app.observability.logging_config import configure_logging
 
 configure_logging()
@@ -43,6 +48,9 @@ async def lifespan(app: FastAPI):
     if settings.allow_dev_user_id:
         logger.warning("⚠️  DEVELOPMENT MODE: user_id query parameter is ENABLED")
         logger.warning("⚠️  This is INSECURE and should NEVER be used in production!")
+
+    # Initialize fail-open LangSmith observability (never blocks startup)
+    configure_langsmith()
 
     # Note: Database schema migrations are managed authoritatively via Alembic (`alembic upgrade head`).
     # Do not run competing create_all / ALTER TABLE DDL across application workers at startup.
@@ -67,6 +75,7 @@ async def lifespan(app: FastAPI):
     await roadmap_job_worker.stop()
     from app.services.openrouter_service import openrouter_service
     await openrouter_service.close()
+    await asyncio.to_thread(flush_langsmith, 2.0)
     logger.info("EduNova Backend API shutdown completed")
 
 
@@ -176,6 +185,7 @@ async def health():
         "openrouter_model": settings.openrouter_model,
         "openrouter_base_url": settings.openrouter_base_url,
         "openrouter_configured": bool(settings.openrouter_api_key),
+        "langsmith_enabled": is_langsmith_enabled(),
     }
 
 
