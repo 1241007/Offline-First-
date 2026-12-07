@@ -1,63 +1,56 @@
-# SPEC.md — EduNova End-to-End Chatbot Verification & Evaluation Suite
+# SPEC.md — EduNova LangChain, LangGraph, LangSmith & Production Observability Migration
 
 > **Status**: `FINALIZED`
 >
-> ⚠️ **Planning Lock**: Requirements and verification scope locked for implementation.
+> ⚠️ **Planning Lock**: Migration requirements and architectural boundaries locked. Prior Milestone 1.0/2.0 specs are archived in `.gsd/archive/SPEC_M1_M2.md`.
 
 ## Vision
 
-EduNova is an offline-first educational platform and AI tutor designed for Android mobile devices with a FastAPI cloud backend. The mission of this specification is to rigorously prove or disprove whether the actual application genuinely adheres to its intended architecture—from the moment a student submits a query, through routing, retrieval, evidence evaluation, answer generation, SSE streaming, and client-side rendering.
+Introduce a standardized, observable, and production-ready AI orchestration and monitoring architecture to EduNova's FastAPI cloud backend using **LangSmith**, **LangChain**, **LangGraph**, **OpenTelemetry**, and **Prometheus + Grafana**, without sacrificing EduNova's offline-first Android architecture, custom hybrid RAG precision, security, or existing SSE/API contracts.
 
-## Core Architectural Guarantees to Verify
+## Core Architectural Guarantees
 
-1. **Routing and Request Orchestration**:
-   - Queries must be intelligently routed: deterministic fast-path for conversational/command inputs, RAG route for curriculum and student queries, DIRECT route for general knowledge/coding when policy permits.
-   - Fallback on router timeout or malformed output must deterministically default to RAG for student mode to prevent silent ungrounded halluncination.
-   - Profile context (board, class, subject) must propagate securely and prevent cross-curriculum leakage.
-   - Empty RAG evidence must NEVER silently fall back to ungrounded generation.
-
-2. **Durable RAG Evaluation Framework**:
-   - Version-controlled evaluation suite under `backend/evals/rag/`.
-   - Source-grounded golden dataset (`golden_set.jsonl`) derived strictly from verified official NCERT/CBSE curriculum materials.
-   - Deterministic retrieval metrics (Recall@5, Recall@10, MRR@10, nDCG@10, curriculum isolation, cross-curriculum leakage, latency).
-   - Answer quality & groundedness evaluation (factual correctness, citation accuracy, citation coverage, hallucination rate, abstention correctness).
-
-3. **Empirical Retrieval Threshold Validation**:
-   - Empirical evaluation of RRF formula `raw_rrf = sum(1 / (k + rank))` and score normalization.
-   - Verification that thresholds (`SUFFICIENT >= 0.70`, `UNCERTAIN >= 0.35`, `MISSING < 0.35`) are mathematically reachable and sound for single-retriever (dense-only or sparse-only) matches.
-
-4. **Online End-to-End Pipeline**:
-   - Authenticated student requests reach FastAPI, generate 384-dimensional ONNX/E5 embeddings, query pgvector with curriculum filtering, assess evidence, inject grounded context into LLM, and stream SSE events (`metadata`, `route`, `citations`, `token`, `done`).
-
-5. **Offline RAG & Edge Ingestion**:
-   - Android client embeds queries locally using 384-dimensional quantized E5 Small ONNX artifact.
-   - Local SQLite hybrid search (LIKE keyword + stored embedding cosine similarity).
-   - Local evidence evaluation and on-device LLM context injection without network connectivity.
-   - Parity verification between Python and Android ONNX inference runtimes.
-
-6. **Curriculum-Aware Synchronization**:
-   - Manifest endpoints enforce JWT and user profile restrictions.
-   - Android downloads, stores, and incrementally synchronizes curriculum packs safely without data corruption.
-
-7. **Resource & Low-RAM Constraints**:
-   - Quantized model (~113 MB ONNX + tokenizer) validated against SHA-256.
-   - Memory footprint, cold-start initialization latency, and inference execution measured on Android thread pool.
+1. **LangSmith Observability & Privacy-First Telemetry (Mandatory)**:
+   - Hierarchical root-per-request traces (`EduNova AI Request`) covering context loading, memory retrieval, intent routing, conditional RAG (`query_normalization -> embedding -> vector -> keyword -> rrf -> evidence_assessment -> context_construction`), LLM generation (provider/model/fallback), validation, and persistence.
+   - Complete SSE streaming trace lifecycle including partial generations, client disconnects, and errors.
+   - Non-blocking export, bounded buffering, configurable sampling rate, safe shutdown/flush in FastAPI `lifespan`, and 100% graceful degradation when LangSmith is disabled or unreachable.
+   - Centralized telemetry redaction layer (`backend/app/observability/redaction.py`): never send passwords, JWTs, API keys, auth headers, emails, phone numbers, raw PII, unredacted learner profiles, or private conversation history by default; independent toggle for sensitive content capture (`LANGSMITH_CAPTURE_CONTENT`).
+2. **Correlation ID Propagation**:
+   - Reuse existing `CorrelationIdMiddleware` (`correlation_id_var` / `X-Correlation-ID`) across structured logs, LangSmith trace metadata, OpenTelemetry spans, and error responses without asyncio context leakage.
+3. **Preserved Custom Hybrid RAG**:
+   - `SupabaseRetrievalService`, `EmbeddingService`, and `LocalE5EmbeddingService` remain authoritative: 384-dim local E5 ONNX (`query: ` / `passage: `), pgvector + PostgreSQL FTS, RRF (`k=60`, `RRF_MAX_SCORE=2/61`), `check_lexical_corroboration`, calibrated thresholds (`SUFFICIENT >= 0.70`, `DENSE_ONLY >= 0.50 & sim >= 0.75`, `UNCERTAIN >= 0.35`, `MIN_CONTENT_LENGTH_BYTES=80`), curriculum isolation, and `EvidenceOutcome` gating.
+   - Any LangChain `BaseRetriever` adapter wraps `SupabaseRetrievalService` and preserves `RetrieveResponse` semantics.
+4. **Selective LangChain & Provider Preservation**:
+   - Introduce `langchain-core` (and `langchain-openai` where suitable) for standardized prompt templates, structured outputs, retriever/tool interfaces, and chat model adapters.
+   - Preserve `OpenRouterService` fallback ordering, custom headers (`HTTP-Referer`, `X-Title`), provider routing, error classification (`402`, `429`, `401`), retry/timeout policies, model defaults, and SSE streaming contracts.
+5. **LangGraph Stateful Workflows**:
+   - Explicit `TypedDict` state, conditional edges, bounded recursion limits, safe exception/retry handling, and preserved authorization + SQLAlchemy persistence across:
+     - Educational Chat Workflow (`DIRECT` vs `RAG` + domain policy)
+     - RAG Workflow (normalization, curriculum validation, hybrid retrieval, evidence gating, grounded generation, citations)
+     - Tutor Agent & Learning/Planning Agent workflows.
+6. **Production Monitoring (OpenTelemetry + Prometheus + Grafana)**:
+   - OpenTelemetry FastAPI + HTTPX instrumentation with correlation ID span attributes.
+   - Protected `/metrics` endpoint exposing bounded-cardinality HTTP, LLM, RAG, and infrastructure metrics (no raw user IDs or prompt text in labels).
+   - Provisioned Grafana dashboards, Prometheus scrape config, and documented alert thresholds.
+7. **Evaluation & Offline-First Independence**:
+   - LangSmith datasets & evaluators reusing `backend/evals/rag/` and `backend/evals/generation/`.
+   - Android on-device AI (`llama.cpp`, Qwen GGUF, `E5EmbeddingService.kt`, SQLite, `EduNovaSyncManager`) remains 100% independent of LangChain, LangGraph, LangSmith, and cloud availability.
 
 ## Non-Goals (Out of Scope)
 
-- Fabricating synthetic textbook content or mock syllabus records in production database.
-- Modifying production evidence thresholds arbitrarily without case-level evidence.
-- Relying purely on mock tests or green APK builds as proof of architectural compliance.
-- Unrequested git commits.
+- Replacing `SupabaseRetrievalService` with a generic vector store.
+- Removing or breaking `OpenRouterService` error classification, fallback ordering, or SSE event schemas (`metadata`, `route`, `citations`, `token`, `error`, `done`).
+- Adding Python LangChain/LangGraph/LangSmith dependencies to the Android client or auto-syncing offline chats to LangSmith.
+- Exposing unauthenticated `/metrics` endpoints publicly or logging/committing real API keys.
 
-## Success Criteria
+## Acceptance Criteria
 
-- [ ] Complete system state inventory recorded (Git, branch, uncommitted diff, schema, real database corpus audit).
-- [ ] Comprehensive routing contract test suite passing across all 12 ROUTE test cases.
-- [ ] Durable RAG evaluation suite implemented with verified NCERT source-grounded golden set.
-- [ ] Retrieval threshold analysis completed and documented with empirical trade-offs.
-- [ ] Online end-to-end integration test suite verifying the live FastAPI + pgvector + LLM streaming pipeline.
-- [ ] Offline Android evaluation suite covering local embedding, search, sync, and parity.
-- [ ] Unified evaluation CLI runner (`evals.rag.run_eval`) operational.
-- [ ] Manual E2E checklist (`docs/testing/EDUNOVA_CHATBOT_E2E_CHECKLIST.md`) completed with 15 test scenarios.
-- [ ] Confirmed architectural defects surgically fixed with regression tests.
+1. Real AI requests produce a single root LangSmith trace with nested routing, retrieval, and generation spans.
+2. RAG traces include retrieval latency, result count, RRF/evidence outcome metadata, and citation counts without leaking unredacted PII.
+3. LangGraph agent traces show individual node execution and respect recursion limits.
+4. LLM provider failures and fallbacks are observable in both LangSmith and Prometheus metrics.
+5. SSE streaming requests produce complete traces on normal completion, partial generation, and error.
+6. `X-Correlation-ID` connects HTTP responses, structured logs, OpenTelemetry spans, and LangSmith traces.
+7. Application operates normally when LangSmith is disabled or unreachable.
+8. All existing RAG, routing, and Android offline tests pass; new automated tests cover LangSmith, redaction, LangGraph, LangChain adapters, and metrics auth/cardinality.
+9. Prometheus metrics, Grafana dashboards, deployment env vars (`.env.example`), and performance overhead benchmarks are documented and verified.
