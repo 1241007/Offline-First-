@@ -1,9 +1,10 @@
+import math
 import os
 from typing import Optional
 from pathlib import Path
 from urllib.parse import quote_plus, urlsplit, urlunsplit
 from typing import Any, Optional, Union
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Root .env is three directories above backend/app/core/config.py
@@ -76,6 +77,42 @@ class Settings(BaseSettings):
     embedding_passage_prefix: str = "passage: "
     router_timeout_seconds: float = 2.0
     retrieval_timeout_seconds: float = 12.0
+
+    # Observability, LangSmith, OpenTelemetry, and Prometheus settings
+    app_version: str = "2.0.0"
+    observability_enabled: bool = True
+    langsmith_tracing: bool = False
+    langsmith_api_key: Optional[str] = None
+    langsmith_workspace_id: Optional[str] = None
+    langsmith_project: str = "edunova-development"
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
+    langsmith_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    langsmith_capture_content: bool = False
+    otel_service_name: str = "edunova-backend"
+    otel_exporter_otlp_endpoint: Optional[str] = None
+    prometheus_metrics_enabled: bool = False
+    metrics_auth_token: Optional[str] = None
+
+    @field_validator(
+        "langsmith_api_key",
+        "langsmith_workspace_id",
+        "otel_exporter_otlp_endpoint",
+        "metrics_auth_token",
+        mode="before",
+    )
+    @classmethod
+    def clean_optional_observability_str(cls, v: Any) -> Optional[str]:
+        if isinstance(v, str):
+            cleaned = v.strip().strip('"').strip("'").strip()
+            return cleaned if cleaned else None
+        return v
+
+    @field_validator("langsmith_sample_rate", mode="after")
+    @classmethod
+    def validate_langsmith_sample_rate(cls, v: float) -> float:
+        if not math.isfinite(v) or not (0.0 <= v <= 1.0):
+            raise ValueError("langsmith_sample_rate must be a finite number in [0.0, 1.0]")
+        return v
 
     @field_validator("openrouter_api_key", mode="before")
     @classmethod
