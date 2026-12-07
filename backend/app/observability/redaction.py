@@ -81,6 +81,17 @@ CONTENT_KEYS: frozenset[str] = frozenset({
     "learner_profile",
     "chunk_text",
     "raw_text",
+    "output",
+    "query",
+    "query_used",
+    "text",
+    "texts",
+    "first_message",
+    "standalone_query",
+    "response",
+    "chunk",
+    "grounded_context",
+    "combined_memory",
 })
 
 # Compiled regex patterns for secret and PII masking in arbitrary strings.
@@ -109,6 +120,9 @@ _PHONE_RE = re.compile(
 )
 
 
+_PSEUDONYM_RE = re.compile(r"^uid_[0-9a-f]{16}$")
+
+
 def _get_pseudonym_secret() -> bytes:
     secret = (
         os.getenv("TELEMETRY_HASH_SALT")
@@ -125,6 +139,8 @@ def pseudonymize_id(raw_id: Optional[str]) -> Optional[str]:
     text = str(raw_id).strip()
     if not text:
         return ""
+    if _PSEUDONYM_RE.match(text):
+        return text
     digest = hmac.new(
         _get_pseudonym_secret(),
         text.encode("utf-8"),

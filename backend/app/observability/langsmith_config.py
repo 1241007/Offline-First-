@@ -18,10 +18,12 @@ from app.observability.redaction import redact_payload, redact_secrets
 
 try:
     from langsmith import Client, configure as langsmith_configure
+    from langsmith import utils as langsmith_utils
     from langsmith.utils import LangSmithRetry
 except Exception:  # pragma: no cover - defensive fail-open import
     Client = None  # type: ignore[assignment,misc]
     langsmith_configure = None  # type: ignore[assignment]
+    langsmith_utils = None  # type: ignore[assignment]
     LangSmithRetry = None  # type: ignore[assignment,misc]
 
 logger = logging.getLogger(__name__)
@@ -66,6 +68,17 @@ def _handle_tracing_error(exc: Exception) -> None:
     )
 
 
+def _clear_langsmith_env_cache() -> None:
+    """Clear LangSmith's cached env lookups after updating or removing env vars."""
+    get_env_var = getattr(langsmith_utils, "get_env_var", None)
+    cache_clear = getattr(get_env_var, "cache_clear", None)
+    if callable(cache_clear):
+        try:
+            cache_clear()
+        except Exception:
+            pass
+
+
 def _disable_langsmith_locked() -> None:
     """Clear managed LangSmith state and ensure tracing stays disabled."""
     global _langsmith_client, _configured_signature
@@ -82,9 +95,11 @@ def _disable_langsmith_locked() -> None:
     for key in list(_managed_env_keys):
         os.environ.pop(key, None)
     _managed_env_keys.clear()
+    os.environ.pop("LANGSMITH_TRACING_SAMPLING_RATE", None)
 
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    _clear_langsmith_env_cache()
 
     _langsmith_client = None
     _configured_signature = None
@@ -161,13 +176,15 @@ def configure_langsmith() -> Optional[Client]:
             return _langsmith_client
 
         try:
+            os.environ.pop("LANGSMITH_TRACING_SAMPLING_RATE", None)
+            _managed_env_keys.discard("LANGSMITH_TRACING_SAMPLING_RATE")
+
             env_updates = {
                 "LANGSMITH_TRACING": "true",
                 "LANGCHAIN_TRACING_V2": "true",
                 "LANGSMITH_API_KEY": api_key,
                 "LANGSMITH_ENDPOINT": endpoint,
                 "LANGSMITH_PROJECT": project,
-                "LANGSMITH_TRACING_SAMPLING_RATE": str(sample_rate),
                 "LANGSMITH_TRACING_QUEUE_MAX_SIZE": str(_DEFAULT_TRACE_QUEUE_MAX_SIZE),
             }
             if workspace_id:
@@ -179,6 +196,7 @@ def configure_langsmith() -> Optional[Client]:
             for env_key, env_value in env_updates.items():
                 os.environ[env_key] = env_value
                 _managed_env_keys.add(env_key)
+            _clear_langsmith_env_cache()
 
             client_kwargs: dict[str, Any] = {
                 "api_url": endpoint,
@@ -186,7 +204,7 @@ def configure_langsmith() -> Optional[Client]:
                 "timeout_ms": _DEFAULT_TIMEOUT_MS,
                 "auto_batch_tracing": True,
                 "max_batch_size_bytes": _DEFAULT_MAX_BATCH_SIZE_BYTES,
-                "tracing_sampling_rate": sample_rate,
+                "tracing_sampling_rate": None,
                 "hide_inputs": _redact_run_dict,
                 "hide_outputs": _redact_run_dict,
                 "hide_metadata": _redact_run_dict,
