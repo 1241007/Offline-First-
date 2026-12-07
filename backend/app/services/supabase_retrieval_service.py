@@ -7,6 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from app.core.config import settings
+from app.observability.tracing import (
+    safe_get_current_run_tree,
+    safe_trace,
+    safe_traceable,
+    safe_update_run,
+    traceable_redact_inputs,
+    traceable_redact_outputs,
+)
 from app.schemas.rag import (
     AppMode,
     ChunkResult,
@@ -171,12 +179,52 @@ def assess_evidence_outcome(
 _TABLE_EXISTS_CACHE: bool = False
 
 
+def _summarize_cross_class_inputs(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """Collapse query_embedding vectors before traceable_redact_inputs runs."""
+    sanitized = dict(inputs)
+    vec = sanitized.get("query_embedding")
+    if isinstance(vec, (list, tuple)):
+        sanitized["query_embedding"] = {"embedding_dim": len(vec)}
+    return sanitized
+
+
 class SupabaseRetrievalService:
     """Hybrid vector + full-text retrieval against Supabase / PostgreSQL."""
 
     def __init__(self, db: Optional[AsyncSession] = None):
         self.db = db
 
+    def _finalize_retrieve_response(
+        self,
+        resp: RetrieveResponse,
+        context: RAGRequestContext,
+    ) -> RetrieveResponse:
+        """Attach scalar RAG outcome metadata to the active retrieve span."""
+        top_chunk = resp.chunks[0] if resp.chunks else None
+        safe_update_run(
+            safe_get_current_run_tree(),
+            metadata={
+                "evidence_outcome": resp.evidence_outcome.value,
+                "result_count": len(resp.chunks),
+                "search_time_ms": resp.search_time_ms,
+                "top_normalized_score": top_chunk.normalized_score if top_chunk else None,
+                "top_similarity_score": top_chunk.similarity_score if top_chunk else None,
+                "board": context.board,
+                "class_grade": context.class_grade,
+                "subject": context.subject,
+                "suggested_class": resp.suggested_class,
+                "suggested_subject": resp.suggested_subject,
+                "app_mode": context.app_mode.value,
+            },
+        )
+        return resp
+
+    @safe_traceable(
+        name="SupabaseRetrievalService.retrieve",
+        run_type="retriever",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def retrieve(
         self,
         query: str,
@@ -194,23 +242,29 @@ class SupabaseRetrievalService:
 
         # Mandatory Rule 8: General Mode RAG is disabled until a real corpus exists
         if context.app_mode == AppMode.GENERAL or context.corpus_scope == CorpusScope.GENERAL_DOCUMENTS:
-            return RetrieveResponse(
-                chunks=[],
-                evidence_outcome=EvidenceOutcome.CORPUS_NOT_CONFIGURED,
-                query_used=query,
-                search_time_ms=(time.perf_counter() - start_time) * 1000,
-                error_detail="General Mode RAG is disabled because no document corpus is configured for general queries in this release."
+            return self._finalize_retrieve_response(
+                RetrieveResponse(
+                    chunks=[],
+                    evidence_outcome=EvidenceOutcome.CORPUS_NOT_CONFIGURED,
+                    query_used=query,
+                    search_time_ms=(time.perf_counter() - start_time) * 1000,
+                    error_detail="General Mode RAG is disabled because no document corpus is configured for general queries in this release."
+                ),
+                context,
             )
 
         # Enforce curriculum target to prevent silent cross-curriculum broadening
         if context.app_mode == AppMode.STUDENT or context.corpus_scope == CorpusScope.CURRICULUM:
             if not context.board or not context.class_grade:
-                return RetrieveResponse(
-                    chunks=[],
-                    evidence_outcome=EvidenceOutcome.MISSING,
-                    query_used=query,
-                    search_time_ms=(time.perf_counter() - start_time) * 1000,
-                    error_detail="Curriculum target (board and class grade) is required for syllabus retrieval to prevent cross-curriculum broadening."
+                return self._finalize_retrieve_response(
+                    RetrieveResponse(
+                        chunks=[],
+                        evidence_outcome=EvidenceOutcome.MISSING,
+                        query_used=query,
+                        search_time_ms=(time.perf_counter() - start_time) * 1000,
+                        error_detail="Curriculum target (board and class grade) is required for syllabus retrieval to prevent cross-curriculum broadening."
+                    ),
+                    context,
                 )
 
         # Check embedding service credentials
@@ -220,20 +274,24 @@ class SupabaseRetrievalService:
                 if embedding_service.provider in ["local_e5", "onnx", "local"]
                 else "Embedding service is not configured with authorized credentials. Online retrieval requires EMBEDDING_API_KEY."
             )
-            return RetrieveResponse(
-                chunks=[],
-                evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
-                query_used=query,
-                search_time_ms=(time.perf_counter() - start_time) * 1000,
-                error_detail=err_msg
+            return self._finalize_retrieve_response(
+                RetrieveResponse(
+                    chunks=[],
+                    evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
+                    query_used=query,
+                    search_time_ms=(time.perf_counter() - start_time) * 1000,
+                    error_detail=err_msg
+                ),
+                context,
             )
 
         try:
             # Enforce overall retrieval deadline
-            return await asyncio.wait_for(
+            resp = await asyncio.wait_for(
                 self._execute_hybrid_retrieval(query, context, top_k, start_time),
                 timeout=settings.retrieval_timeout_seconds
             )
+            return self._finalize_retrieve_response(resp, context)
         except asyncio.TimeoutError:
             if self.db:
                 try:
@@ -241,12 +299,15 @@ class SupabaseRetrievalService:
                 except Exception:
                     pass
             logger.error(f"Retrieval timed out after {settings.retrieval_timeout_seconds}s for query: {query}")
-            return RetrieveResponse(
-                chunks=[],
-                evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
-                query_used=query,
-                search_time_ms=(time.perf_counter() - start_time) * 1000,
-                error_detail=f"Online retrieval deadline ({settings.retrieval_timeout_seconds}s) exceeded."
+            return self._finalize_retrieve_response(
+                RetrieveResponse(
+                    chunks=[],
+                    evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
+                    query_used=query,
+                    search_time_ms=(time.perf_counter() - start_time) * 1000,
+                    error_detail=f"Online retrieval deadline ({settings.retrieval_timeout_seconds}s) exceeded."
+                ),
+                context,
             )
         except Exception as exc:
             if self.db:
@@ -255,12 +316,15 @@ class SupabaseRetrievalService:
                 except Exception:
                     pass
             logger.error(f"Retrieval error: {exc}", exc_info=True)
-            return RetrieveResponse(
-                chunks=[],
-                evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
-                query_used=query,
-                search_time_ms=(time.perf_counter() - start_time) * 1000,
-                error_detail=str(exc)
+            return self._finalize_retrieve_response(
+                RetrieveResponse(
+                    chunks=[],
+                    evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
+                    query_used=query,
+                    search_time_ms=(time.perf_counter() - start_time) * 1000,
+                    error_detail=str(exc)
+                ),
+                context,
             )
 
     async def _execute_hybrid_retrieval(
@@ -406,8 +470,38 @@ class SupabaseRetrievalService:
             """
             params = base_params
 
-        result = await self.db.execute(text(sql), params)
-        rows = result.fetchall()
+        async with safe_trace(
+            "SupabaseRetrievalService.hybrid_sql_search",
+            run_type="retriever",
+            metadata={
+                "mode": "degraded_keyword" if is_degraded_keyword else "hybrid_vector_keyword",
+                "board": norm_board,
+                "class_grade": norm_class,
+                "subject": norm_subject,
+            },
+        ) as sql_run:
+            result = await self.db.execute(text(sql), params)
+            rows = result.fetchall()
+            vector_match_count = sum(
+                1
+                for row in rows
+                if isinstance(getattr(row, "vector_rank", None), (int, float))
+                and not isinstance(getattr(row, "vector_rank", None), bool)
+                and getattr(row, "vector_rank", 0) > 0
+            )
+            keyword_match_count = sum(
+                1
+                for row in rows
+                if isinstance(getattr(row, "keyword_rank", None), (int, float))
+                and not isinstance(getattr(row, "keyword_rank", None), bool)
+                and getattr(row, "keyword_rank", 0) > 0
+            )
+            sql_metrics = {
+                "row_count": len(rows),
+                "vector_match_count": vector_match_count,
+                "keyword_match_count": keyword_match_count,
+            }
+            safe_update_run(sql_run, outputs=sql_metrics, metadata=sql_metrics)
 
         if not rows:
             # Check for cross-class curriculum match before concluding MISSING
@@ -424,47 +518,99 @@ class SupabaseRetrievalService:
             )
 
         scored_chunks: List[ChunkResult] = []
-        for row in rows:
-            # Validate document against authoritative curriculum manifest
-            doc_url = getattr(row, "doc_source_url", None)
-            doc_status = getattr(row, "doc_ingestion_status", None)
-            doc_title = getattr(row, "doc_title", None)
-            if doc_url is not None and isinstance(doc_url, str):
-                if not curriculum_manifest_registry.is_authorized(
-                    board=row.board,
-                    class_grade=row.class_grade,
-                    subject=row.subject,
-                    source_url=doc_url,
-                    ingestion_status=doc_status,
-                    title=doc_title,
-                ):
-                    continue
+        top_chunks: List[ChunkResult] = []
+        returned_chunks: List[ChunkResult] = []
+        outcome = EvidenceOutcome.MISSING
 
-            v_rank = row.vector_rank
-            k_rank = row.keyword_rank
-            raw_rrf, normalized = compute_rrf_score(v_rank, k_rank)
+        async with safe_trace(
+            "SupabaseRetrievalService.rrf_and_evidence_assessment",
+            run_type="chain",
+            metadata={
+                "rrf_k": RRF_K,
+                "sufficient_threshold": SUFFICIENT_NORMALIZED_THRESHOLD,
+                "dense_only_threshold": DENSE_ONLY_SUFFICIENT_NORMALIZED_THRESHOLD,
+                "uncertain_threshold": UNCERTAIN_NORMALIZED_THRESHOLD,
+            },
+        ) as rrf_run:
+            for row in rows:
+                # Validate document against authoritative curriculum manifest
+                doc_url = getattr(row, "doc_source_url", None)
+                doc_status = getattr(row, "doc_ingestion_status", None)
+                doc_title = getattr(row, "doc_title", None)
+                if doc_url is not None and isinstance(doc_url, str):
+                    if not curriculum_manifest_registry.is_authorized(
+                        board=row.board,
+                        class_grade=row.class_grade,
+                        subject=row.subject,
+                        source_url=doc_url,
+                        ingestion_status=doc_status,
+                        title=doc_title,
+                    ):
+                        continue
 
-            scored_chunks.append(
-                ChunkResult(
-                    chunk_id=str(row.id),
-                    content=row.content,
-                    board=row.board,
-                    class_grade=row.class_grade,
-                    subject=row.subject,
-                    chapter=row.chapter,
-                    section=row.section,
-                    textbook_title=row.textbook_title,
-                    page_reference=row.page_reference,
-                    source_id=row.source_id,
-                    corpus_version=row.corpus_version,
-                    relevance_score=normalized,
-                    raw_rrf_score=raw_rrf,
-                    normalized_score=normalized,
-                    similarity_score=float(row.similarity_score) if row.similarity_score is not None else None,
-                    vector_rank=row.vector_rank,
-                    sparse_rank=row.keyword_rank,
+                v_rank = row.vector_rank
+                k_rank = row.keyword_rank
+                raw_rrf, normalized = compute_rrf_score(v_rank, k_rank)
+
+                scored_chunks.append(
+                    ChunkResult(
+                        chunk_id=str(row.id),
+                        content=row.content,
+                        board=row.board,
+                        class_grade=row.class_grade,
+                        subject=row.subject,
+                        chapter=row.chapter,
+                        section=row.section,
+                        textbook_title=row.textbook_title,
+                        page_reference=row.page_reference,
+                        source_id=row.source_id,
+                        corpus_version=row.corpus_version,
+                        relevance_score=normalized,
+                        raw_rrf_score=raw_rrf,
+                        normalized_score=normalized,
+                        similarity_score=float(row.similarity_score) if row.similarity_score is not None else None,
+                        vector_rank=row.vector_rank,
+                        sparse_rank=row.keyword_rank,
+                    )
                 )
-            )
+
+            if scored_chunks:
+                # Sort descending by normalized score, with similarity_score and chunk_id as deterministic tie-breakers
+                scored_chunks.sort(
+                    key=lambda c: (
+                        c.normalized_score or 0.0,
+                        c.similarity_score or 0.0,
+                        str(c.chunk_id or ""),
+                    ),
+                    reverse=True,
+                )
+                top_chunks = scored_chunks[:top_k]
+
+                if is_degraded_keyword:
+                    top_c = top_chunks[0]
+                    if len(top_c.content.strip()) >= MIN_CONTENT_LENGTH_BYTES and (top_c.normalized_score or 0.0) >= UNCERTAIN_NORMALIZED_THRESHOLD:
+                        outcome = EvidenceOutcome.DEGRADED_KEYWORD_ONLY
+                    else:
+                        outcome = EvidenceOutcome.MISSING
+                else:
+                    outcome = assess_evidence_outcome(top_chunks, query=query)
+
+                # When evidence outcome is MISSING, clear candidate chunks so downstream prompt assembly
+                # and evaluation metrics correctly observe zero evidence rather than ungrounded distractors.
+                returned_chunks = top_chunks if outcome != EvidenceOutcome.MISSING else []
+
+            top_candidate = top_chunks[0] if top_chunks else None
+            rrf_metrics = {
+                "candidate_count": len(rows),
+                "authorized_count": len(scored_chunks),
+                "returned_count": len(returned_chunks),
+                "evidence_outcome": outcome.value,
+                "top_raw_rrf": top_candidate.raw_rrf_score if top_candidate else None,
+                "top_normalized_score": top_candidate.normalized_score if top_candidate else None,
+                "top_similarity_score": top_candidate.similarity_score if top_candidate else None,
+                "is_degraded_keyword": is_degraded_keyword,
+            }
+            safe_update_run(rrf_run, outputs=rrf_metrics, metadata=rrf_metrics)
 
         if not scored_chunks:
             # All candidates were rejected by manifest authorization gating. Check cross-class fallback
@@ -480,35 +626,11 @@ class SupabaseRetrievalService:
                 search_time_ms=(time.perf_counter() - start_time) * 1000,
             )
 
-        # Sort descending by normalized score, with similarity_score and chunk_id as deterministic tie-breakers
-        scored_chunks.sort(
-            key=lambda c: (
-                c.normalized_score or 0.0,
-                c.similarity_score or 0.0,
-                str(c.chunk_id or ""),
-            ),
-            reverse=True,
-        )
-        top_chunks = scored_chunks[:top_k]
-
-        if is_degraded_keyword:
-            top_c = top_chunks[0]
-            if len(top_c.content.strip()) >= MIN_CONTENT_LENGTH_BYTES and (top_c.normalized_score or 0.0) >= UNCERTAIN_NORMALIZED_THRESHOLD:
-                outcome = EvidenceOutcome.DEGRADED_KEYWORD_ONLY
-            else:
-                outcome = EvidenceOutcome.MISSING
-        else:
-            outcome = assess_evidence_outcome(top_chunks, query=query)
-
         # If outcome is MISSING for this class, check for cross-class match
         if outcome == EvidenceOutcome.MISSING and context.class_grade:
             cross_resp = await self._execute_cross_class_search(query, context, query_embedding, start_time)
             if cross_resp is not None:
                 return cross_resp
-
-        # When evidence outcome is MISSING, clear candidate chunks so downstream prompt assembly
-        # and evaluation metrics correctly observe zero evidence rather than ungrounded distractors.
-        returned_chunks = top_chunks if outcome != EvidenceOutcome.MISSING else []
 
         return RetrieveResponse(
             chunks=returned_chunks,
@@ -517,6 +639,12 @@ class SupabaseRetrievalService:
             search_time_ms=(time.perf_counter() - start_time) * 1000,
         )
 
+    @safe_traceable(
+        name="SupabaseRetrievalService.cross_class_search",
+        run_type="retriever",
+        process_inputs=_summarize_cross_class_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def _execute_cross_class_search(
         self,
         query: str,
@@ -528,6 +656,13 @@ class SupabaseRetrievalService:
         Executes cross-class curriculum search when the topic is missing from the active class/subject.
         Discovers if the requested topic belongs to another class or subject within the authorized syllabus.
         """
+        safe_update_run(
+            safe_get_current_run_tree(),
+            metadata={
+                "board": context.board,
+                "matched": False,
+            },
+        )
         if not self.db or not context.board:
             return None
 
@@ -702,6 +837,15 @@ class SupabaseRetrievalService:
                 logger.info(
                     f"Cross-class curriculum match found: query='{query}' -> Class {top_cross.class_grade} "
                     f"{top_cross.subject} (Chapter: {top_cross.chapter})"
+                )
+                safe_update_run(
+                    safe_get_current_run_tree(),
+                    metadata={
+                        "board": norm_board,
+                        "matched": True,
+                        "suggested_class": top_cross.class_grade,
+                        "suggested_subject": top_cross.subject,
+                    },
                 )
                 return RetrieveResponse(
                     chunks=[],
