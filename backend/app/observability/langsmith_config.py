@@ -70,6 +70,15 @@ def _disable_langsmith_locked() -> None:
     """Clear managed LangSmith state and ensure tracing stays disabled."""
     global _langsmith_client, _configured_signature
 
+    previous_client = _langsmith_client
+    if previous_client is not None:
+        cleanup = getattr(previous_client, "cleanup", None)
+        if callable(cleanup):
+            try:
+                cleanup()
+            except Exception:
+                pass
+
     for key in list(_managed_env_keys):
         os.environ.pop(key, None)
     _managed_env_keys.clear()
