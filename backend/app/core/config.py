@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     langsmith_endpoint: str = "https://api.smith.langchain.com"
     langsmith_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
     langsmith_capture_content: bool = False
+    langgraph_recursion_limit: int = Field(default=12, ge=2, le=100)
     otel_service_name: str = "edunova-backend"
     otel_exporter_otlp_endpoint: Optional[str] = None
     prometheus_metrics_enabled: bool = False
