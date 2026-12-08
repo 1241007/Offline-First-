@@ -94,3 +94,16 @@ def test_local_evaluation_runner_executes_without_langsmith_key():
     assert len(report["metrics"]) == 7
     for score in report["metrics"].values():
         assert 0.0 <= score <= 1.0
+
+
+def test_live_evaluation_mode_reports_failures_without_crashing(monkeypatch):
+    from evals.langsmith.run_langsmith_eval import run_evaluation
+    from app.services.openrouter_service import openrouter_service
+
+    monkeypatch.setattr(openrouter_service, "_api_key", "")
+    report = run_evaluation(mode="live", dataset_kind="generation", limit=2)
+    assert report["mode"] == "live"
+    assert report["dataset_size"] == 2
+    assert report["sample_coverage"] == 0
+    assert report["failure_count"] == 2
+    assert len(report["failures"]) == 2
