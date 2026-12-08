@@ -28,6 +28,7 @@ from app.observability.langsmith_config import (
     is_langsmith_enabled,
 )
 from app.observability.logging_config import configure_logging
+from app.observability.metrics import configure_metrics
 from app.observability.otel import configure_otel, shutdown_otel
 
 configure_logging()
@@ -205,4 +206,6 @@ app.include_router(profile_router)
 app.include_router(memory_router)
 app.include_router(retrieve_router)
 app.include_router(syllabus_sync_router)
+
+configure_metrics(app)
 

@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+from prometheus_client import generate_latest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -16,6 +17,13 @@ from opentelemetry.trace import SpanKind
 from app.middleware.correlation import CorrelationIdMiddleware, SPAN_ATTRIBUTE
 from app.observability import otel
 from app.observability.otel import PrivacyFilteringSpanExporter, configure_otel, shutdown_otel
+from app.observability import metrics
+from app.observability.metrics import (
+    HTTP_ERRORS_TOTAL,
+    HTTP_REQUESTS_IN_PROGRESS,
+    HTTP_REQUESTS_TOTAL,
+    HttpMetricsMiddleware,
+)
 
 
 @pytest.mark.asyncio
@@ -169,3 +177,61 @@ async def test_unreachable_otlp_otel_export_does_not_block_request_or_shutdown(
             otel._httpx_instrumented = False
         if otel._provider is provider:
             otel._provider = None
+
+
+@pytest.mark.asyncio
+async def test_http_metrics_bound_cardinality_and_error_outcomes():
+    app = FastAPI()
+    app.add_middleware(HttpMetricsMiddleware)
+
+    @app.get("/users/{user_id}")
+    async def get_user(user_id: str):
+        return {"found": bool(user_id)}
+
+    @app.get("/failures/{user_id}")
+    async def fail(user_id: str):
+        raise RuntimeError(f"failure for {user_id}")
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://test",
+    ) as client:
+        for index in range(25):
+            response = await client.get(
+                f"/users/customer-{index}?prompt=metric-secret-{index}",
+                headers={"X-Api-Key": f"header-secret-{index}"},
+            )
+            assert response.status_code == 200
+        failure_response = await client.get("/failures/customer-unique")
+
+    assert failure_response.status_code == 500
+    request_samples = [
+        sample
+        for sample in HTTP_REQUESTS_TOTAL.collect()[0].samples
+        if sample.name == "edunova_http_requests_total"
+        and sample.labels.get("route") == "/users/{user_id}"
+    ]
+    assert len(request_samples) == 1
+    assert request_samples[0].labels == {
+        "method": "GET",
+        "route": "/users/{user_id}",
+        "status": "200",
+    }
+    assert request_samples[0].value == 25
+
+    error_samples = [
+        sample
+        for sample in HTTP_ERRORS_TOTAL.collect()[0].samples
+        if sample.name == "edunova_http_errors_total"
+        and sample.labels.get("route") == "/failures/{user_id}"
+    ]
+    assert len(error_samples) == 1
+    assert error_samples[0].labels["status"] == "500"
+    assert error_samples[0].value == 1
+    assert all(sample.value == 0 for sample in HTTP_REQUESTS_IN_PROGRESS.collect()[0].samples)
+
+    exposition = generate_latest(metrics.REGISTRY).decode("utf-8")
+    for canary in ("customer-unique", "metric-secret-", "header-secret-"):
+        assert canary not in exposition
+
+
