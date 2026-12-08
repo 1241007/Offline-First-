@@ -826,6 +826,55 @@ class CurriculumComposer:
         cp: Dict[str, Any],
         on_checkpoint: Optional[Callable[[str, Dict[str, Any], int, str], Awaitable[None]]],
     ) -> Optional[Dict[str, Any]]:
+        roadmap_dict = await self._compose_ai_candidate(
+            domain=domain,
+            goal=goal,
+            starting_level=starting_level,
+            weekly_hours=weekly_hours,
+            scope=scope,
+            learner_context=learner_context,
+            collected_profile=collected_profile,
+            mastered_skills=mastered_skills,
+            weak_skills=weak_skills,
+            cp=cp,
+            on_checkpoint=on_checkpoint,
+        )
+        if roadmap_dict is None:
+            return None
+
+        for repair_attempt in range(3):
+            verdict = self.validator.evaluate_publishability(roadmap_dict)
+            if verdict["publishable"]:
+                roadmap_dict["validationMetadata"] = verdict["metadata"]
+                return roadmap_dict
+            if repair_attempt >= 2:
+                logger.warning("AI roadmap failed publishability gate after repair attempts: %s", verdict["errors"])
+                return None
+
+            if on_checkpoint:
+                await on_checkpoint("REPAIRING", cp, 88, f"Repairing roadmap structure (attempt {repair_attempt + 1})...")
+            repaired = await self._attempt_ai_repair(roadmap_dict, verdict["errors"])
+            if repaired:
+                roadmap_dict = repaired
+                roadmap_dict["repairAttempts"] = repair_attempt + 1
+
+        return None
+
+    async def _compose_ai_candidate(
+        self,
+        domain: str,
+        goal: str,
+        starting_level: str,
+        weekly_hours: float,
+        scope: str,
+        learner_context: Dict[str, Any],
+        collected_profile: Dict[str, Any],
+        mastered_skills: List[str],
+        weak_skills: List[str],
+        cp: Optional[Dict[str, Any]] = None,
+        on_checkpoint: Optional[Callable[[str, Dict[str, Any], int, str], Awaitable[None]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        cp = cp if cp is not None else {}
         target_nodes_hint = "42 to 65 meaningful nodes across 7-8 phases" if scope == "broad_career" else "8 to 16 focused nodes across 3-4 phases"
 
         # Stage 1: Blueprint (resumable from checkpoint)
@@ -957,24 +1006,7 @@ class CurriculumComposer:
             generation_mode="ai_personalized",
             scope=scope,
         )
-
-        for repair_attempt in range(3):
-            verdict = self.validator.evaluate_publishability(roadmap_dict)
-            if verdict["publishable"]:
-                roadmap_dict["validationMetadata"] = verdict["metadata"]
-                return roadmap_dict
-            if repair_attempt >= 2:
-                logger.warning("AI roadmap failed publishability gate after repair attempts: %s", verdict["errors"])
-                return None
-
-            if on_checkpoint:
-                await on_checkpoint("REPAIRING", cp, 88, f"Repairing roadmap structure (attempt {repair_attempt + 1})...")
-            repaired = await self._attempt_ai_repair(roadmap_dict, verdict["errors"])
-            if repaired:
-                roadmap_dict = repaired
-                roadmap_dict["repairAttempts"] = repair_attempt + 1
-
-        return None
+        return roadmap_dict
 
     async def _attempt_ai_repair(self, roadmap_dict: Dict[str, Any], errors: List[str]) -> Optional[Dict[str, Any]]:
         try:
