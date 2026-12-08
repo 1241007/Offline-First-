@@ -8,6 +8,7 @@ import re
 from typing import Optional, Tuple
 import httpx
 
+from app.ai.prompts import ROUTING_PROMPT, messages_to_openrouter_dicts
 from app.core.config import settings
 from app.observability.tracing import (
     safe_get_current_run_tree,
@@ -361,20 +362,12 @@ class RoutingService:
             )
             return fallback_res
 
-        system_instruction = (
-            "You are an educational query router. Output ONLY in one of two formats:\n"
-            "Format 1 (if the query requires textbook/curriculum retrieval):\n"
-            "ROUTE: RAG\n"
-            "QUERY: <specific standalone retrieval query>\n\n"
-            "Format 2 (if general conversation, coding, or can be answered directly):\n"
-            "ROUTE: DIRECT\n"
-            "<direct answer>"
+        messages = messages_to_openrouter_dicts(
+            ROUTING_PROMPT.format_messages(
+                app_mode=str(context.app_mode),
+                query=prompt,
+            )
         )
-
-        messages = [
-            {"role": "system", "content": system_instruction},
-            {"role": "user", "content": f"Mode: {context.app_mode}\nQuery: {prompt}"}
-        ]
 
         parser = RouteHeaderParser()
 

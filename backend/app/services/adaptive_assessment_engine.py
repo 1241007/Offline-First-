@@ -1,11 +1,19 @@
 """Dynamic AI-Powered Adaptive Assessment Engine with Deterministic Readiness Evaluation"""
 
-import json
 import logging
 import re
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.ai.models import EduNovaChatModel, extract_json_dict
+from app.ai.prompts import ADAPTIVE_ASSESSMENT_PROMPT
+from app.observability.tracing import (
+    safe_traceable,
+    traceable_redact_inputs,
+    traceable_redact_outputs,
+)
 from app.schemas.personalized_roadmap import (
     SkillStatusEnum,
     EvidenceSourceEnum,
@@ -26,30 +34,34 @@ READINESS_DIMENSIONS = [
 ]
 
 
+class AdaptiveTurnOutput(BaseModel):
+    """Structured output schema for adaptive assessment conversational turns."""
+
+    model_config = ConfigDict(extra="allow")
+
+    mentor_message: str
+    dimension: Optional[str] = None
+    quick_options: list[str] = Field(default_factory=list)
+    allow_free_text: bool = True
+    diagnostic_quiz: Optional[dict[str, Any]] = None
+
+    @field_validator("quick_options", mode="before")
+    @classmethod
+    def _coerce_quick_options(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        return list(value)
+
+    @field_validator("allow_free_text", mode="before")
+    @classmethod
+    def _coerce_allow_free_text(cls, value: Any) -> bool:
+        if value is None:
+            return True
+        return bool(value)
+
+
 def _extract_json(raw_text: str) -> Optional[dict]:
-    text = (raw_text or "").strip()
-    if not text:
-        return None
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-    try:
-        obj = json.loads(text)
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        pass
-    match = re.search(r"(\{.*\})", text, re.DOTALL)
-    if match:
-        try:
-            obj = json.loads(match.group(1))
-            return obj if isinstance(obj, dict) else None
-        except Exception:
-            pass
-    return None
+    return extract_json_dict(raw_text)
 
 
 def _normalize_question_signature(text: str) -> str:
@@ -429,6 +441,12 @@ class AdaptiveAssessmentEngine:
             "diagnostic_quiz": None,
         }
 
+    @safe_traceable(
+        name="AdaptiveAssessmentEngine.generate_next_dynamic_turn",
+        run_type="chain",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def generate_next_dynamic_turn(
         self,
         domain: str,
@@ -465,49 +483,44 @@ class AdaptiveAssessmentEngine:
                     f"{'Mentor' if m.get('sender') == 'mentor' else 'Learner'}: {m.get('text', '')}"
                     for m in messages[-10:]
                 )
-                sys_prompt = (
-                    "You are EduNova's Adaptive AI Curriculum Advisor.\n"
-                    "Decide ONE single best next question to personalize a complete learning roadmap.\n"
-                    "Rules:\n"
-                    "1. Read the learner's verified history and previous answers carefully. NEVER repeat an already-asked question.\n"
-                    "2. Skip dimensions already answered reliably.\n"
-                    "3. If next_dimension is 'prerequisites' and learner claims Intermediate/Advanced (or completed a course), "
-                    "produce a targeted technical 'diagnostic_quiz' (multiple_choice, code_output, or debugging) calibrated to their claimed level.\n"
-                    "4. For goal/baseline/availability/learning_constraints, ask a crisp conversational question with 3-4 quick_options and allow_free_text=true.\n"
-                    "5. Return ONLY valid JSON:\n"
-                    "{\n"
-                    '  "mentor_message": "...",\n'
-                    '  "dimension": "' + next_dim + '",\n'
-                    '  "quick_options": ["..."],\n'
-                    '  "allow_free_text": true,\n'
-                    '  "diagnostic_quiz": null or {"question": "...", "question_type": "multiple_choice|code_output|debugging", "code_snippet": null, "options": ["A","B","C","D"], "correct_index": 0, "explanation": "...", "skill_tested": "...", "difficulty": "Beginner|Intermediate|Advanced", "selection_rationale": "..."}\n'
-                    "}"
-                )
-                user_ctx = (
-                    f"Target Domain: {domain}\n"
-                    f"Goal so far: {goal or 'Unknown'}\n"
-                    f"Claimed Level: {target_level or 'Unknown'}\n"
-                    f"Weekly Hours: {weekly_hours or 'Unknown'}\n"
-                    f"Target Timeline: {target_timeline or 'Unknown'}\n"
-                    f"Next Priority Dimension: {next_dim}\n"
-                    f"Needs Diagnostic Quiz: {needs_diag}\n"
-                    f"Covered Dimensions: {readiness['covered_dimensions']}\n"
-                    f"Missing Dimensions: {missing}\n"
-                    f"Already Asked Questions (DO NOT REPEAT): {list(asked_sigs)[-8:]}\n"
-                    f"Verified Course Evidence: {learner_context.get('course_completion_evidence', [])}\n"
-                    f"Verified Topic Mastery: {learner_context.get('verified_topic_mastery', [])}\n"
-                    f"Weak/Revision Items: {learner_context.get('weak_or_revision_skills', [])}\n\n"
-                    f"Recent Conversation:\n{transcript}"
-                )
-                raw = await openrouter_service.generate_response(
-                    messages=[
-                        {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": user_ctx},
-                    ],
-                    max_tokens=900,
+                structured_llm = EduNovaChatModel(
                     temperature=0.2,
+                    max_tokens=900,
+                ).with_structured_output(
+                    AdaptiveTurnOutput,
+                    include_raw=True,
+                    inject_schema_instruction=False,
                 )
-                parsed = _extract_json(raw)
+                ai_result = await (ADAPTIVE_ASSESSMENT_PROMPT | structured_llm).ainvoke(
+                    {
+                        "next_dim": next_dim,
+                        "domain": domain,
+                        "goal": goal or "Unknown",
+                        "target_level": target_level or "Unknown",
+                        "weekly_hours": weekly_hours or "Unknown",
+                        "target_timeline": target_timeline or "Unknown",
+                        "needs_diag": needs_diag,
+                        "covered_dimensions": readiness["covered_dimensions"],
+                        "missing_dimensions": missing,
+                        "asked_sigs": list(asked_sigs)[-8:],
+                        "course_completion_evidence": learner_context.get(
+                            "course_completion_evidence", []
+                        ),
+                        "verified_topic_mastery": learner_context.get(
+                            "verified_topic_mastery", []
+                        ),
+                        "weak_or_revision_skills": learner_context.get(
+                            "weak_or_revision_skills", []
+                        ),
+                        "transcript": transcript,
+                    }
+                )
+                parsed_model = (
+                    ai_result.get("parsed") if isinstance(ai_result, dict) else None
+                )
+                parsed = (
+                    parsed_model.model_dump() if parsed_model is not None else None
+                )
                 if parsed and parsed.get("mentor_message"):
                     q_obj = parsed.get("diagnostic_quiz")
                     sig = _normalize_question_signature(
