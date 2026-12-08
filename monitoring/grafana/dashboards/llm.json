@@ -1,0 +1,88 @@
+{
+  "uid": "edunova-llm",
+  "title": "EduNova — LLM Providers & Token Usage",
+  "tags": ["edunova", "llm", "openrouter"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "LLM Generation Latency (P50 / P95)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.50, sum by (le, provider) (rate(edunova_llm_call_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{provider}} P50"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(edunova_llm_call_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{provider}} P95"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Provider Availability & Model Usage",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "edunova_llm_provider_available",
+          "legendFormat": "{{provider}} available"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (provider, model) (rate(edunova_llm_model_usage_total[5m]))",
+          "legendFormat": "{{provider}}/{{model}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Token Consumption & Reported Cost",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (direction) (rate(edunova_llm_tokens_total[5m]))",
+          "legendFormat": "{{direction}} tokens/s"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (provider, model) (increase(edunova_llm_reported_cost_total[1h]))",
+          "legendFormat": "{{provider}}/{{model}} cost (1h)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Fallbacks, Timeouts & Rate-Limit Failures",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (provider, model) (rate(edunova_llm_fallbacks_total[5m]))",
+          "legendFormat": "Fallback: {{provider}}/{{model}}"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum(rate(edunova_llm_timeouts_total[5m]))",
+          "legendFormat": "Timeouts/s"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (status_code) (rate(edunova_llm_rate_limit_failures_total[5m]))",
+          "legendFormat": "Limit {{status_code}}"
+        }
+      ]
+    }
+  ]
+}

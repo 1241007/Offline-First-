@@ -1,0 +1,83 @@
+{
+  "uid": "edunova-infrastructure",
+  "title": "EduNova — Infrastructure, DB Pool & Workers",
+  "tags": ["edunova", "infrastructure", "postgres", "worker"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Process CPU & Resident Memory",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "rate(process_cpu_seconds_total[1m])",
+          "legendFormat": "CPU cores"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "process_resident_memory_bytes",
+          "legendFormat": "RSS bytes"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Database Pool Utilization & Checked Out",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "edunova_db_pool_utilization",
+          "legendFormat": "Pool Utilization"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "edunova_db_pool_checked_out",
+          "legendFormat": "Checked Out"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "edunova_db_pool_capacity",
+          "legendFormat": "Capacity"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Database Query Latency (P95)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(edunova_db_query_duration_seconds_bucket[5m])))",
+          "legendFormat": "DB Query P95"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Roadmap Worker & Redis Health",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "edunova_roadmap_job_worker_up",
+          "legendFormat": "Roadmap Worker Up"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "edunova_redis_health",
+          "legendFormat": "Redis Healthy"
+        }
+      ]
+    }
+  ]
+}

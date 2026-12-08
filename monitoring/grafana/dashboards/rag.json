@@ -1,0 +1,73 @@
+{
+  "uid": "edunova-rag",
+  "title": "EduNova — Hybrid RAG & Embeddings",
+  "tags": ["edunova", "rag", "e5", "pgvector"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Retrieval & Embedding Latency (P50 / P95)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(edunova_rag_retrieval_duration_seconds_bucket[5m])))",
+          "legendFormat": "Retrieval P95"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(edunova_embedding_duration_seconds_bucket[5m])))",
+          "legendFormat": "Embedding {{provider}} P95"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Evidence Outcome Distribution",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (outcome) (rate(edunova_rag_retrievals_total[5m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Retrieval Result Count Distribution",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(edunova_rag_result_count_bucket[5m])))",
+          "legendFormat": "Median Results"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Empty Retrieval & Error Rates",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum(rate(edunova_rag_empty_results_total[5m]))",
+          "legendFormat": "Empty Retrievals/s"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum(rate(edunova_rag_retrieval_errors_total[5m]))",
+          "legendFormat": "Retrieval Errors/s"
+        }
+      ]
+    }
+  ]
+}

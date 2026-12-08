@@ -628,3 +628,71 @@ async def test_infrastructure_metrics_cover_database_worker_and_optional_redis(
     assert "private-sql-canary" not in exposition
 
 
+
+
+def test_monitoring_provisioning_and_grafana_dashboards():
+    import json
+    from pathlib import Path
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    monitoring_dir = repo_root / "monitoring"
+
+    prometheus_cfg = yaml.safe_load((monitoring_dir / "prometheus.yml").read_text(encoding="utf-8"))
+    scrape_cfg = prometheus_cfg["scrape_configs"][0]
+    assert scrape_cfg["metrics_path"] == "/metrics"
+    assert scrape_cfg["authorization"]["type"] == "Bearer"
+    assert scrape_cfg["authorization"]["credentials_file"] == "/etc/prometheus/secrets/metrics_token"
+    assert "credentials" not in scrape_cfg["authorization"]
+
+    alerts_cfg = yaml.safe_load((monitoring_dir / "alerts.yml").read_text(encoding="utf-8"))
+    assert len(alerts_cfg["groups"]) == 4
+    rule_names = {
+        rule["alert"]
+        for group in alerts_cfg["groups"]
+        for rule in group["rules"]
+    }
+    assert {
+        "EduNovaHighHttpErrorRate",
+        "EduNovaHighHttpLatencyP95",
+        "EduNovaLlmProviderUnavailable",
+        "EduNovaHighLlmFailureRate",
+        "EduNovaRagRetrievalErrors",
+        "EduNovaDbPoolExhaustionRisk",
+        "EduNovaRoadmapWorkerDown",
+        "EduNovaRedisUnhealthy",
+    }.issubset(rule_names)
+
+    ds_cfg = yaml.safe_load(
+        (monitoring_dir / "grafana" / "provisioning" / "datasources" / "prometheus.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert ds_cfg["datasources"][0]["uid"] == "edunova-prometheus"
+
+    dash_prov = yaml.safe_load(
+        (monitoring_dir / "grafana" / "provisioning" / "dashboards" / "dashboards.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert dash_prov["providers"][0]["options"]["path"] == "/var/lib/grafana/dashboards"
+
+    expected_dashboards = {
+        "http.json": ("edunova-http", "edunova_http_requests_total"),
+        "llm.json": ("edunova-llm", "edunova_llm_call_duration_seconds_bucket"),
+        "rag.json": ("edunova-rag", "edunova_rag_retrieval_duration_seconds_bucket"),
+        "infrastructure.json": ("edunova-infrastructure", "edunova_db_pool_utilization"),
+    }
+    dashboards_dir = monitoring_dir / "grafana" / "dashboards"
+    for filename, (expected_uid, expected_metric) in expected_dashboards.items():
+        raw_text = (dashboards_dir / filename).read_text(encoding="utf-8")
+        payload = json.loads(raw_text)
+        assert payload["uid"] == expected_uid
+        exprs = [
+            target["expr"]
+            for panel in payload["panels"]
+            for target in panel.get("targets", [])
+        ]
+        assert any(expected_metric in expr for expr in exprs)
+        for forbidden in ("user_id", "prompt", "Bearer ", "sk-or-v1", "lsv2_"):
+            assert forbidden not in raw_text

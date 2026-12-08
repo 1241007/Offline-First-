@@ -1,0 +1,78 @@
+{
+  "uid": "edunova-http",
+  "title": "EduNova — HTTP & API Performance",
+  "tags": ["edunova", "http", "fastapi"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "HTTP Request Rate by Route",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (route, method) (rate(edunova_http_requests_total[5m]))",
+          "legendFormat": "{{method}} {{route}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "HTTP Latency Quantiles (P50 / P95 / P99)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(edunova_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "P50"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(edunova_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "P95"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(edunova_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "P99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "HTTP Status Distribution & Error Rate",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum by (status) (rate(edunova_http_requests_total[5m]))",
+          "legendFormat": "HTTP {{status}}"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum(rate(edunova_http_errors_total[5m]))",
+          "legendFormat": "Errors/s"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Concurrent In-Progress Requests",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "edunova-prometheus" },
+          "expr": "sum(edunova_http_requests_in_progress)",
+          "legendFormat": "In Progress"
+        }
+      ]
+    }
+  ]
+}
