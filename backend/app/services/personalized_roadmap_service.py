@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.graphs import build_graph_config, run_learning_graph, run_tutor_graph
 from app.models import (
     RoadmapAssessmentSession,
     RoadmapGenerationJob,
@@ -47,12 +48,13 @@ from app.schemas.personalized_roadmap import (
     normalize_roadmap_structure_v1_to_v2,
 )
 from app.schemas.roadmap import RoadmapItemResponse
+from app.observability.langsmith_config import build_trace_metadata
+from app.observability.tracing import safe_trace, safe_update_run
 from app.services.learner_context_assembler import LearnerContextAssembler
 from app.services.adaptive_assessment_engine import (
     AdaptiveAssessmentEngine,
     _normalize_question_signature,
 )
-from app.services.curriculum_composer import CurriculumComposer
 from app.services.roadmap_graph_validator import RoadmapGraphValidator
 from app.services.resource_retrieval_service import ResourceRetrievalService
 from app.services.openrouter_service import openrouter_service
@@ -368,6 +370,40 @@ class PersonalizedRoadmapService:
         self.validator = RoadmapGraphValidator()
         self.resource_service = ResourceRetrievalService()
 
+    async def compose_learning_roadmap(
+        self,
+        *,
+        user_id: str,
+        domain: str,
+        goal: str,
+        starting_level: str,
+        weekly_hours: float,
+        learner_context: Optional[Dict[str, Any]] = None,
+        collected_profile: Optional[Dict[str, Any]] = None,
+        checkpoint_data: Optional[Dict[str, Any]] = None,
+        on_checkpoint: Optional[Any] = None,
+        use_ai: bool = True,
+    ) -> Dict[str, Any]:
+        initial_state = {
+            "domain": domain,
+            "goal": goal,
+            "starting_level": starting_level,
+            "weekly_hours": weekly_hours,
+            "learner_context": learner_context,
+            "collected_profile": collected_profile or {},
+            "checkpoint_data": checkpoint_data or {},
+            "use_ai": use_ai,
+        }
+        config = build_graph_config(
+            {
+                "db": self.db,
+                "user_id": user_id,
+                "resource_service": self.resource_service,
+                "on_checkpoint": on_checkpoint,
+            }
+        )
+        return await run_learning_graph(initial_state, config=config)
+
     async def start_assessment_session(
         self, user_id: str, domain: str = "Python"
     ) -> AssessmentSessionResponse:
@@ -608,18 +644,57 @@ class PersonalizedRoadmapService:
             next_options = ["Generate My Personalized Roadmap"]
             completeness = 100
         else:
-            next_turn = await self.assessment_engine.generate_next_dynamic_turn(
-                domain=domain,
-                collected_profile=collected,
-                messages=messages,
-                readiness=readiness,
-                learner_context=learner_context,
-                goal=session.goal,
-                target_level=session.target_level,
-                weekly_hours=session.weekly_hours,
-                target_timeline=session.target_timeline,
-                quiz_feedback_note=combined_prefix,
-            )
+            async with safe_trace(
+                "EduNova AI Request",
+                run_type="chain",
+                inputs={
+                    "session_id": session_id,
+                    "domain": domain,
+                    "goal": session.goal,
+                    "target_level": session.target_level,
+                },
+                metadata=build_trace_metadata(
+                    user_id=user_id,
+                    surface="roadmap_tutor",
+                    extra={"domain": domain, "session_id": session_id},
+                ),
+            ) as tutor_root:
+                graph_result = await run_tutor_graph(
+                    {
+                        "mode": "assessment_turn",
+                        "domain": domain,
+                        "goal": session.goal,
+                        "target_level": session.target_level,
+                        "weekly_hours": session.weekly_hours,
+                        "target_timeline": session.target_timeline,
+                        "collected_profile": collected,
+                        "messages": messages,
+                        "readiness": readiness,
+                        "learner_context": learner_context,
+                        "quiz_feedback_note": combined_prefix,
+                        "use_ai": True,
+                    },
+                    config=build_graph_config(
+                        {
+                            "db": self.db,
+                            "user_id": user_id,
+                            "assessment_engine": self.assessment_engine,
+                            "resource_service": self.resource_service,
+                        }
+                    ),
+                )
+                next_turn = graph_result["tutor_turn"]
+                next_dim = next_turn.get("dimension") or "goal"
+                diag = next_turn.get("diagnostic_quiz")
+                safe_update_run(
+                    tutor_root,
+                    outputs={
+                        "dimension": next_dim,
+                        "has_quiz": bool(diag),
+                        "used_fallback": bool(graph_result.get("used_fallback")),
+                    },
+                    end=True,
+                )
             next_mentor_text = next_turn["mentor_message"]
             next_dim = next_turn.get("dimension") or "goal"
             next_options = list(next_turn.get("quick_options") or [])

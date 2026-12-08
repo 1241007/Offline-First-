@@ -11,12 +11,14 @@ from typing import Optional, Dict, Any
 from sqlalchemy import select, update, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.graphs import build_graph_config, run_learning_graph
 from app.core.database import get_session_factory
 from app.models import RoadmapGenerationJob, RoadmapAssessmentSession, Roadmap
+from app.observability.langsmith_config import build_trace_metadata
+from app.observability.tracing import safe_trace, safe_update_run
 from app.repositories.roadmap_assessment_repository import RoadmapAssessmentRepository
 from app.repositories.roadmap_repository import RoadmapRepository
 from app.services.learner_context_assembler import LearnerContextAssembler
-from app.services.curriculum_composer import CurriculumComposer
 
 logger = logging.getLogger(__name__)
 
@@ -247,28 +249,78 @@ class RoadmapJobWorker:
                 )
 
             try:
-                await _checkpoint_cb("ANALYZING_CONTEXT", dict(job.checkpoint_data or {}), 10, "Analyzing learner history and skill evidence...")
-                context_assembler = LearnerContextAssembler(db)
-                learner_context = await context_assembler.assemble_context(user_id=user_id, target_domain=domain)
-
                 goal = session.goal or f"Master {domain}"
-                starting_level = session.target_level or learner_context.get("stated_level") or "Beginner"
-                if starting_level not in ("Beginner", "Intermediate", "Advanced", "All Levels"):
-                    starting_level = "Beginner"
                 weekly_hours = float(session.weekly_hours or 6.0)
 
-                composer = CurriculumComposer()
-                roadmap_struct = await composer.compose_curriculum(
-                    domain=domain,
-                    goal=goal,
-                    starting_level=starting_level,
-                    weekly_hours=weekly_hours,
-                    learner_context=learner_context,
-                    collected_profile=collected,
-                    checkpoint_data=dict(job.checkpoint_data or {}),
-                    on_checkpoint=_checkpoint_cb,
-                    use_ai=use_ai,
-                )
+                async with safe_trace(
+                    "EduNova AI Request",
+                    run_type="chain",
+                    inputs={
+                        "job_id": job_id,
+                        "session_id": job.session_id,
+                        "domain": domain,
+                        "goal": goal,
+                        "use_ai": use_ai,
+                    },
+                    metadata=build_trace_metadata(
+                        user_id=user_id,
+                        surface="roadmap_generation",
+                        extra={"job_id": job_id, "domain": domain},
+                    ),
+                ) as job_root:
+                    await _checkpoint_cb(
+                        "ANALYZING_CONTEXT",
+                        dict(job.checkpoint_data or {}),
+                        10,
+                        "Analyzing learner history and skill evidence...",
+                    )
+                    learner_context = await LearnerContextAssembler(db).assemble_context(
+                        user_id=user_id,
+                        target_domain=domain,
+                    )
+                    starting_level = (
+                        session.target_level
+                        or learner_context.get("stated_level")
+                        or "Beginner"
+                    )
+                    if starting_level not in (
+                        "Beginner",
+                        "Intermediate",
+                        "Advanced",
+                        "All Levels",
+                    ):
+                        starting_level = "Beginner"
+                    graph_result = await run_learning_graph(
+                        {
+                            "domain": domain,
+                            "goal": goal,
+                            "starting_level": starting_level,
+                            "weekly_hours": weekly_hours,
+                            "learner_context": learner_context,
+                            "collected_profile": collected,
+                            "checkpoint_data": dict(job.checkpoint_data or {}),
+                            "use_ai": use_ai,
+                        },
+                        config=build_graph_config(
+                            {
+                                "db": db,
+                                "user_id": user_id,
+                                "on_checkpoint": _checkpoint_cb,
+                            }
+                        ),
+                    )
+                    roadmap_struct = graph_result["roadmap_struct"]
+                    trace_metadata = {
+                        "publishable": bool(graph_result.get("publishable")),
+                        "used_fallback": bool(graph_result.get("used_fallback")),
+                        "repair_attempts": int(graph_result.get("repair_attempts") or 0),
+                    }
+                    safe_update_run(
+                        job_root,
+                        outputs=trace_metadata,
+                        metadata=trace_metadata,
+                        end=True,
+                    )
 
                 await _checkpoint_cb("FINALIZING", dict(job.checkpoint_data or {}), 95, "Persisting validated roadmap...")
 
