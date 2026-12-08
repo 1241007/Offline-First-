@@ -19,6 +19,10 @@ from app.observability import otel
 from app.observability.otel import PrivacyFilteringSpanExporter, configure_otel, shutdown_otel
 from app.observability import metrics
 from app.observability.metrics import (
+    DB_POOL_CAPACITY,
+    DB_POOL_CHECKED_OUT,
+    DB_POOL_UTILIZATION,
+    DB_QUERY_DURATION_SECONDS,
     EMBEDDING_CALLS_TOTAL,
     EMBEDDING_ERRORS_TOTAL,
     HTTP_ERRORS_TOTAL,
@@ -33,13 +37,22 @@ from app.observability.metrics import (
     RAG_EMPTY_RESULTS_TOTAL,
     RAG_RETRIEVAL_ERRORS_TOTAL,
     RAG_RETRIEVALS_TOTAL,
+    REDIS_CONFIGURED,
+    REDIS_HEALTH,
+    ROADMAP_WORKER_UP,
     HttpMetricsMiddleware,
     configure_metrics,
+    refresh_infrastructure_metrics,
+    start_redis_health_monitor,
+    stop_redis_health_monitor,
+    update_redis_health,
 )
 from app.observability.tracing import record_llm_call_telemetry
 from app.schemas.rag import AppMode, ChunkResult, EvidenceOutcome, RAGRequestContext, RetrieveResponse
 from app.services.embedding_service import EmbeddingService
 from app.services.supabase_retrieval_service import SupabaseRetrievalService
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 
 @pytest.mark.asyncio
@@ -507,5 +520,111 @@ async def test_embedding_and_retrieval_metrics_use_bounded_outcomes(
         "subject-canary",
     ):
         assert canary not in exposition
+
+
+@pytest.mark.asyncio
+async def test_infrastructure_metrics_cover_database_worker_and_optional_redis(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from app.core import database
+    from app.services.roadmap_job_worker import roadmap_job_worker
+
+    def metric_value(metric, name: str) -> float | None:
+        return next(
+            (sample.value for sample in metric.collect()[0].samples if sample.name == name),
+            None,
+        )
+
+    class Pool:
+        def checkedout(self) -> int:
+            return 3
+
+        def size(self) -> int:
+            return 5
+
+    class WorkerTask:
+        def __init__(self, is_done: bool):
+            self.is_done = is_done
+
+        def done(self) -> bool:
+            return self.is_done
+
+    fake_engine = type(
+        "Engine",
+        (),
+        {"sync_engine": type("SyncEngine", (), {"pool": Pool()})()},
+    )()
+    monkeypatch.setattr(database, "_engine", fake_engine)
+    monkeypatch.setattr(database.settings, "db_max_overflow", 2)
+    database.update_database_pool_metrics()
+    assert metric_value(DB_POOL_CHECKED_OUT, "edunova_db_pool_checked_out") == 3
+    assert metric_value(DB_POOL_CAPACITY, "edunova_db_pool_capacity") == 7
+    assert metric_value(DB_POOL_UTILIZATION, "edunova_db_pool_utilization") == pytest.approx(
+        3 / 7
+    )
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    database.instrument_database_engine(engine)
+    before_query_count = metric_value(
+        DB_QUERY_DURATION_SECONDS,
+        "edunova_db_query_duration_seconds_count",
+    ) or 0
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 'private-query-canary'"))
+            with pytest.raises(Exception):
+                await connection.execute(text("SELECT invalid SQL private-sql-canary"))
+    finally:
+        await engine.dispose()
+    after_query_count = metric_value(
+        DB_QUERY_DURATION_SECONDS,
+        "edunova_db_query_duration_seconds_count",
+    )
+    assert after_query_count == before_query_count + 2
+
+    monkeypatch.setattr(roadmap_job_worker, "_task", WorkerTask(is_done=False))
+    refresh_infrastructure_metrics()
+    assert metric_value(ROADMAP_WORKER_UP, "edunova_roadmap_job_worker_up") == 1
+    monkeypatch.setattr(roadmap_job_worker, "_task", WorkerTask(is_done=True))
+    refresh_infrastructure_metrics()
+    assert metric_value(ROADMAP_WORKER_UP, "edunova_roadmap_job_worker_up") == 0
+
+    monkeypatch.setattr(metrics.settings, "redis_url", None)
+    assert await update_redis_health(storage=object()) is None
+    assert metric_value(REDIS_CONFIGURED, "edunova_redis_configured") == 0
+
+    class HealthyStorage:
+        def check(self) -> bool:
+            return True
+
+    class UnhealthyStorage:
+        def check(self) -> bool:
+            return False
+
+    monkeypatch.setattr(metrics.settings, "redis_url", "redis://127.0.0.1:6379")
+    assert await update_redis_health(storage=HealthyStorage()) is True
+    assert metric_value(REDIS_HEALTH, "edunova_redis_health") == 1
+    assert await update_redis_health(storage=UnhealthyStorage()) is False
+    assert metric_value(REDIS_HEALTH, "edunova_redis_health") == 0
+
+    from app.core.rate_limit import limiter
+
+    class CountingStorage:
+        calls = 0
+
+        def check(self) -> bool:
+            self.calls += 1
+            return True
+
+    counting_storage = CountingStorage()
+    monkeypatch.setattr(limiter, "_storage", counting_storage)
+    start_redis_health_monitor()
+    await asyncio.sleep(0.02)
+    await stop_redis_health_monitor()
+    assert counting_storage.calls >= 1
+
+    exposition = generate_latest(metrics.REGISTRY).decode("utf-8")
+    assert "private-query-canary" not in exposition
+    assert "private-sql-canary" not in exposition
 
 

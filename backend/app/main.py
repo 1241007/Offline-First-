@@ -28,7 +28,11 @@ from app.observability.langsmith_config import (
     is_langsmith_enabled,
 )
 from app.observability.logging_config import configure_logging
-from app.observability.metrics import configure_metrics
+from app.observability.metrics import (
+    configure_metrics,
+    start_redis_health_monitor,
+    stop_redis_health_monitor,
+)
 from app.observability.otel import configure_otel, shutdown_otel
 
 configure_logging()
@@ -73,9 +77,11 @@ async def lifespan(app: FastAPI):
     # Start durable DB-backed personalized roadmap job worker
     from app.services.roadmap_job_worker import roadmap_job_worker
     roadmap_job_worker.start()
+    start_redis_health_monitor()
 
     yield
     try:
+        await stop_redis_health_monitor()
         await roadmap_job_worker.stop()
         from app.services.openrouter_service import openrouter_service
         await openrouter_service.close()

@@ -1,5 +1,6 @@
 """Authenticated Prometheus exposition and bounded HTTP request metrics."""
 
+import asyncio
 import hmac
 import logging
 import math
@@ -9,7 +10,15 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    ProcessCollector,
+    generate_latest,
+)
 
 from app.core.config import settings
 
@@ -127,6 +136,42 @@ RAG_RETRIEVAL_ERRORS_TOTAL = Counter(
     "Hybrid retrievals with an error detail.",
     registry=REGISTRY,
 )
+DB_POOL_CHECKED_OUT = Gauge(
+    "edunova_db_pool_checked_out",
+    "Database connections currently checked out of the pool.",
+    registry=REGISTRY,
+)
+DB_POOL_CAPACITY = Gauge(
+    "edunova_db_pool_capacity",
+    "Configured database connection pool capacity.",
+    registry=REGISTRY,
+)
+DB_POOL_UTILIZATION = Gauge(
+    "edunova_db_pool_utilization",
+    "Fraction of configured database connection pool capacity in use.",
+    registry=REGISTRY,
+)
+DB_QUERY_DURATION_SECONDS = Histogram(
+    "edunova_db_query_duration_seconds",
+    "Database query duration without SQL or parameter labels.",
+    buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+    registry=REGISTRY,
+)
+ROADMAP_WORKER_UP = Gauge(
+    "edunova_roadmap_job_worker_up",
+    "Whether the roadmap job worker task is active.",
+    registry=REGISTRY,
+)
+REDIS_HEALTH = Gauge(
+    "edunova_redis_health",
+    "Whether the configured Redis rate-limit store is reachable.",
+    registry=REGISTRY,
+)
+REDIS_CONFIGURED = Gauge(
+    "edunova_redis_configured",
+    "Whether Redis is configured as the rate-limit store.",
+    registry=REGISTRY,
+)
 HTTP_REQUESTS_TOTAL = Counter(
     "edunova_http_requests",
     "Total HTTP requests handled by EduNova.",
@@ -174,6 +219,9 @@ _EVIDENCE_OUTCOMES = frozenset(
         "CURRICULUM_COVERAGE_INCOMPLETE",
     }
 )
+_redis_health_task: asyncio.Task[None] | None = None
+
+ProcessCollector(registry=REGISTRY)
 
 
 def _provider_label(value: object) -> str:
@@ -315,6 +363,97 @@ def record_retrieval_metrics(
         logger.exception("Failed to record bounded RAG metrics")
 
 
+def record_database_pool_metrics(checked_out: int, capacity: int) -> None:
+    if (
+        isinstance(checked_out, bool)
+        or not isinstance(checked_out, int)
+        or checked_out < 0
+        or isinstance(capacity, bool)
+        or not isinstance(capacity, int)
+        or capacity <= 0
+    ):
+        return
+    DB_POOL_CHECKED_OUT.set(checked_out)
+    DB_POOL_CAPACITY.set(capacity)
+    DB_POOL_UTILIZATION.set(min(1.0, checked_out / capacity))
+
+
+def record_roadmap_worker_status(active: bool) -> None:
+    ROADMAP_WORKER_UP.set(1 if active else 0)
+
+
+def refresh_infrastructure_metrics() -> None:
+    try:
+        from app.core.database import update_database_pool_metrics
+
+        update_database_pool_metrics()
+    except Exception:
+        logger.exception("Failed to refresh database pool metrics")
+
+    try:
+        from app.services.roadmap_job_worker import roadmap_job_worker
+
+        worker_task = roadmap_job_worker._task
+        record_roadmap_worker_status(
+            worker_task is not None and not worker_task.done()
+        )
+    except Exception:
+        logger.exception("Failed to refresh roadmap worker metrics")
+
+
+async def update_redis_health(storage: Any = None) -> bool | None:
+    if not settings.redis_url:
+        REDIS_CONFIGURED.set(0)
+        return None
+    REDIS_CONFIGURED.set(1)
+    try:
+        if storage is None:
+            from app.core.rate_limit import limiter
+
+            storage = getattr(limiter, "_storage", None)
+        check = getattr(storage, "check", None)
+        if not callable(check):
+            raise RuntimeError("Configured rate-limit storage has no health check")
+        healthy = await asyncio.to_thread(check)
+    except Exception:
+        REDIS_HEALTH.set(0)
+        logger.warning("Configured Redis rate-limit storage health check failed", exc_info=True)
+        return False
+
+    is_healthy = healthy is not False
+    REDIS_HEALTH.set(1 if is_healthy else 0)
+    return is_healthy
+
+
+async def _redis_health_loop() -> None:
+    while True:
+        await update_redis_health()
+        await asyncio.sleep(30)
+
+
+def start_redis_health_monitor() -> None:
+    global _redis_health_task
+    if not settings.redis_url:
+        REDIS_CONFIGURED.set(0)
+        return
+    REDIS_CONFIGURED.set(1)
+    if _redis_health_task is None or _redis_health_task.done():
+        _redis_health_task = asyncio.create_task(_redis_health_loop())
+
+
+async def stop_redis_health_monitor() -> None:
+    global _redis_health_task
+    if _redis_health_task is None:
+        return
+    _redis_health_task.cancel()
+    try:
+        await _redis_health_task
+    except asyncio.CancelledError:
+        pass
+    finally:
+        _redis_health_task = None
+
+
 def _method_label(method: object) -> str:
     if not isinstance(method, str):
         return "OTHER"
@@ -401,6 +540,7 @@ def configure_metrics(app: FastAPI) -> None:
         ):
             return Response(status_code=403)
 
+        refresh_infrastructure_metrics()
         return Response(
             content=generate_latest(REGISTRY),
             headers={"Content-Type": CONTENT_TYPE_LATEST},

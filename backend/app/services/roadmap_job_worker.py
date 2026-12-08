@@ -15,6 +15,7 @@ from app.graphs import build_graph_config, run_learning_graph
 from app.core.database import get_session_factory
 from app.models import RoadmapGenerationJob, RoadmapAssessmentSession, Roadmap
 from app.observability.langsmith_config import build_trace_metadata
+from app.observability.metrics import record_roadmap_worker_status
 from app.observability.tracing import safe_trace, safe_update_run
 from app.repositories.roadmap_assessment_repository import RoadmapAssessmentRepository
 from app.repositories.roadmap_repository import RoadmapRepository
@@ -60,6 +61,7 @@ class RoadmapJobWorker:
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self.run_forever(), name=f"roadmap-job-worker-{self.worker_id}")
+            record_roadmap_worker_status(True)
             logger.info("Started durable RoadmapJobWorker (%s)", self.worker_id)
 
     async def stop(self) -> None:
@@ -71,6 +73,7 @@ class RoadmapJobWorker:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        record_roadmap_worker_status(False)
         logger.info("Stopped RoadmapJobWorker (%s)", self.worker_id)
 
     async def run_forever(self) -> None:
