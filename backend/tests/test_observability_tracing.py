@@ -486,6 +486,57 @@ def _find_runs_by_name(runs: list[dict[str, Any]], name: str) -> list[dict[str, 
     return [run for run in runs if run.get("name") == name]
 
 
+def _ancestor_names(
+    runs_by_id: dict[str, dict[str, Any]], run: dict[str, Any]
+) -> list[str]:
+    names: list[str] = []
+    seen_ids = {run["id"]}
+    parent_id = run.get("parent_run_id")
+    while parent_id is not None:
+        assert parent_id in runs_by_id, (
+            f"Broken trace link from {run.get('name')} to parent_run_id={parent_id}"
+        )
+        assert parent_id not in seen_ids, f"Trace cycle found at run_id={parent_id}"
+        seen_ids.add(parent_id)
+        parent = runs_by_id[parent_id]
+        names.append(parent.get("name", ""))
+        parent_id = parent.get("parent_run_id")
+    return names
+
+
+def _assert_descendant_of(
+    runs_by_id: dict[str, dict[str, Any]],
+    child_run: dict[str, Any],
+    ancestor_id: str,
+    *,
+    required_graph_ancestor: Optional[str] = None,
+) -> None:
+    ancestor_names: list[str] = []
+    ancestor_ids: list[str] = []
+    seen_ids = {child_run["id"]}
+    parent_id = child_run.get("parent_run_id")
+    while parent_id is not None:
+        assert parent_id in runs_by_id, (
+            f"Broken trace link from {child_run.get('name')} to parent_run_id={parent_id}"
+        )
+        assert parent_id not in seen_ids, f"Trace cycle found at run_id={parent_id}"
+        seen_ids.add(parent_id)
+        parent = runs_by_id[parent_id]
+        ancestor_ids.append(parent_id)
+        ancestor_names.append(parent.get("name", ""))
+        parent_id = parent.get("parent_run_id")
+
+    assert ancestor_id in ancestor_ids, (
+        f"{child_run.get('name')} is not a descendant of run_id={ancestor_id}"
+    )
+    if required_graph_ancestor is not None:
+        ancestor_position = ancestor_ids.index(ancestor_id)
+        assert required_graph_ancestor in ancestor_names[:ancestor_position], (
+            f"{required_graph_ancestor} is not between {child_run.get('name')} "
+            f"and ancestor run_id={ancestor_id}: {ancestor_names[:ancestor_position]}"
+        )
+
+
 def _collect_all_strings(obj: Any) -> list[str]:
     found: list[str] = []
     if isinstance(obj, str):
@@ -571,6 +622,7 @@ async def test_single_root_trace_and_hierarchical_tree_stream_rag_and_missing(
         assert "POST /runs/batch" in ls_server.request_paths
         runs = ls_server.all_runs()
         root = _assert_valid_trace_hierarchy(runs)
+        by_id = {run["id"]: run for run in runs}
         assert len(ls_server.root_runs()) == 1
         root_meta = root["extra"]["metadata"]
         assert root_meta["correlation_id"] == "cid-rag-sufficient-1"
@@ -593,11 +645,26 @@ async def test_single_root_trace_and_hierarchical_tree_stream_rag_and_missing(
         persistence = _find_runs_by_name(runs, "ChatService.persistence")
         title_gen = _find_runs_by_name(runs, "OpenRouterService.generate_title")
 
+        assert len(_find_runs_by_name(runs, "edunova_chat_graph")) == 1
+        assert len(_find_runs_by_name(runs, "edunova_rag_graph")) == 1
+        assert _find_runs_by_name(runs, "Unnamed") == []
         assert len(ctx_mem) == 1 and ctx_mem[0]["parent_run_id"] == root["id"]
-        assert len(route_q) == 1 and route_q[0]["parent_run_id"] == root["id"]
+        assert len(route_q) == 1
+        _assert_descendant_of(
+            by_id, route_q[0], root["id"], required_graph_ancestor="edunova_chat_graph"
+        )
+        assert "route_and_policy" in _ancestor_names(by_id, route_q[0])
         assert len(det_route) == 1 and det_route[0]["parent_run_id"] == route_q[0]["id"]
-        assert len(qnorm) == 1 and qnorm[0]["parent_run_id"] == root["id"]
-        assert len(retrieve) == 1 and retrieve[0]["parent_run_id"] == root["id"]
+        assert len(qnorm) == 1
+        _assert_descendant_of(
+            by_id, qnorm[0], root["id"], required_graph_ancestor="edunova_rag_graph"
+        )
+        assert "normalize_query" in _ancestor_names(by_id, qnorm[0])
+        assert len(retrieve) == 1
+        _assert_descendant_of(
+            by_id, retrieve[0], root["id"], required_graph_ancestor="edunova_rag_graph"
+        )
+        assert "retrieve_evidence" in _ancestor_names(by_id, retrieve[0])
         assert len(embed_runs) == 2  # EmbeddingService.embed_query -> LocalE5EmbeddingService.embed_query
         embed_parent_ids = {e["parent_run_id"] for e in embed_runs}
         assert retrieve[0]["id"] in embed_parent_ids
@@ -606,8 +673,16 @@ async def test_single_root_trace_and_hierarchical_tree_stream_rag_and_missing(
         assert inner_embed["extra"]["metadata"]["provider"] == "local_e5"
         assert len(sql_search) == 1 and sql_search[0]["parent_run_id"] == retrieve[0]["id"]
         assert len(rrf_assess) == 1 and rrf_assess[0]["parent_run_id"] == retrieve[0]["id"]
-        assert len(ctx_build) == 1 and ctx_build[0]["parent_run_id"] == root["id"]
-        assert len(llm_stream) == 1 and llm_stream[0]["parent_run_id"] == root["id"]
+        assert len(ctx_build) == 1
+        _assert_descendant_of(
+            by_id, ctx_build[0], root["id"], required_graph_ancestor="edunova_rag_graph"
+        )
+        assert "construct_rag_context" in _ancestor_names(by_id, ctx_build[0])
+        assert len(llm_stream) == 1
+        _assert_descendant_of(
+            by_id, llm_stream[0], root["id"], required_graph_ancestor="edunova_chat_graph"
+        )
+        assert "generate_response" in _ancestor_names(by_id, llm_stream[0])
         assert len(persistence) == 1 and persistence[0]["parent_run_id"] == root["id"]
         assert len(title_gen) == 1 and title_gen[0]["parent_run_id"] == persistence[0]["id"]
 
@@ -694,6 +769,7 @@ async def test_single_root_trace_chat_send_message_and_retrieve_endpoint(
         _flush_active_client()
         send_runs = ls_server.all_runs()
         send_root = _assert_valid_trace_hierarchy(send_runs)
+        send_by_id = {run["id"]: run for run in send_runs}
         assert send_root["extra"]["metadata"]["correlation_id"] == "cid-chat-send-1"
         assert send_root["extra"]["metadata"]["surface"] == "chat_send"
         assert send_root["extra"]["metadata"]["usage_metadata"]["total_tokens"] == 23
@@ -705,8 +781,22 @@ async def test_single_root_trace_chat_send_message_and_retrieve_endpoint(
         title_gen = _find_runs_by_name(send_runs, "OpenRouterService.generate_title")
 
         assert len(ctx_mem) == 1 and ctx_mem[0]["parent_run_id"] == send_root["id"]
-        assert len(policy) == 1 and policy[0]["parent_run_id"] == send_root["id"]
-        assert len(llm_sync) == 1 and llm_sync[0]["parent_run_id"] == send_root["id"]
+        assert len(policy) == 1
+        _assert_descendant_of(
+            send_by_id,
+            policy[0],
+            send_root["id"],
+            required_graph_ancestor="edunova_chat_graph",
+        )
+        assert "route_and_policy" in _ancestor_names(send_by_id, policy[0])
+        assert len(llm_sync) == 1
+        _assert_descendant_of(
+            send_by_id,
+            llm_sync[0],
+            send_root["id"],
+            required_graph_ancestor="edunova_chat_graph",
+        )
+        assert "generate_response" in _ancestor_names(send_by_id, llm_sync[0])
         assert len(persistence) == 1 and persistence[0]["parent_run_id"] == send_root["id"]
         assert len(title_gen) == 1 and title_gen[0]["parent_run_id"] == persistence[0]["id"]
 
