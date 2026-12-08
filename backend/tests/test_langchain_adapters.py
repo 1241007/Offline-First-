@@ -1166,6 +1166,20 @@ async def test_langsmith_prevents_bare_auto_attach_deduplicates_spans_and_redact
         assert len(ret_runs) == 1
         assert ret_runs[0]["run_type"] == "retriever"
         assert _find_runs_by_name(runs, "SupabaseRetrievalService.retrieve") == []
+        assert _find_runs_by_name(runs, "embed_query") == []
+
+        assert roots[0].get("extra", {}).get("metadata", {}).get("provider") != "local_e5"
+        assert (
+            roots[0].get("extra", {}).get("metadata", {}).get("model")
+            != "intfloat/multilingual-e5-small"
+        )
+        assert ret_runs[0].get("extra", {}).get("metadata", {}).get("provider") != "local_e5"
+        assert llm_runs[0].get("extra", {}).get("metadata", {}).get("provider") != "local_e5"
+        assert llm_runs[0].get("extra", {}).get("metadata", {}).get("ls_provider") == "openrouter"
+        assert (
+            llm_runs[0].get("extra", {}).get("metadata", {}).get("model")
+            != "intfloat/multilingual-e5-small"
+        )
 
         # Part C: LANGSMITH_CAPTURE_CONTENT=False redacts Document.page_content, prompt, and LLM response
         ls_server.clear()
@@ -1228,7 +1242,21 @@ async def test_langsmith_prevents_bare_auto_attach_deduplicates_spans_and_redact
         assert doc_outputs["evidence_outcome"] == "SUFFICIENT"
         assert doc_outputs["normalized_score"] == pytest.approx(1.0)
 
+        priv_roots = [r for r in priv_runs if not r.get("parent_run_id")]
+        assert len(priv_roots) == 1
+        assert priv_roots[0].get("extra", {}).get("metadata", {}).get("provider") != "local_e5"
+        assert (
+            priv_roots[0].get("extra", {}).get("metadata", {}).get("model")
+            != "intfloat/multilingual-e5-small"
+        )
+
         priv_llm = _find_runs_by_name(priv_runs, "EduNovaChatModel")[0]
+        assert priv_llm.get("extra", {}).get("metadata", {}).get("provider") != "local_e5"
+        assert priv_llm.get("extra", {}).get("metadata", {}).get("ls_provider") == "openrouter"
+        assert (
+            priv_llm.get("extra", {}).get("metadata", {}).get("model")
+            != "intfloat/multilingual-e5-small"
+        )
         assert priv_llm["extra"]["metadata"]["usage_metadata"]["input_tokens"] == 21
         assert priv_llm["extra"]["metadata"]["usage_metadata"]["output_tokens"] == 9
         assert priv_llm["extra"]["metadata"]["usage_metadata"]["total_tokens"] == 30
@@ -1479,6 +1507,41 @@ async def test_langsmith_error_payload_redacts_secrets_and_pii(
         assert secret_jwt not in joined
         assert bearer_secret not in joined
         assert secret_phone not in joined
+
+
+@pytest.mark.asyncio
+async def test_local_e5_direct_calls_record_metadata_when_unsuppressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(local_e5_service, "ensure_quantized_model_cached", lambda *a, **kw: True)
+    monkeypatch.setattr(local_e5_service, "_run_inference", compute_deterministic_vector)
+
+    with _recording_langsmith_server() as ls_server:
+        _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=False)
+
+        async with safe_trace("Direct LocalE5 Request", correlation_id="cid-local-e5-direct-1"):
+            await local_e5_service.embed_query("Explain chemical reactions")
+            await local_e5_service.embed_passage("Chemical reactions rearrange atoms")
+            await local_e5_service.embed_passages_batch(["Passage A", "Passage B"])
+
+        _flush_active_client()
+        runs = ls_server.all_runs()
+        roots = [r for r in runs if not r.get("parent_run_id")]
+        assert len(roots) == 1
+        assert roots[0].get("extra", {}).get("metadata", {}).get("provider") != "local_e5"
+
+        q_runs = _find_runs_by_name(runs, "embed_query")
+        p_runs = _find_runs_by_name(runs, "embed_passage")
+        b_runs = _find_runs_by_name(runs, "embed_passages_batch")
+        assert len(q_runs) == 1
+        assert len(p_runs) == 3  # 1 direct embed_passage + 2 from embed_passages_batch
+        assert len(b_runs) == 1
+
+        assert q_runs[0]["extra"]["metadata"]["provider"] == "local_e5"
+        assert q_runs[0]["extra"]["metadata"]["model"] == "intfloat/multilingual-e5-small"
+        assert p_runs[0]["extra"]["metadata"]["provider"] == "local_e5"
+        assert b_runs[0]["extra"]["metadata"]["provider"] == "local_e5"
+        assert b_runs[0]["extra"]["metadata"]["batch_size"] == 2
 
 
 # ── 6. Refactored service tests ──
