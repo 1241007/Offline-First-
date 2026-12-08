@@ -2,13 +2,16 @@
 
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
-- **Phase**: 4 (LangGraph Integration)
-- **Task**: Phase 4 complete (Plans 4.1–4.6)
-- **Status**: Independently verified and committed; ready for Phase 5 planning
+- **Phase**: 5 (Production Monitoring)
+- **Task**: Plan 5.1 complete; Plan 5.2 is next
+- **Status**: Wave 1 verified and committed; Phase 5 remains in progress
 
 ## Last Session Summary
 Phase 3 (LangChain Integration) completed and verified (`13/13` must-haves passed).
-Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` after 2 iterations).
+Phase 4 completed and independently verified (`18/18` must-haves passed), committed as
+`26d7023`. Phase 5 research and four sequential plans are complete; plan-checker review
+found full requirement coverage, valid dependencies, and no blocking issues. Phase 5
+Plan 5.1 is implemented and verified.
 
 ## Completed Phases
 - **Phase 0 — Architecture Audit & Specification**: Complete ([ARCHITECTURE_AUDIT.md](file:///e:/Offline%20First/.gsd/ARCHITECTURE_AUDIT.md), [SPEC.md](file:///e:/Offline%20First/.gsd/SPEC.md)).
@@ -16,13 +19,35 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 - **Phase 2 — LLM & RAG Instrumentation**: Complete ([2-VERIFICATION.md](file:///e:/Offline%20First/.gsd/phases/2/2-VERIFICATION.md)).
 - **Phase 3 — LangChain Integration**: Complete ([3-VERIFICATION.md](file:///e:/Offline%20First/.gsd/phases/3/3-VERIFICATION.md)).
 
-## Phase 4 Plans Ready
+## Phase 4 Plan History
 - [4-1-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-1-PLAN.md) (Wave 1): Pin LangGraph, configure recursion_limit, harden state redaction, and define TypedDict graph states
 - [4-2-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-2-PLAN.md) (Wave 2): Build stateful RAG and Educational Chat LangGraph workflows with custom SSE streaming
 - [4-3-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-3-PLAN.md) (Wave 2): Build bounded Tutor and Learning/Planning LangGraph workflows with tool/repair loops
 - [4-4-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-4-PLAN.md) (Wave 3): Wire ChatService, PersonalizedRoadmapService, and RoadmapJobWorker to graphs and update trace assertions
 - [4-5-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-5-PLAN.md) (Wave 4): Add comprehensive LangGraph workflow tests and run full Phase 4 regression suite
 - [4-6-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-6-PLAN.md) (Gap closure): Verify declared backend dependencies and regressions in an isolated environment
+
+## Phase 5 Plans Ready
+- [RESEARCH.md](file:///e:/Offline%20First/.gsd/phases/5/RESEARCH.md): Existing lifecycle, telemetry boundaries, dependency compatibility, privacy constraints, and monitoring design decisions
+- [5-1-PLAN.md](file:///e:/Offline%20First/.gsd/phases/5/5-1-PLAN.md) (Wave 1): Pin dependencies and implement fail-open FastAPI/HTTPX OpenTelemetry
+- [5-2-PLAN.md](file:///e:/Offline%20First/.gsd/phases/5/5-2-PLAN.md) (Wave 2): Add bounded HTTP metrics and fail-closed authenticated `/metrics`
+- [5-3-PLAN.md](file:///e:/Offline%20First/.gsd/phases/5/5-3-PLAN.md) (Wave 3): Instrument LLM, embedding, RAG, database, process, Redis, and worker metrics
+- [5-4-PLAN.md](file:///e:/Offline%20First/.gsd/phases/5/5-4-PLAN.md) (Wave 4): Add Prometheus/Grafana provisioning, dashboards, alerts, and regression verification
+
+## Phase 5 Wave 1 Summary
+
+**Objective:** Pin and validate monitoring dependencies, then establish privacy-safe,
+fail-open FastAPI/HTTPX OpenTelemetry instrumentation.
+
+**Changes:** Plan 5.1 completed in commits `4206a82` and `110d7bd`. See
+[5-1-SUMMARY.md](file:///e:/Offline%20First/.gsd/phases/5/5-1-SUMMARY.md).
+
+**Verification:** A clean isolated environment passed `pip check` with the Phase 4
+compatibility constraints. OTel/correlation tests passed (3), observability foundation
+tests passed (15), and observability tracing tests passed (7).
+
+**Risks/Debt:** OTel export remains disabled unless an OTLP endpoint is configured.
+Phase 5 metrics and Grafana/Prometheus provisioning remain unimplemented.
 
 ## Wave 1 Summary
 
@@ -73,4 +98,5 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 **Gap closure:** Plan 4.6 records the environment-only conflict resolution. `langchain-community` and `langchain-postgres` are absent from EduNova's declared backend set; the shared interpreter was left unmodified.
 
 ## Next Steps
-1. Start Phase 5 planning (`/plan 5`) as a separate plan/execute cycle.
+1. Execute Plan 5.2 (protected Prometheus endpoint and HTTP metrics), then Plans 5.3 and 5.4 in dependency order.
+2. Independently verify all Phase 5 must-haves, update roadmap/state to Complete, and commit the phase closure.

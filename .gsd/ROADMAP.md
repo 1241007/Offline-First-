@@ -13,7 +13,7 @@
 | **Phase 2** | LLM & RAG Instrumentation | Instrument `OpenRouterService` (sync, stream, fallback, tokens), `RoutingService`, `EmbeddingService`, `SupabaseRetrievalService`, and SSE streams | **Complete** |
 | **Phase 3** | LangChain Integration | Introduce `langchain-core` / `langchain-openai` model adapters, standardized prompt templates, structured outputs, `SupabaseRetriever`, and tools | **Complete** |
 | **Phase 4** | LangGraph Integration | Implement stateful LangGraph workflows (Educational Chat, RAG, Tutor, Learning/Roadmap) preserving auth, persistence, and SSE contracts | **Complete** |
-| **Phase 5** | Production Monitoring | OpenTelemetry tracing, bounded-cardinality Prometheus metrics (`/metrics` with auth), Prometheus/Grafana provisioning, alert rules | **Not Started** |
+| **Phase 5** | Production Monitoring | OpenTelemetry tracing, bounded-cardinality Prometheus metrics (`/metrics` with auth), Prometheus/Grafana provisioning, alert rules | **Planned** |
 | **Phase 6** | Evaluation & Production Readiness | LangSmith datasets & evaluators, latency overhead benchmark, privacy/redaction verification, operational & deployment docs | **Not Started** |
 
 ---
@@ -58,6 +58,7 @@
   - `backend/app/observability/otel.py`, `backend/app/observability/metrics.py`.
   - `monitoring/prometheus.yml`, `monitoring/alerts.yml`, `monitoring/grafana/provisioning/*`, `monitoring/grafana/dashboards/*`.
   - Metrics auth, cardinality, and OTel correlation tests (`backend/tests/test_production_monitoring.py`).
+- **Execution plans**: [5-1](./phases/5/5-1-PLAN.md) (OTel foundation), [5-2](./phases/5/5-2-PLAN.md) (protected HTTP metrics), [5-3](./phases/5/5-3-PLAN.md) (LLM/RAG/infrastructure metrics), and [5-4](./phases/5/5-4-PLAN.md) (provisioning and regression verification).
 
 ### Phase 6: Evaluation & Production Readiness
 - **Objective**: Connect existing RAG/generation evals to LangSmith datasets & evaluators, benchmark observability overhead, verify privacy/redaction end-to-end, and finalize operational documentation.
