@@ -3,8 +3,8 @@
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
 - **Phase**: 4 (LangGraph Integration)
-- **Task**: Plan 4.5 complete (Wave 4)
-- **Status**: Regression tests passed; independent Phase 4 verification pending
+- **Task**: Phase 4 complete (Plans 4.1–4.6)
+- **Status**: Independently verified and committed; ready for Phase 5 planning
 
 ## Last Session Summary
 Phase 3 (LangChain Integration) completed and verified (`13/13` must-haves passed).
@@ -22,6 +22,7 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 - [4-3-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-3-PLAN.md) (Wave 2): Build bounded Tutor and Learning/Planning LangGraph workflows with tool/repair loops
 - [4-4-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-4-PLAN.md) (Wave 3): Wire ChatService, PersonalizedRoadmapService, and RoadmapJobWorker to graphs and update trace assertions
 - [4-5-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-5-PLAN.md) (Wave 4): Add comprehensive LangGraph workflow tests and run full Phase 4 regression suite
+- [4-6-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-6-PLAN.md) (Gap closure): Verify declared backend dependencies and regressions in an isolated environment
 
 ## Wave 1 Summary
 
@@ -61,7 +62,15 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 
 **Verification:** Regression groups passed with 129, 48, and 67 tests. Android source scan found no LangChain/LangGraph/LangSmith references, and no Android files changed.
 
-**Risks/Debt:** `pip check` reports environment-wide conflicts for pre-existing pinned requirements (`asyncpg==0.29.0`, `pydantic-settings==2.5.2`) against optional installed `langchain-postgres` and `langchain-community`, plus unrelated packages. Installed packages were not changed; independent verification must assess this against the finalized SPEC and dependency requirements.
+**Risks/Debt:** The shared Python interpreter still has unrelated and optional-package conflicts. Independent verification confirmed the declared backend requirements in a clean, system-site-packages-disabled environment; shared packages and backend dependency pins were not changed.
+
+## Phase 4 Verification
+
+**Result:** Complete — [4-VERIFICATION.md](file:///e:/Offline%20First/.gsd/phases/4/4-VERIFICATION.md) passed with `18/18` must-haves verified.
+
+**Evidence:** The isolated declared-backend environment passed `pip check`. All 244 selected Phase 4 regression tests passed across three groups (129, 48, 67). Android `app/` and `adapters/` remained unchanged and free of LangChain/LangGraph/LangSmith references.
+
+**Gap closure:** Plan 4.6 records the environment-only conflict resolution. `langchain-community` and `langchain-postgres` are absent from EduNova's declared backend set; the shared interpreter was left unmodified.
 
 ## Next Steps
-1. Run independent Phase 4 verification against `.gsd/SPEC.md`, `.gsd/ROADMAP.md`, and the repository state.
+1. Start Phase 5 planning (`/plan 5`) as a separate plan/execute cycle.

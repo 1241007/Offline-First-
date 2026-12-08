@@ -12,7 +12,7 @@
 | **Phase 1** | Observability Foundation | LangSmith SDK, Pydantic settings, `.env.example`, telemetry redaction, correlation ID propagation, structured logging, safe lifespan flush | **Complete** |
 | **Phase 2** | LLM & RAG Instrumentation | Instrument `OpenRouterService` (sync, stream, fallback, tokens), `RoutingService`, `EmbeddingService`, `SupabaseRetrievalService`, and SSE streams | **Complete** |
 | **Phase 3** | LangChain Integration | Introduce `langchain-core` / `langchain-openai` model adapters, standardized prompt templates, structured outputs, `SupabaseRetriever`, and tools | **Complete** |
-| **Phase 4** | LangGraph Integration | Implement stateful LangGraph workflows (Educational Chat, RAG, Tutor, Learning/Roadmap) preserving auth, persistence, and SSE contracts | **In Progress** |
+| **Phase 4** | LangGraph Integration | Implement stateful LangGraph workflows (Educational Chat, RAG, Tutor, Learning/Roadmap) preserving auth, persistence, and SSE contracts | **Complete** |
 | **Phase 5** | Production Monitoring | OpenTelemetry tracing, bounded-cardinality Prometheus metrics (`/metrics` with auth), Prometheus/Grafana provisioning, alert rules | **Not Started** |
 | **Phase 6** | Evaluation & Production Readiness | LangSmith datasets & evaluators, latency overhead benchmark, privacy/redaction verification, operational & deployment docs | **Not Started** |
 
@@ -50,6 +50,7 @@
   - `backend/app/graphs/state.py`, `chat_graph.py`, `rag_graph.py`, `tutor_graph.py`, `learning_graph.py`.
   - `ChatService` & `PersonalizedRoadmapService` wired to LangGraph workflows.
   - Graph routing, fallback, recursion limit, and SSE contract tests (`backend/tests/test_langgraph_workflows.py`).
+- **Verification**: Complete — [4-VERIFICATION.md](./phases/4/4-VERIFICATION.md), `18/18` must-haves passed; all 244 selected regression tests passed in the isolated backend environment.
 
 ### Phase 5: Production Monitoring
 - **Objective**: Add OpenTelemetry distributed tracing, authenticated Prometheus `/metrics` with bounded-cardinality labels, and Grafana dashboard/alert provisioning.
