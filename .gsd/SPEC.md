@@ -54,3 +54,4 @@ Introduce a standardized, observable, and production-ready AI orchestration and 
 7. Application operates normally when LangSmith is disabled or unreachable.
 8. All existing RAG, routing, and Android offline tests pass; new automated tests cover LangSmith, redaction, LangGraph, LangChain adapters, and metrics auth/cardinality.
 9. Prometheus metrics, Grafana dashboards, deployment env vars (`.env.example`), and performance overhead benchmarks are documented and verified.
+ 

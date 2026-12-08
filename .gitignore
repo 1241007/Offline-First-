@@ -288,6 +288,7 @@ screen_*.png
 .cache/
 hf_cache/
 .huggingface/
+.gsd/SPEC.md
 
 # ============================================
 # Syllabus Sources & Raw Textbook Corpora
