@@ -12,6 +12,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
+from enum import Enum
 from typing import Any, Optional
 
 _DEFAULT_PSEUDONYM_SALT = "edunova-telemetry-pseudonym-salt"
@@ -70,11 +71,15 @@ ID_KEYS: frozenset[str] = frozenset({
 CONTENT_KEYS: frozenset[str] = frozenset({
     "content",
     "prompt",
+    "prompts",
+    "prompt_value",
+    "formatted_messages",
     "messages",
     "history",
     "conversation_history",
     "memory_context",
     "document_text",
+    "page_content",
     "system_prompt",
     "user_message",
     "assistant_message",
@@ -92,6 +97,27 @@ CONTENT_KEYS: frozenset[str] = frozenset({
     "chunk",
     "grounded_context",
     "combined_memory",
+    "question",
+    "goal",
+    "student_answer",
+    "answer",
+    "transcript",
+    "user_ctx",
+    "user_prompt",
+    "sys_prompt",
+    "repair_prompt",
+    "enrich_prompt",
+    "learner_context",
+    "collected_profile",
+    "current_prompt",
+    "message_text",
+    "context",
+    "input",
+    "tool_input",
+    "tool_output",
+    "observation",
+    "mentor_message",
+    "diagnostic_quiz",
 })
 
 # Compiled regex patterns for secret and PII masking in arbitrary strings.
@@ -183,9 +209,26 @@ def _is_sensitive_key(key_lower: str) -> bool:
     return key_lower in SENSITIVE_KEYS or key_lower.endswith(_SENSITIVE_KEY_SUFFIXES)
 
 
-def redact_payload(data: Any, capture_content: bool = False) -> Any:
-    """Recursively sanitize dicts/lists/strings without mutating caller-owned objects."""
-    if data is None or isinstance(data, (bool, int, float)):
+def redact_payload(data: Any, capture_content: bool = False, *, _depth: int = 0) -> Any:
+    """Recursively sanitize dicts/lists/strings/models without mutating caller-owned objects."""
+    if data is None:
+        return None
+
+    if _depth > 16:
+        if isinstance(data, (bool, int, float)):
+            return data
+        if isinstance(data, str):
+            return redact_secrets(data)
+        if isinstance(data, (bytes, bytearray)):
+            return f"[REDACTED bytes len={len(data)}]"
+        return "[REDACTED depth_limit]"
+
+    if isinstance(data, Enum):
+        return redact_payload(
+            data.value, capture_content=capture_content, _depth=_depth + 1
+        )
+
+    if isinstance(data, (bool, int, float)):
         return data
 
     if isinstance(data, str):
@@ -193,6 +236,17 @@ def redact_payload(data: Any, capture_content: bool = False) -> Any:
 
     if isinstance(data, (bytes, bytearray)):
         return f"[REDACTED bytes len={len(data)}]"
+
+    if not isinstance(data, (Mapping, list, tuple, set)):
+        model_dump = getattr(data, "model_dump", None)
+        if callable(model_dump):
+            try:
+                dumped = model_dump(mode="json")
+            except Exception:
+                return data
+            return redact_payload(
+                dumped, capture_content=capture_content, _depth=_depth + 1
+            )
 
     if isinstance(data, Mapping):
         sanitized_dict: dict[Any, Any] = {}
@@ -210,19 +264,26 @@ def redact_payload(data: Any, capture_content: bool = False) -> Any:
                 )
             else:
                 sanitized_dict[key] = redact_payload(
-                    value, capture_content=capture_content
+                    value, capture_content=capture_content, _depth=_depth + 1
                 )
         return sanitized_dict
 
     if isinstance(data, list):
-        return [redact_payload(item, capture_content=capture_content) for item in data]
+        return [
+            redact_payload(item, capture_content=capture_content, _depth=_depth + 1)
+            for item in data
+        ]
 
     if isinstance(data, tuple):
         return tuple(
-            redact_payload(item, capture_content=capture_content) for item in data
+            redact_payload(item, capture_content=capture_content, _depth=_depth + 1)
+            for item in data
         )
 
     if isinstance(data, set):
-        return {redact_payload(item, capture_content=capture_content) for item in data}
+        return {
+            redact_payload(item, capture_content=capture_content, _depth=_depth + 1)
+            for item in data
+        }
 
     return data

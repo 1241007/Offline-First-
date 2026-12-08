@@ -57,6 +57,8 @@ def _redact_run_dict(payload: Any) -> dict[str, Any]:
     sanitized = redact_payload(payload, capture_content=capture)
     if isinstance(sanitized, dict):
         return sanitized
+    if isinstance(sanitized, Mapping):
+        return dict(sanitized)
     return {"value": sanitized}
 
 
