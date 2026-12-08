@@ -4,10 +4,22 @@ import asyncio
 import json
 import logging
 import math
-import re
 from collections import defaultdict, deque
 from typing import Dict, Any, List, Optional, Tuple, Callable, Awaitable
 
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.ai.models import EduNovaChatModel, extract_json_any
+from app.ai.prompts import (
+    CURRICULUM_BLUEPRINT_PROMPT,
+    CURRICULUM_NODE_ENRICHMENT_PROMPT,
+    CURRICULUM_REPAIR_PROMPT,
+)
+from app.observability.tracing import (
+    safe_traceable,
+    traceable_redact_inputs,
+    traceable_redact_outputs,
+)
 from app.services.openrouter_service import openrouter_service
 from app.services.resource_retrieval_service import ResourceRetrievalService
 from app.services.roadmap_graph_validator import RoadmapGraphValidator
@@ -16,28 +28,48 @@ from app.services.curriculum_coverage_evaluator import classify_objective_scope
 logger = logging.getLogger(__name__)
 
 
+class CurriculumBlueprintOutput(BaseModel):
+    """Structured output schema for Stage 1 curriculum blueprint generation."""
+
+    model_config = ConfigDict(extra="allow")
+
+    nodes: list[dict[str, Any]]
+    edges: list[dict[str, Any]] = Field(default_factory=list)
+    phases: list[dict[str, Any]] = Field(default_factory=list)
+
+    @field_validator("edges", "phases", mode="before")
+    @classmethod
+    def _coerce_optional_lists(cls, value: Any) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        return list(value)
+
+
+class EnrichedNodesBatchOutput(BaseModel):
+    """Structured output schema for Stage 2 batched node metadata enrichment."""
+
+    model_config = ConfigDict(extra="allow")
+
+    nodes: list[dict[str, Any]] = Field(default_factory=list)
+
+    @field_validator("nodes", mode="before")
+    @classmethod
+    def _coerce_nodes(cls, value: Any) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        return list(value)
+
+
+class RepairedRoadmapOutput(BaseModel):
+    """Structured output schema for Stage 4 canonical roadmap structural repair."""
+
+    model_config = ConfigDict(extra="allow")
+
+    nodes: list[dict[str, Any]]
+
+
 def _extract_json_any(raw_text: str) -> Optional[Any]:
-    text = (raw_text or "").strip()
-    if not text:
-        return None
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-    try:
-        return json.loads(text)
-    except Exception:
-        pass
-    match = re.search(r"(\{.*\})", text, re.DOTALL)
-    if match:
-        try:
-            return json.loads(match.group(1))
-        except Exception:
-            pass
-    return None
+    return extract_json_any(raw_text)
 
 
 def compute_workload_and_schedule(
@@ -712,6 +744,12 @@ class CurriculumComposer:
             return "python"
         return "other"
 
+    @safe_traceable(
+        name="CurriculumComposer.compose_curriculum",
+        run_type="chain",
+        process_inputs=traceable_redact_inputs,
+        process_outputs=traceable_redact_outputs,
+    )
     async def compose_curriculum(
         self,
         domain: str,
@@ -796,28 +834,31 @@ class CurriculumComposer:
             if on_checkpoint:
                 await on_checkpoint("BUILDING_BLUEPRINT", cp, 25, "Designing roadmap.sh-style curriculum architecture...")
 
-            sys_prompt = (
-                "You are EduNova's Principal Curriculum Architect. Design a canonical DAG roadmap JSON.\n"
-                "Rules:\n"
-                f"1. Scale appropriately ({target_nodes_hint}). Cover Foundations, Core Concepts, Ecosystem (with alternative branches), Intermediate/Advanced, Practical Exercises, Projects, Production Engineering, Specializations, and Career/Mastery Milestones.\n"
-                "2. Maintain ONE canonical `nodes` array (`nodeType`: topic|subtopic|project|checkpoint|career_milestone). Subtopics reference `parentTopicId` ONLY (do NOT include `subtopicIds`).\n"
-                "3. Maintain ONE canonical `edges` array (`fromNodeId` = prerequisite, `toNodeId` = dependent, `relationshipType`: prerequisite|recommended_next|alternative_branch|optional_specialization|project_milestone). Do NOT put prerequisite lists on nodes.\n"
-                "4. `phases` reference `nodeIds` only.\n"
-                "5. Return ONLY valid JSON with keys: title, category, learningOutcomes, phases, nodes, edges, capstoneProject, nextAction."
-            )
-            user_prompt = (
-                f"Domain: {domain}\nGoal: {goal}\nLevel: {starting_level}\nWeekly Hours: {weekly_hours}\n"
-                f"Verified Mastered Skills (eligible to skip beginner nodes): {mastered_skills}\n"
-                f"Weak / Revision Focus Areas: {weak_skills}\n"
-                f"Course History (moderate signal only): {[c['skill'] for c in learner_context.get('course_completion_evidence', [])]}\n"
-                f"Generate the complete canonical blueprint JSON."
-            )
-            raw_bp = await openrouter_service.generate_response(
-                messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
-                max_tokens=8192,
+            blueprint_llm = EduNovaChatModel(
                 temperature=0.1,
+                max_tokens=8192,
+            ).with_structured_output(
+                CurriculumBlueprintOutput,
+                include_raw=True,
+                inject_schema_instruction=False,
             )
-            blueprint = _extract_json_any(raw_bp)
+            bp_result = await (CURRICULUM_BLUEPRINT_PROMPT | blueprint_llm).ainvoke(
+                {
+                    "target_nodes_hint": target_nodes_hint,
+                    "domain": domain,
+                    "goal": goal,
+                    "starting_level": starting_level,
+                    "weekly_hours": weekly_hours,
+                    "mastered_skills": mastered_skills,
+                    "weak_skills": weak_skills,
+                    "course_history": [
+                        c["skill"]
+                        for c in learner_context.get("course_completion_evidence", [])
+                    ],
+                }
+            )
+            bp_model = bp_result.get("parsed") if isinstance(bp_result, dict) else None
+            blueprint = bp_model.model_dump() if bp_model is not None else None
             if not isinstance(blueprint, dict) or not blueprint.get("nodes"):
                 return None
             cp["blueprint"] = blueprint
@@ -831,28 +872,36 @@ class CurriculumComposer:
         # Stage 2: Batched Node Enrichment (idempotent per batch index)
         enriched_batches: Dict[str, List[Dict[str, Any]]] = dict(cp.get("enriched_batches") or {})
         batch_size = 15
+        enrichment_llm = EduNovaChatModel(
+            temperature=0.1,
+            max_tokens=4096,
+        ).with_structured_output(
+            EnrichedNodesBatchOutput,
+            include_raw=True,
+            inject_schema_instruction=False,
+        )
+        enrichment_chain = CURRICULUM_NODE_ENRICHMENT_PROMPT | enrichment_llm
         for b_idx in range(0, len(nodes), batch_size):
             b_key = str(b_idx)
             if b_key in enriched_batches:
                 continue
             batch = nodes[b_idx:b_idx + batch_size]
             try:
-                enrich_prompt = (
-                    "Enrich each node in the JSON list with concise educational metadata matching its `nodeType`:\n"
-                    "- topic: description, whyItMatters, learningObjectives (2-3), practicalExercises (1-2), assessmentCriteria\n"
-                    "- subtopic: description, learningObjectives (1-2)\n"
-                    "- project: description, learningObjectives (2), deliverables (2)\n"
-                    "- checkpoint: description, assessmentCriteria, passingCriteria\n"
-                    "- career_milestone: description, actionItems (2), deliverables (1-2)\n"
-                    "Preserve exact `id` and `nodeType`. Return JSON {\"nodes\": [...]}.\n\n"
-                    + json.dumps([{"id": n.get("id"), "nodeType": n.get("nodeType", "topic"), "title": n.get("title")} for n in batch])
+                nodes_payload = [
+                    {
+                        "id": n.get("id"),
+                        "nodeType": n.get("nodeType", "topic"),
+                        "title": n.get("title"),
+                    }
+                    for n in batch
+                ]
+                enr_result = await enrichment_chain.ainvoke(
+                    {"nodes_json": json.dumps(nodes_payload)}
                 )
-                raw_enr = await openrouter_service.generate_response(
-                    messages=[{"role": "user", "content": enrich_prompt}],
-                    max_tokens=4096,
-                    temperature=0.1,
+                enr_model = (
+                    enr_result.get("parsed") if isinstance(enr_result, dict) else None
                 )
-                parsed_enr = _extract_json_any(raw_enr)
+                parsed_enr = enr_model.model_dump() if enr_model is not None else None
                 enr_list = parsed_enr.get("nodes") if isinstance(parsed_enr, dict) else []
                 enriched_batches[b_key] = enr_list if isinstance(enr_list, list) else []
             except Exception as exc:
@@ -929,24 +978,30 @@ class CurriculumComposer:
 
     async def _attempt_ai_repair(self, roadmap_dict: Dict[str, Any], errors: List[str]) -> Optional[Dict[str, Any]]:
         try:
-            repair_prompt = (
-                "Fix the following validation errors in this canonical roadmap JSON while preserving node IDs and breadth:\n"
-                + "\n".join(f"- {e}" for e in errors[:12])
-                + "\n\nReturn ONLY the corrected JSON."
-            )
-            raw = await openrouter_service.generate_response(
-                messages=[
-                    {"role": "system", "content": "Return valid canonical roadmap JSON only."},
-                    {"role": "user", "content": repair_prompt + "\n\nCurrent summary:\n" + json.dumps({
-                        "nodes": roadmap_dict.get("nodes", [])[:50],
-                        "edges": roadmap_dict.get("edges", []),
-                        "phases": roadmap_dict.get("phases", []),
-                    })},
-                ],
-                max_tokens=8192,
+            repair_llm = EduNovaChatModel(
                 temperature=0.0,
+                max_tokens=8192,
+            ).with_structured_output(
+                RepairedRoadmapOutput,
+                include_raw=True,
+                inject_schema_instruction=False,
             )
-            parsed = _extract_json_any(raw)
+            repair_result = await (CURRICULUM_REPAIR_PROMPT | repair_llm).ainvoke(
+                {
+                    "errors_text": "\n".join(f"- {e}" for e in errors[:12]),
+                    "roadmap_summary_json": json.dumps(
+                        {
+                            "nodes": roadmap_dict.get("nodes", [])[:50],
+                            "edges": roadmap_dict.get("edges", []),
+                            "phases": roadmap_dict.get("phases", []),
+                        }
+                    ),
+                }
+            )
+            parsed_model = (
+                repair_result.get("parsed") if isinstance(repair_result, dict) else None
+            )
+            parsed = parsed_model.model_dump() if parsed_model is not None else None
             if isinstance(parsed, dict) and parsed.get("nodes"):
                 updated = dict(roadmap_dict)
                 updated["nodes"] = parsed["nodes"]
