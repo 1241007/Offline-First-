@@ -61,6 +61,19 @@ from app.services.openrouter_service import openrouter_service
 
 logger = logging.getLogger(__name__)
 
+
+def _strip_private_assessment_fields(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _strip_private_assessment_fields(item)
+            for key, item in value.items()
+            if key not in {"correct_index", "explanation"}
+        }
+    if isinstance(value, list):
+        return [_strip_private_assessment_fields(item) for item in value]
+    return value
+
+
 # State machine step identifiers (retained for backward compatibility)
 STAGE_GOAL = "STAGE_GOAL"
 STAGE_BASELINE = "STAGE_BASELINE"
@@ -1850,7 +1863,7 @@ class PersonalizedRoadmapService:
             options=latest_options,
             quiz=latest_quiz,
             completenessPercentage=completeness,
-            summary=session.collected_profile,
+            summary=_strip_private_assessment_fields(collected),
             roadmapId=session.roadmap_id,
             allowFreeText=bool(messages[-1].get("allow_free_text", True)) if messages else True,
             coveredDimensions=collected.get("covered_dimensions", []),
