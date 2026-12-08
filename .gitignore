@@ -360,3 +360,9 @@ prometheus_data/
 grafana_data/
 .langsmith/
 backend/evals/langsmith/results/
+monitoring/prometheus/data/
+monitoring/grafana/data/
+otel_traces*.json
+*.otlp
+*-venv/
+backend/*-venv/
