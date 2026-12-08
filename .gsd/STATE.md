@@ -3,8 +3,8 @@
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
 - **Phase**: 4 (LangGraph Integration)
-- **Task**: Plan 4.1 complete (Wave 1)
-- **Status**: Verified and committed; stopped before later wave plans
+- **Task**: Plans 4.2 and 4.3 complete (Wave 2)
+- **Status**: Verified and merged into `langchain_migration`; proceeding to Wave 3
 
 ## Last Session Summary
 Phase 3 (LangChain Integration) completed and verified (`13/13` must-haves passed).
@@ -33,5 +33,15 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 
 **Risks/Debt:** Environment-wide `pip check` reports pre-existing package conflicts, including unrelated direct requirement mismatch for Hypothesis. No LangGraph pin conflict was reported.
 
+## Wave 2 Summary
+
+**Objective:** Build stateful RAG/Chat workflows and bounded Tutor/Learning workflows.
+
+**Changes:** Plans 4.2 and 4.3 completed in isolated worktrees and merged to `langchain_migration`. Task commits: `4c16511`, `5f02069`, `3837219`, and `e0483d9`. Summaries: [4-2-SUMMARY.md](file:///e:/Offline%20First/.gsd/phases/4/4-2-SUMMARY.md) and [4-3-SUMMARY.md](file:///e:/Offline%20First/.gsd/phases/4/4-3-SUMMARY.md).
+
+**Verification:** RAG/Chat graph smoke probes passed. Tutor/Learning smoke, recursion, repair/checkpoint, and two curriculum regression tests passed.
+
+**Risks/Debt:** Broader integration and regression verification remains in Plans 4.4 and 4.5.
+
 ## Next Steps
-1. Execute Plan 4.2 (Wave 2) separately when authorized.
+1. Execute Plan 4.4 (Wave 3): wire chat, roadmap, and worker services to graphs and update descendant-aware trace assertions.
