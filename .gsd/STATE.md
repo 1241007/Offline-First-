@@ -3,8 +3,8 @@
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
 - **Phase**: 4 (LangGraph Integration)
-- **Task**: Plan 4.4 complete (Wave 3)
-- **Status**: Verified and committed; proceeding to Wave 4
+- **Task**: Plan 4.5 complete (Wave 4)
+- **Status**: Regression tests passed; independent Phase 4 verification pending
 
 ## Last Session Summary
 Phase 3 (LangChain Integration) completed and verified (`13/13` must-haves passed).
@@ -53,5 +53,15 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 
 **Risks/Debt:** Full workflow coverage and regression verification remain in Plan 4.5. A stale ORM message visibility issue was fixed as part of the integration; roadmap tests were run from `backend` to satisfy their relative Alembic path.
 
+## Wave 4 Summary
+
+**Objective:** Add end-to-end LangGraph workflow coverage and verify Phase 4 regressions plus Android independence.
+
+**Changes:** Plan 4.5 completed. Test commits: `b104778` and `53d24b7`. See [4-5-SUMMARY.md](file:///e:/Offline%20First/.gsd/phases/4/4-5-SUMMARY.md).
+
+**Verification:** Regression groups passed with 129, 48, and 67 tests. Android source scan found no LangChain/LangGraph/LangSmith references, and no Android files changed.
+
+**Risks/Debt:** `pip check` reports environment-wide conflicts for pre-existing pinned requirements (`asyncpg==0.29.0`, `pydantic-settings==2.5.2`) against optional installed `langchain-postgres` and `langchain-community`, plus unrelated packages. Installed packages were not changed; independent verification must assess this against the finalized SPEC and dependency requirements.
+
 ## Next Steps
-1. Execute Plan 4.5 (Wave 4): add comprehensive LangGraph workflow tests and run the Phase 4 regression suite.
+1. Run independent Phase 4 verification against `.gsd/SPEC.md`, `.gsd/ROADMAP.md`, and the repository state.
