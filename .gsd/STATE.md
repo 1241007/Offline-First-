@@ -3,8 +3,8 @@
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
 - **Phase**: 4 (LangGraph Integration)
-- **Task**: Planning complete
-- **Status**: Ready for execution
+- **Task**: Plan 4.1 complete (Wave 1)
+- **Status**: Verified and committed; stopped before later wave plans
 
 ## Last Session Summary
 Phase 3 (LangChain Integration) completed and verified (`13/13` must-haves passed).
@@ -23,5 +23,15 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 - [4-4-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-4-PLAN.md) (Wave 3): Wire ChatService, PersonalizedRoadmapService, and RoadmapJobWorker to graphs and update trace assertions
 - [4-5-PLAN.md](file:///e:/Offline%20First/.gsd/phases/4/4-5-PLAN.md) (Wave 4): Add comprehensive LangGraph workflow tests and run full Phase 4 regression suite
 
+## Wave 1 Summary
+
+**Objective:** Establish LangGraph dependencies, bounded recursion settings, telemetry redaction, and JSON-serializable state schemas.
+
+**Changes:** Completed Plan 4.1's three tasks; commits `33e549b`, `165435a`, and `43a266e`.
+
+**Verification:** Dependency/config probe passed; observability foundation tests passed (15/15); redaction probe and graph state/config probes passed.
+
+**Risks/Debt:** Environment-wide `pip check` reports pre-existing package conflicts, including unrelated direct requirement mismatch for Hypothesis. No LangGraph pin conflict was reported.
+
 ## Next Steps
-1. `/execute 4` — Execute Phase 4 plans across Waves 1–4 with atomic commits and verification.
+1. Execute Plan 4.2 (Wave 2) separately when authorized.
