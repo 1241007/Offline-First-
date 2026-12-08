@@ -77,6 +77,56 @@ LLM_FAILURES_TOTAL = Counter(
     ("provider", "model", "outcome"),
     registry=REGISTRY,
 )
+EMBEDDING_CALLS_TOTAL = Counter(
+    "edunova_embedding_calls",
+    "Embedding calls by finite operation, provider, and outcome.",
+    ("operation", "provider", "outcome"),
+    registry=REGISTRY,
+)
+EMBEDDING_DURATION_SECONDS = Histogram(
+    "edunova_embedding_duration_seconds",
+    "Embedding operation duration in seconds.",
+    ("operation", "provider", "outcome"),
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
+    registry=REGISTRY,
+)
+EMBEDDING_ERRORS_TOTAL = Counter(
+    "edunova_embedding_errors",
+    "Embedding operations that failed.",
+    ("operation", "provider", "outcome"),
+    registry=REGISTRY,
+)
+RAG_RETRIEVALS_TOTAL = Counter(
+    "edunova_rag_retrievals",
+    "Hybrid retrievals by evidence outcome.",
+    ("outcome",),
+    registry=REGISTRY,
+)
+RAG_RETRIEVAL_DURATION_SECONDS = Histogram(
+    "edunova_rag_retrieval_duration_seconds",
+    "Hybrid retrieval duration in seconds.",
+    ("outcome",),
+    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30),
+    registry=REGISTRY,
+)
+RAG_RESULT_COUNT = Histogram(
+    "edunova_rag_result_count",
+    "Number of chunks returned by hybrid retrieval.",
+    ("outcome",),
+    buckets=(0, 1, 2, 3, 5, 10, 20, 50),
+    registry=REGISTRY,
+)
+RAG_EMPTY_RESULTS_TOTAL = Counter(
+    "edunova_rag_empty_results",
+    "Hybrid retrievals returning no chunks.",
+    ("outcome",),
+    registry=REGISTRY,
+)
+RAG_RETRIEVAL_ERRORS_TOTAL = Counter(
+    "edunova_rag_retrieval_errors",
+    "Hybrid retrievals with an error detail.",
+    registry=REGISTRY,
+)
 HTTP_REQUESTS_TOTAL = Counter(
     "edunova_http_requests",
     "Total HTTP requests handled by EduNova.",
@@ -109,6 +159,21 @@ _METHODS = frozenset(
 _ROUTE_TEMPLATE_RE = re.compile(r"^/[A-Za-z0-9._~{}:/-]{0,255}$")
 _UNKNOWN_ROUTE = "__unmatched__"
 _PROVIDERS = frozenset({"google", "openai", "anthropic", "meta", "mistral", "deepseek", "other"})
+_EMBEDDING_PROVIDERS = frozenset({"local", "openai", "openrouter", "custom", "other"})
+_EMBEDDING_OPERATIONS = frozenset({"query", "passage", "batch"})
+_EMBEDDING_OUTCOMES = frozenset({"success", "error", "timeout"})
+_EVIDENCE_OUTCOMES = frozenset(
+    {
+        "SUFFICIENT",
+        "UNCERTAIN",
+        "MISSING",
+        "RETRIEVAL_ERROR",
+        "CORPUS_NOT_CONFIGURED",
+        "CROSS_CURRICULUM_MATCH",
+        "DEGRADED_KEYWORD_ONLY",
+        "CURRICULUM_COVERAGE_INCOMPLETE",
+    }
+)
 
 
 def _provider_label(value: object) -> str:
@@ -128,6 +193,15 @@ def _model_label(value: object) -> str:
         if family in normalized:
             return family
     return "other"
+
+
+def _embedding_provider_label(value: object) -> str:
+    if not isinstance(value, str):
+        return "other"
+    normalized = value.strip().casefold()
+    if normalized in {"local", "local_e5", "onnx"}:
+        return "local"
+    return normalized if normalized in _EMBEDDING_PROVIDERS else "other"
 
 
 def _nonnegative_number(value: object) -> float | None:
@@ -186,6 +260,59 @@ def record_llm_metrics(fields: dict[str, Any]) -> None:
             LLM_FAILURES_TOTAL.labels(provider, model, "error").inc()
     except Exception:
         logger.exception("Failed to record bounded LLM metrics")
+
+
+def record_embedding_metrics(
+    operation: str,
+    provider: str,
+    outcome: str,
+    duration_ms: float,
+) -> None:
+    try:
+        safe_operation = operation if operation in _EMBEDDING_OPERATIONS else "batch"
+        safe_provider = _embedding_provider_label(provider)
+        safe_outcome = outcome if outcome in _EMBEDDING_OUTCOMES else "error"
+        duration = _nonnegative_number(duration_ms)
+        EMBEDDING_CALLS_TOTAL.labels(safe_operation, safe_provider, safe_outcome).inc()
+        if duration is not None:
+            EMBEDDING_DURATION_SECONDS.labels(
+                safe_operation, safe_provider, safe_outcome
+            ).observe(duration / 1000)
+        if safe_outcome != "success":
+            EMBEDDING_ERRORS_TOTAL.labels(
+                safe_operation, safe_provider, safe_outcome
+            ).inc()
+    except Exception:
+        logger.exception("Failed to record bounded embedding metrics")
+
+
+def record_retrieval_metrics(
+    outcome: object,
+    result_count: int,
+    duration_ms: object,
+    has_error: bool,
+) -> None:
+    try:
+        raw_outcome = getattr(outcome, "value", outcome)
+        safe_outcome = (
+            raw_outcome
+            if isinstance(raw_outcome, str) and raw_outcome in _EVIDENCE_OUTCOMES
+            else "MISSING"
+        )
+        safe_count = result_count if isinstance(result_count, int) and result_count >= 0 else 0
+        RAG_RETRIEVALS_TOTAL.labels(safe_outcome).inc()
+        RAG_RESULT_COUNT.labels(safe_outcome).observe(safe_count)
+        if safe_count == 0:
+            RAG_EMPTY_RESULTS_TOTAL.labels(safe_outcome).inc()
+        if has_error:
+            RAG_RETRIEVAL_ERRORS_TOTAL.inc()
+        duration = _nonnegative_number(duration_ms)
+        if duration is not None:
+            RAG_RETRIEVAL_DURATION_SECONDS.labels(safe_outcome).observe(
+                duration / 1000
+            )
+    except Exception:
+        logger.exception("Failed to record bounded RAG metrics")
 
 
 def _method_label(method: object) -> str:

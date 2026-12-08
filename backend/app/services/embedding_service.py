@@ -1,10 +1,13 @@
 """Embedding service for generating text embeddings with strict provider consistency."""
 
 import logging
-from typing import List, Optional
+import time
+from functools import wraps
+from typing import Any, Awaitable, Callable, List, Optional
 import httpx
 
 from app.core.config import settings
+from app.observability.metrics import record_embedding_metrics
 from app.observability.tracing import (
     is_wrapped_service_trace_suppressed,
     safe_get_current_run_tree,
@@ -16,6 +19,36 @@ from app.observability.tracing import (
 from app.services.local_e5_service import local_e5_service, EmbeddingUnavailableError
 
 logger = logging.getLogger(__name__)
+
+
+def _track_embedding_metrics(
+    operation: str,
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    def decorate(
+        method: Callable[..., Awaitable[Any]],
+    ) -> Callable[..., Awaitable[Any]]:
+        @wraps(method)
+        async def wrapped(self: "EmbeddingService", *args: Any, **kwargs: Any) -> Any:
+            started = time.perf_counter()
+            outcome = "error"
+            try:
+                result = await method(self, *args, **kwargs)
+                outcome = "success"
+                return result
+            except (TimeoutError, httpx.TimeoutException):
+                outcome = "timeout"
+                raise
+            finally:
+                record_embedding_metrics(
+                    operation,
+                    self.provider,
+                    outcome,
+                    (time.perf_counter() - started) * 1000,
+                )
+
+        return wrapped
+
+    return decorate
 
 
 class EmbeddingConfigurationError(Exception):
@@ -115,6 +148,7 @@ class EmbeddingService:
         process_inputs=traceable_redact_inputs,
         process_outputs=traceable_redact_outputs,
     )
+    @_track_embedding_metrics("query")
     async def embed_query(self, text: str) -> List[float]:
         """
         Generate embedding vector for a single query string.
@@ -146,6 +180,7 @@ class EmbeddingService:
         process_inputs=traceable_redact_inputs,
         process_outputs=traceable_redact_outputs,
     )
+    @_track_embedding_metrics("passage")
     async def embed_passage(self, text: str) -> List[float]:
         """
         Generate embedding vector for a document passage.
@@ -177,6 +212,7 @@ class EmbeddingService:
         process_inputs=traceable_redact_inputs,
         process_outputs=traceable_redact_outputs,
     )
+    @_track_embedding_metrics("batch")
     async def embed_passages_batch(self, texts: List[str]) -> List[List[float]]:
         """Batch embed document passages."""
         self._record_trace_metadata(batch_size=len(texts))

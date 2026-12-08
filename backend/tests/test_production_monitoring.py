@@ -19,6 +19,8 @@ from app.observability import otel
 from app.observability.otel import PrivacyFilteringSpanExporter, configure_otel, shutdown_otel
 from app.observability import metrics
 from app.observability.metrics import (
+    EMBEDDING_CALLS_TOTAL,
+    EMBEDDING_ERRORS_TOTAL,
     HTTP_ERRORS_TOTAL,
     HTTP_REQUESTS_IN_PROGRESS,
     HTTP_REQUESTS_TOTAL,
@@ -28,10 +30,16 @@ from app.observability.metrics import (
     LLM_REPORTED_COST_TOTAL,
     LLM_TIMEOUTS_TOTAL,
     LLM_TOKENS_TOTAL,
+    RAG_EMPTY_RESULTS_TOTAL,
+    RAG_RETRIEVAL_ERRORS_TOTAL,
+    RAG_RETRIEVALS_TOTAL,
     HttpMetricsMiddleware,
     configure_metrics,
 )
 from app.observability.tracing import record_llm_call_telemetry
+from app.schemas.rag import AppMode, ChunkResult, EvidenceOutcome, RAGRequestContext, RetrieveResponse
+from app.services.embedding_service import EmbeddingService
+from app.services.supabase_retrieval_service import SupabaseRetrievalService
 
 
 @pytest.mark.asyncio
@@ -385,6 +393,118 @@ def test_llm_metrics_cover_usage_fallback_and_bounded_failures():
         "private-prompt-canary",
         "unlisted-provider-canary",
         "unlisted-model-canary",
+    ):
+        assert canary not in exposition
+
+
+@pytest.mark.asyncio
+async def test_embedding_and_retrieval_metrics_use_bounded_outcomes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def metric_value(metric, name: str, labels: dict[str, str]) -> float:
+        return sum(
+            sample.value
+            for sample in metric.collect()[0].samples
+            if sample.name == name and sample.labels == labels
+        )
+
+    service = EmbeddingService(
+        provider="custom",
+        model="private-model-canary",
+        base_url="http://embedding.test/v1",
+        api_key="test-key",
+        dimensions=3,
+    )
+
+    async def successful_embedding(input_text: str) -> list[float]:
+        return [0.1, 0.2, 0.3]
+
+    async def failed_embedding(input_text: str) -> list[float]:
+        raise RuntimeError("private embedding error canary")
+
+    monkeypatch.setattr(service, "_remote_embed", successful_embedding)
+    await service.embed_query("private query text canary")
+    monkeypatch.setattr(service, "_remote_embed", failed_embedding)
+    with pytest.raises(RuntimeError):
+        await service.embed_passage("private passage text canary")
+
+    retriever = SupabaseRetrievalService()
+    context = RAGRequestContext(
+        app_mode=AppMode.STUDENT,
+        board="board-canary",
+        class_grade="grade-canary",
+        subject="subject-canary",
+    )
+    retriever._finalize_retrieve_response(
+        RetrieveResponse(
+            chunks=[
+                ChunkResult(
+                    chunk_id="private-chunk-id-canary",
+                    content="private retrieved content canary",
+                )
+            ],
+            evidence_outcome=EvidenceOutcome.SUFFICIENT,
+            query_used="private retrieval query canary",
+            search_time_ms=12.5,
+        ),
+        context,
+    )
+    retriever._finalize_retrieve_response(
+        RetrieveResponse(
+            evidence_outcome=EvidenceOutcome.MISSING,
+            query_used="private empty query canary",
+            search_time_ms=4.0,
+        ),
+        context,
+    )
+    retriever._finalize_retrieve_response(
+        RetrieveResponse(
+            evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
+            query_used="private error query canary",
+            error_detail="private retrieval error canary",
+            search_time_ms=8.0,
+        ),
+        context,
+    )
+
+    assert metric_value(
+        EMBEDDING_CALLS_TOTAL,
+        "edunova_embedding_calls_total",
+        {"operation": "query", "provider": "custom", "outcome": "success"},
+    ) >= 1
+    assert metric_value(
+        EMBEDDING_ERRORS_TOTAL,
+        "edunova_embedding_errors_total",
+        {"operation": "passage", "provider": "custom", "outcome": "error"},
+    ) >= 1
+    assert metric_value(
+        RAG_RETRIEVALS_TOTAL,
+        "edunova_rag_retrievals_total",
+        {"outcome": "SUFFICIENT"},
+    ) >= 1
+    assert metric_value(
+        RAG_EMPTY_RESULTS_TOTAL,
+        "edunova_rag_empty_results_total",
+        {"outcome": "MISSING"},
+    ) >= 1
+    assert metric_value(
+        RAG_RETRIEVAL_ERRORS_TOTAL,
+        "edunova_rag_retrieval_errors_total",
+        {},
+    ) >= 1
+
+    exposition = generate_latest(metrics.REGISTRY).decode("utf-8")
+    for canary in (
+        "private-model-canary",
+        "private query text canary",
+        "private passage text canary",
+        "private-chunk-id-canary",
+        "private retrieved content canary",
+        "private retrieval query canary",
+        "private retrieval error canary",
+        "board-canary",
+        "grade-canary",
+        "subject-canary",
     ):
         assert canary not in exposition
 

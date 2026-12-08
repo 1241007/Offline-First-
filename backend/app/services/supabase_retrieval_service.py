@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from app.core.config import settings
+from app.observability.metrics import record_retrieval_metrics
 from app.observability.tracing import (
     is_wrapped_service_trace_suppressed,
     safe_get_current_run_tree,
@@ -201,6 +202,13 @@ class SupabaseRetrievalService:
         context: RAGRequestContext,
     ) -> RetrieveResponse:
         """Attach scalar RAG outcome metadata to the active retrieve span."""
+        record_retrieval_metrics(
+            resp.evidence_outcome,
+            len(resp.chunks),
+            resp.search_time_ms,
+            has_error=bool(resp.error_detail)
+            or resp.evidence_outcome == EvidenceOutcome.RETRIEVAL_ERROR,
+        )
         if not is_wrapped_service_trace_suppressed("retriever"):
             top_chunk = resp.chunks[0] if resp.chunks else None
             safe_update_run(
