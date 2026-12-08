@@ -10,8 +10,8 @@
 |---|---|---|---|
 | **Phase 0** | Architecture Audit & Specification | Inspect codebase, document execution paths/risks, finalize `.gsd/SPEC.md` and `ROADMAP.md` | **Complete** |
 | **Phase 1** | Observability Foundation | LangSmith SDK, Pydantic settings, `.env.example`, telemetry redaction, correlation ID propagation, structured logging, safe lifespan flush | **Complete** |
-| **Phase 2** | LLM & RAG Instrumentation | Instrument `OpenRouterService` (sync, stream, fallback, tokens), `RoutingService`, `EmbeddingService`, `SupabaseRetrievalService`, and SSE streams | **Next** |
-| **Phase 3** | LangChain Integration | Introduce `langchain-core` / `langchain-openai` model adapters, standardized prompt templates, structured outputs, `SupabaseRetriever`, and tools | **Not Started** |
+| **Phase 2** | LLM & RAG Instrumentation | Instrument `OpenRouterService` (sync, stream, fallback, tokens), `RoutingService`, `EmbeddingService`, `SupabaseRetrievalService`, and SSE streams | **Complete** |
+| **Phase 3** | LangChain Integration | Introduce `langchain-core` / `langchain-openai` model adapters, standardized prompt templates, structured outputs, `SupabaseRetriever`, and tools | **Next** |
 | **Phase 4** | LangGraph Integration | Implement stateful LangGraph workflows (Educational Chat, RAG, Tutor, Learning/Roadmap) preserving auth, persistence, and SSE contracts | **Not Started** |
 | **Phase 5** | Production Monitoring | OpenTelemetry tracing, bounded-cardinality Prometheus metrics (`/metrics` with auth), Prometheus/Grafana provisioning, alert rules | **Not Started** |
 | **Phase 6** | Evaluation & Production Readiness | LangSmith datasets & evaluators, latency overhead benchmark, privacy/redaction verification, operational & deployment docs | **Not Started** |
