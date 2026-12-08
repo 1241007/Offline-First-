@@ -1234,6 +1234,253 @@ async def test_langsmith_prevents_bare_auto_attach_deduplicates_spans_and_redact
         assert priv_llm["extra"]["metadata"]["usage_metadata"]["total_tokens"] == 30
 
 
+@pytest.mark.asyncio
+async def test_langsmith_curriculum_composer_redacts_profile_and_rationale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(openrouter_service, "_api_key", "sk-or-v1-phase3-compose-privacy")
+    composer = CurriculumComposer(
+        resource_service=ResourceRetrievalService(enable_live_verification=False)
+    )
+    base_bp = _build_focused_skill_blueprint("Python", "FastAPI Async Testing")
+    assert base_bp is not None
+
+    name_canary = "CANARY_STUDENT_NAME_3344"
+    goal_canary = "CANARY_CURRICULUM_GOAL_1122"
+
+    stage1_nodes = []
+    stage2_enriched = []
+    repaired_nodes = []
+    for node in base_bp["nodes"]:
+        stage1_nodes.append(
+            {
+                k: v
+                for k, v in node.items()
+                if k
+                not in (
+                    "description",
+                    "whyItMatters",
+                    "learningObjectives",
+                    "practicalExercises",
+                    "assessmentCriteria",
+                    "passingCriteria",
+                    "deliverables",
+                    "actionItems",
+                    "resources",
+                )
+            }
+        )
+        enr_item = {
+            "id": node["id"],
+            "nodeType": node["nodeType"],
+            "description": "TBD" if node["id"] == "fs_1" else node["description"],
+            "whyItMatters": node.get("whyItMatters"),
+            "learningObjectives": node.get("learningObjectives"),
+            "practicalExercises": node.get("practicalExercises"),
+            "assessmentCriteria": node.get("assessmentCriteria"),
+            "passingCriteria": node.get("passingCriteria"),
+            "deliverables": node.get("deliverables"),
+            "actionItems": node.get("actionItems"),
+        }
+        stage2_enriched.append({k: v for k, v in enr_item.items() if v is not None})
+        repaired_nodes.append(copy.deepcopy(node))
+
+    stage1_payload = json.dumps(
+        {
+            "title": "FastAPI Async Testing Mastery",
+            "category": "Python",
+            "learningOutcomes": [f"Achieve end-to-end fluency for {goal_canary}"],
+            "phases": base_bp["phases"],
+            "nodes": stage1_nodes,
+            "edges": base_bp["edges"],
+            "capstoneProject": "Production FastAPI Async Test Harness",
+            "nextAction": "Start Foundations",
+        }
+    )
+    stage2_payload = json.dumps({"nodes": stage2_enriched})
+    stage4_payload = json.dumps(
+        {
+            "nodes": repaired_nodes,
+            "edges": base_bp["edges"],
+            "phases": base_bp["phases"],
+        }
+    )
+
+    with _recording_langsmith_server() as ls_server:
+        _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=False)
+        with patch(
+            "app.services.openrouter_service.openrouter_service.generate_response",
+            new=AsyncMock(side_effect=[stage1_payload, stage2_payload, stage4_payload]),
+        ):
+            roadmap = await composer.compose_curriculum(
+                domain="Python",
+                goal=goal_canary,
+                starting_level="Intermediate",
+                weekly_hours=8.0,
+                learner_context={
+                    "name": name_canary,
+                    "verified_topic_mastery": [],
+                    "weak_or_revision_skills": [],
+                    "course_completion_evidence": [],
+                    "verified_records": [],
+                    "self_reported_skills": [],
+                },
+                collected_profile={},
+            )
+
+        assert roadmap["generationMode"] == "ai_personalized"
+        assert roadmap["validationMetadata"]["publishable"] is True
+
+        _flush_active_client()
+        runs = ls_server.all_runs()
+        assert len(runs) >= 1
+        joined = "\n".join(_collect_all_strings(runs))
+        assert name_canary not in joined
+        assert goal_canary not in joined
+
+        composer_runs = _find_runs_by_name(runs, "CurriculumComposer.compose_curriculum")
+        assert len(composer_runs) == 1
+        outputs = composer_runs[0]["outputs"]
+        assert outputs["learnerProfile"].startswith("[REDACTED len=")
+        assert outputs["assessmentSummary"].startswith("[REDACTED len=")
+        assert outputs["personalizationSummary"].startswith("[REDACTED len=")
+        assert outputs["learningOutcomes"].startswith("[REDACTED len=")
+        assert outputs["generationMode"] == "ai_personalized"
+        assert outputs["isFallback"] is False
+        assert outputs["repairAttempts"] == 1
+        assert outputs["validationMetadata"]["publishable"] is True
+
+
+@pytest.mark.asyncio
+async def test_langsmith_astream_redacts_new_token_events_and_preserves_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    svc = _make_service()
+    token_canary = "CANARY_STREAM_TOK_222"
+
+    with _recording_langsmith_server() as ls_server:
+        # Part A: capture_content=False -> new_token events never leak streamed tokens
+        _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=False)
+        sse_private = [
+            f'data: {{"model":"google/gemini-3.8-flash","provider":"Google","choices":[{{"delta":{{"content":"{token_canary}"}}}}]}}',
+            'data: {"model":"google/gemini-3.8-flash","provider":"Google","choices":[{"delta":{"content":" suffix"},"finish_reason":"stop"}]}',
+            'data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}',
+            "data: [DONE]",
+        ]
+        model = EduNovaChatModel(service=svc)
+        with patch("httpx.AsyncClient.stream", return_value=_make_stream_context(sse_private)):
+            async with safe_trace("EduNova AI Request", correlation_id="cid-lc-stream-priv-false"):
+                chunks = [
+                    chunk
+                    async for chunk in model.astream([HumanMessage(content="Stream privately")])
+                ]
+        assert "".join(str(c.content) for c in chunks) == f"{token_canary} suffix"
+
+        _flush_active_client()
+        runs = ls_server.all_runs()
+        joined = "\n".join(_collect_all_strings(runs))
+        assert token_canary not in joined
+        llm_runs = _find_runs_by_name(runs, "EduNovaChatModel")
+        assert len(llm_runs) == 1
+        new_token_events = [
+            ev for ev in (llm_runs[0].get("events") or []) if ev.get("name") == "new_token"
+        ]
+        assert len(new_token_events) == 1
+        assert new_token_events[0]["kwargs"]["token"].startswith("[REDACTED len=")
+
+        # Part B: capture_content=True -> new_token preserves text while masking embedded secrets/PII
+        ls_server.clear()
+        _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=True)
+        visible_tok = "Visible streamed phrase "
+        sse_captured_visible = [
+            f'data: {{"model":"google/gemini-3.8-flash","provider":"Google","choices":[{{"delta":{{"content":"{visible_tok}"}}}}]}}',
+            'data: {"model":"google/gemini-3.8-flash","provider":"Google","choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}',
+            'data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":6,"total_tokens":14}}',
+            "data: [DONE]",
+        ]
+        with patch("httpx.AsyncClient.stream", return_value=_make_stream_context(sse_captured_visible)):
+            async with safe_trace("EduNova AI Request", correlation_id="cid-lc-stream-priv-true-1"):
+                _ = [
+                    chunk
+                    async for chunk in model.astream([HumanMessage(content="Stream with capture")])
+                ]
+
+        secret_tok = "Token with sk-or-v1-secret1234567890abcdef and student@example.com"
+        sse_captured_secret = [
+            f'data: {{"model":"google/gemini-3.8-flash","provider":"Google","choices":[{{"delta":{{"content":"{secret_tok}"}},"finish_reason":"stop"}}]}}',
+            'data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":6,"total_tokens":14}}',
+            "data: [DONE]",
+        ]
+        with patch("httpx.AsyncClient.stream", return_value=_make_stream_context(sse_captured_secret)):
+            async with safe_trace("EduNova AI Request", correlation_id="cid-lc-stream-priv-true-2"):
+                _ = [
+                    chunk
+                    async for chunk in model.astream([HumanMessage(content="Stream secret capture")])
+                ]
+
+        _flush_active_client()
+        cap_runs = ls_server.all_runs()
+        cap_joined = "\n".join(_collect_all_strings(cap_runs))
+        assert "sk-or-v1-secret1234567890abcdef" not in cap_joined
+        assert "student@example.com" not in cap_joined
+
+        cap_llm_runs = _find_runs_by_name(cap_runs, "EduNovaChatModel")
+        assert len(cap_llm_runs) == 2
+        cap_tokens = [
+            ev["kwargs"]["token"]
+            for run in cap_llm_runs
+            for ev in (run.get("events") or [])
+            if ev.get("name") == "new_token"
+        ]
+        assert visible_tok in cap_tokens
+        assert "Token with [REDACTED_API_KEY] and [REDACTED_EMAIL]" in cap_tokens
+
+
+@pytest.mark.asyncio
+async def test_langsmith_error_payload_redacts_secrets_and_pii(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_key = "sk-or-v1-secret1234567890abcdef"
+    secret_email = "student@example.com"
+    secret_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1MSJ9.sig12345"
+    bearer_secret = "super-secret-bearer-token-999"
+    secret_phone = "+1-555-234-5678"
+
+    with _recording_langsmith_server() as ls_server:
+        _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=False)
+        err_msg = (
+            f"Upstream failure key={secret_key} auth=Bearer {bearer_secret} "
+            f"jwt={secret_jwt} email={secret_email} phone={secret_phone}"
+        )
+        with patch(
+            "app.services.openrouter_service.openrouter_service.generate_response",
+            new=AsyncMock(side_effect=RuntimeError(err_msg)),
+        ):
+            with pytest.raises(RuntimeError):
+                async with safe_trace("EduNova AI Request", correlation_id="cid-lc-error-redact-1"):
+                    await EduNovaChatModel().ainvoke([HumanMessage(content="Trigger error")])
+
+        _flush_active_client()
+        runs = ls_server.all_runs()
+        assert len(runs) >= 2
+        error_runs = [run for run in runs if run.get("error")]
+        assert len(error_runs) >= 2
+        for run in error_runs:
+            err_text = str(run["error"])
+            assert secret_key not in err_text
+            assert secret_email not in err_text
+            assert secret_jwt not in err_text
+            assert bearer_secret not in err_text
+            assert secret_phone not in err_text
+
+        joined = "\n".join(_collect_all_strings(runs))
+        assert secret_key not in joined
+        assert secret_email not in joined
+        assert secret_jwt not in joined
+        assert bearer_secret not in joined
+        assert secret_phone not in joined
+
+
 # ── 6. Refactored service tests ──
 
 
