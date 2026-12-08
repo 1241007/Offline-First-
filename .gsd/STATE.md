@@ -3,8 +3,8 @@
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
 - **Phase**: 4 (LangGraph Integration)
-- **Task**: Plans 4.2 and 4.3 complete (Wave 2)
-- **Status**: Verified and merged into `langchain_migration`; proceeding to Wave 3
+- **Task**: Plan 4.4 complete (Wave 3)
+- **Status**: Verified and committed; proceeding to Wave 4
 
 ## Last Session Summary
 Phase 3 (LangChain Integration) completed and verified (`13/13` must-haves passed).
@@ -43,5 +43,15 @@ Phase 4 researched and planned across 4 waves (5 plans, `plan-checker: pass` aft
 
 **Risks/Debt:** Broader integration and regression verification remains in Plans 4.4 and 4.5.
 
+## Wave 3 Summary
+
+**Objective:** Wire ChatService, roadmap services, and the roadmap worker to the LangGraph workflows, then assert descendant-aware trace ancestry.
+
+**Changes:** Plan 4.4 completed. Task commits: `3c6c0c3`, `59ae0f2`, and `26fb069`. See [4-4-SUMMARY.md](file:///e:/Offline%20First/.gsd/phases/4/4-4-SUMMARY.md).
+
+**Verification:** 40 chat/routing tests, 48 roadmap tests, and all 7 observability tracing tests passed.
+
+**Risks/Debt:** Full workflow coverage and regression verification remain in Plan 4.5. A stale ORM message visibility issue was fixed as part of the integration; roadmap tests were run from `backend` to satisfy their relative Alembic path.
+
 ## Next Steps
-1. Execute Plan 4.4 (Wave 3): wire chat, roadmap, and worker services to graphs and update descendant-aware trace assertions.
+1. Execute Plan 4.5 (Wave 4): add comprehensive LangGraph workflow tests and run the Phase 4 regression suite.
