@@ -46,6 +46,43 @@ F = TypeVar("F", bound=Callable[..., Any])
 _llm_telemetry_var: contextvars.ContextVar[Optional[dict[str, Any]]] = (
     contextvars.ContextVar("llm_call_telemetry", default=None)
 )
+_suppressed_adapter_kinds_var: contextvars.ContextVar[frozenset[str]] = (
+    contextvars.ContextVar("suppressed_adapter_kinds", default=frozenset())
+)
+
+
+@contextmanager
+def suppress_wrapped_service_trace(*kinds: str) -> Iterator[None]:
+    """Suppress redundant inner service spans when invoked inside a LangChain adapter."""
+    normalized = frozenset(
+        str(kind).strip().lower()
+        for kind in kinds
+        if kind is not None and str(kind).strip()
+    )
+    if not normalized:
+        yield
+        return
+    current = _suppressed_adapter_kinds_var.get()
+    token = _suppressed_adapter_kinds_var.set(current | normalized)
+    try:
+        yield
+    finally:
+        _suppressed_adapter_kinds_var.reset(token)
+
+
+def is_wrapped_service_trace_suppressed(run_type: Optional[str] = None) -> bool:
+    """Return True when inner service spans of ``run_type`` are suppressed by an active adapter."""
+    active = _suppressed_adapter_kinds_var.get()
+    if not active:
+        return False
+    if run_type is None:
+        return True
+    rt = str(run_type).strip().lower()
+    if rt in active:
+        return True
+    if "retriever" in active and rt in ("retriever", "embedding", "chain"):
+        return True
+    return False
 
 
 def _safe_get_tracing_context() -> dict[str, Any]:
@@ -434,6 +471,10 @@ async def safe_trace(
         yield None
         return
 
+    if is_wrapped_service_trace_suppressed(run_type):
+        yield None
+        return
+
     outer_ctx = _safe_get_tracing_context()
     if outer_ctx.get("enabled") is False:
         yield None
@@ -672,6 +713,14 @@ def safe_traceable(
 
             @functools.wraps(func)
             async def _async_gen_wrapper(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+                if is_wrapped_service_trace_suppressed(run_type):
+                    call_kwargs = _strip_bypass_kwargs(kwargs)
+                    gen = func(*args, **call_kwargs)
+                    async with contextlib.aclosing(gen):
+                        async for item in gen:
+                            yield item
+                    return
+
                 if not is_request_tracing_active():
                     call_kwargs = _strip_bypass_kwargs(kwargs)
                     if _should_disable_nested():
@@ -699,6 +748,9 @@ def safe_traceable(
 
             @functools.wraps(func)
             async def _async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                if is_wrapped_service_trace_suppressed(run_type):
+                    call_kwargs = _strip_bypass_kwargs(kwargs)
+                    return await func(*args, **call_kwargs)
                 if not is_request_tracing_active():
                     call_kwargs = _strip_bypass_kwargs(kwargs)
                     if _should_disable_nested():
@@ -714,6 +766,10 @@ def safe_traceable(
 
             @functools.wraps(func)
             def _sync_gen_wrapper(*args: Any, **kwargs: Any) -> Iterator[Any]:
+                if is_wrapped_service_trace_suppressed(run_type):
+                    call_kwargs = _strip_bypass_kwargs(kwargs)
+                    yield from func(*args, **call_kwargs)
+                    return
                 if not is_request_tracing_active():
                     call_kwargs = _strip_bypass_kwargs(kwargs)
                     if _should_disable_nested():
@@ -730,6 +786,9 @@ def safe_traceable(
 
         @functools.wraps(func)
         def _sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+            if is_wrapped_service_trace_suppressed(run_type):
+                call_kwargs = _strip_bypass_kwargs(kwargs)
+                return func(*args, **call_kwargs)
             if not is_request_tracing_active():
                 call_kwargs = _strip_bypass_kwargs(kwargs)
                 if _should_disable_nested():

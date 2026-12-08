@@ -189,8 +189,8 @@ def configure_langsmith() -> Optional[Client]:
             _managed_env_keys.discard("LANGSMITH_TRACING_SAMPLING_RATE")
 
             env_updates = {
-                "LANGSMITH_TRACING": "true",
-                "LANGCHAIN_TRACING_V2": "true",
+                "LANGSMITH_TRACING": "false",
+                "LANGCHAIN_TRACING_V2": "false",
                 "LANGSMITH_API_KEY": api_key,
                 "LANGSMITH_ENDPOINT": endpoint,
                 "LANGSMITH_PROJECT": project,
@@ -230,7 +230,7 @@ def configure_langsmith() -> Optional[Client]:
             if callable(langsmith_configure):
                 langsmith_configure(
                     client=client,
-                    enabled=True,
+                    enabled=None,
                     project_name=project,
                     metadata={
                         "environment": settings.environment,

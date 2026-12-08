@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from app.core.config import settings
 from app.observability.tracing import (
+    is_wrapped_service_trace_suppressed,
     safe_get_current_run_tree,
     safe_trace,
     safe_traceable,
@@ -200,23 +201,24 @@ class SupabaseRetrievalService:
         context: RAGRequestContext,
     ) -> RetrieveResponse:
         """Attach scalar RAG outcome metadata to the active retrieve span."""
-        top_chunk = resp.chunks[0] if resp.chunks else None
-        safe_update_run(
-            safe_get_current_run_tree(),
-            metadata={
-                "evidence_outcome": resp.evidence_outcome.value,
-                "result_count": len(resp.chunks),
-                "search_time_ms": resp.search_time_ms,
-                "top_normalized_score": top_chunk.normalized_score if top_chunk else None,
-                "top_similarity_score": top_chunk.similarity_score if top_chunk else None,
-                "board": context.board,
-                "class_grade": context.class_grade,
-                "subject": context.subject,
-                "suggested_class": resp.suggested_class,
-                "suggested_subject": resp.suggested_subject,
-                "app_mode": context.app_mode.value,
-            },
-        )
+        if not is_wrapped_service_trace_suppressed("retriever"):
+            top_chunk = resp.chunks[0] if resp.chunks else None
+            safe_update_run(
+                safe_get_current_run_tree(),
+                metadata={
+                    "evidence_outcome": resp.evidence_outcome.value,
+                    "result_count": len(resp.chunks),
+                    "search_time_ms": resp.search_time_ms,
+                    "top_normalized_score": top_chunk.normalized_score if top_chunk else None,
+                    "top_similarity_score": top_chunk.similarity_score if top_chunk else None,
+                    "board": context.board,
+                    "class_grade": context.class_grade,
+                    "subject": context.subject,
+                    "suggested_class": resp.suggested_class,
+                    "suggested_subject": resp.suggested_subject,
+                    "app_mode": context.app_mode.value,
+                },
+            )
         return resp
 
     @safe_traceable(
@@ -656,13 +658,14 @@ class SupabaseRetrievalService:
         Executes cross-class curriculum search when the topic is missing from the active class/subject.
         Discovers if the requested topic belongs to another class or subject within the authorized syllabus.
         """
-        safe_update_run(
-            safe_get_current_run_tree(),
-            metadata={
-                "board": context.board,
-                "matched": False,
-            },
-        )
+        if not is_wrapped_service_trace_suppressed("retriever"):
+            safe_update_run(
+                safe_get_current_run_tree(),
+                metadata={
+                    "board": context.board,
+                    "matched": False,
+                },
+            )
         if not self.db or not context.board:
             return None
 
@@ -838,15 +841,16 @@ class SupabaseRetrievalService:
                     f"Cross-class curriculum match found: query='{query}' -> Class {top_cross.class_grade} "
                     f"{top_cross.subject} (Chapter: {top_cross.chapter})"
                 )
-                safe_update_run(
-                    safe_get_current_run_tree(),
-                    metadata={
-                        "board": norm_board,
-                        "matched": True,
-                        "suggested_class": top_cross.class_grade,
-                        "suggested_subject": top_cross.subject,
-                    },
-                )
+                if not is_wrapped_service_trace_suppressed("retriever"):
+                    safe_update_run(
+                        safe_get_current_run_tree(),
+                        metadata={
+                            "board": norm_board,
+                            "matched": True,
+                            "suggested_class": top_cross.class_grade,
+                            "suggested_subject": top_cross.subject,
+                        },
+                    )
                 return RetrieveResponse(
                     chunks=[],
                     evidence_outcome=EvidenceOutcome.CROSS_CURRICULUM_MATCH,

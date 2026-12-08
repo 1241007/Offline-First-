@@ -6,6 +6,7 @@ import httpx
 
 from app.core.config import settings
 from app.observability.tracing import (
+    is_wrapped_service_trace_suppressed,
     safe_get_current_run_tree,
     safe_traceable,
     safe_update_run,
@@ -97,6 +98,8 @@ class EmbeddingService:
 
     def _record_trace_metadata(self, *, batch_size: Optional[int] = None) -> None:
         """Attach non-PII embedding configuration metadata to the active LangSmith span."""
+        if is_wrapped_service_trace_suppressed("embedding"):
+            return
         metadata = {
             "provider": self.provider,
             "model": self.model,

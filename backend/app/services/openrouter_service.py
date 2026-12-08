@@ -9,6 +9,7 @@ import httpx
 from app.core.config import settings
 from app.core.query_normalizer import normalize_query
 from app.observability.tracing import (
+    is_wrapped_service_trace_suppressed,
     normalize_openrouter_usage,
     record_llm_call_telemetry,
     safe_get_current_run_tree,
@@ -404,7 +405,11 @@ class OpenRouterService:
         Sends request to OpenRouter and returns full assistant response.
         Intelligently handles HTTP 402 payment errors and falls back across models where appropriate.
         """
-        run_tree = safe_get_current_run_tree()
+        run_tree = (
+            None
+            if is_wrapped_service_trace_suppressed("llm")
+            else safe_get_current_run_tree()
+        )
         attempted_models: list[str] = []
         retry_count = 0
         error_codes: list[str] = []
