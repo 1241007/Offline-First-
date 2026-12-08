@@ -3,15 +3,15 @@
 ## Current Position
 - **Initiative**: EduNova — LangChain + LangGraph + LangSmith Migration and Production Observability
 - **Phase**: 5 (Production Monitoring)
-- **Task**: Plan 5.1 complete; Plan 5.2 is next
-- **Status**: Wave 1 verified and committed; Phase 5 remains in progress
+- **Task**: Plan 5.2 complete; Plan 5.3 is next
+- **Status**: Waves 1–2 implemented and verified; Phase 5 remains in progress
 
 ## Last Session Summary
 Phase 3 (LangChain Integration) completed and verified (`13/13` must-haves passed).
 Phase 4 completed and independently verified (`18/18` must-haves passed), committed as
 `26d7023`. Phase 5 research and four sequential plans are complete; plan-checker review
 found full requirement coverage, valid dependencies, and no blocking issues. Phase 5
-Plan 5.1 is implemented and verified.
+Plans 5.1 and 5.2 are implemented and verified.
 
 ## Completed Phases
 - **Phase 0 — Architecture Audit & Specification**: Complete ([ARCHITECTURE_AUDIT.md](file:///e:/Offline%20First/.gsd/ARCHITECTURE_AUDIT.md), [SPEC.md](file:///e:/Offline%20First/.gsd/SPEC.md)).
@@ -47,7 +47,25 @@ compatibility constraints. OTel/correlation tests passed (3), observability foun
 tests passed (15), and observability tracing tests passed (7).
 
 **Risks/Debt:** OTel export remains disabled unless an OTLP endpoint is configured.
-Phase 5 metrics and Grafana/Prometheus provisioning remain unimplemented.
+Application metric collection and Grafana/Prometheus provisioning remain unimplemented.
+
+## Phase 5 Wave 2 Summary
+
+**Objective:** Add bounded HTTP request metrics and a protected Prometheus exposition
+endpoint.
+
+**Changes:** Plan 5.2 completed in commits `68a5b45` and `717e29a`. HTTP metrics use
+route templates, allowlisted methods, normalized statuses, and exclude `/metrics` to
+prevent scrape feedback. The endpoint is disabled by default, requires a valid bearer
+token when enabled, and fails closed if no token is configured. See
+[5-2-SUMMARY.md](file:///e:/Offline%20First/.gsd/phases/5/5-2-SUMMARY.md).
+
+**Verification:** All 5 tests in `test_production_monitoring.py` passed, including
+cardinality/privacy checks, scrape exclusion, disabled-route behavior, missing/wrong/
+valid-token cases, OTel correlation propagation, and fail-open export.
+
+**Risks/Debt:** Application-level LLM, embedding, retrieval, database, process, Redis,
+and worker metrics remain for Plan 5.3.
 
 ## Wave 1 Summary
 
@@ -98,5 +116,5 @@ Phase 5 metrics and Grafana/Prometheus provisioning remain unimplemented.
 **Gap closure:** Plan 4.6 records the environment-only conflict resolution. `langchain-community` and `langchain-postgres` are absent from EduNova's declared backend set; the shared interpreter was left unmodified.
 
 ## Next Steps
-1. Execute Plan 5.2 (protected Prometheus endpoint and HTTP metrics), then Plans 5.3 and 5.4 in dependency order.
+1. Execute Plans 5.3 and 5.4 in dependency order.
 2. Independently verify all Phase 5 must-haves, update roadmap/state to Complete, and commit the phase closure.
