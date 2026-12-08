@@ -514,11 +514,12 @@ class ChatService:
                     message_id=client_message_id,
                     parent_id=parent_id,
                 )
+                user_msg_id = user_msg.id
 
                 safe_update_run(
                     ctx_run,
                     outputs={
-                        "user_message_id": user_msg.id,
+                        "user_message_id": user_msg_id,
                         "eff_app_mode": eff_app_mode.value,
                         "board": eff_board,
                         "class_grade": eff_class,
@@ -554,7 +555,7 @@ class ChatService:
             try:
                 try:
                     # Yield initial metadata
-                    yield f"data: {json.dumps({'type': 'metadata', 'user_message_id': user_msg.id, 'assistant_message_id': assistant_id})}\n\n"
+                    yield f"data: {json.dumps({'type': 'metadata', 'user_message_id': user_msg_id, 'assistant_message_id': assistant_id})}\n\n"
 
                     # 5. Build recent conversation history
                     recent = await self.repo.get_recent_messages(
@@ -814,7 +815,7 @@ class ChatService:
                 is_first_message = len(recent) <= 1
 
                 if client_disconnected:
-                    if user_msg is not None and final_text:
+                    if user_msg_id and final_text:
                         try:
                             await asyncio.shield(
                                 self.repo.save_message(
@@ -822,7 +823,7 @@ class ChatService:
                                     role="assistant",
                                     content=final_text,
                                     message_id=assistant_id,
-                                    parent_id=user_msg.id,
+                                    parent_id=user_msg_id,
                                 )
                             )
                         except (Exception, asyncio.CancelledError) as save_exc:
@@ -856,13 +857,13 @@ class ChatService:
                         },
                         metadata={"surface": "chat_stream"},
                     ) as persist_run:
-                        if user_msg is not None and final_text:
+                        if user_msg_id and final_text:
                             await self.repo.save_message(
                                 conversation_id=conversation_id,
                                 role="assistant",
                                 content=final_text,
                                 message_id=assistant_id,
-                                parent_id=user_msg.id,
+                                parent_id=user_msg_id,
                             )
 
                         if initial_title == "New Conversation" and is_first_message:
@@ -875,7 +876,7 @@ class ChatService:
                             persist_run,
                             outputs={
                                 "assistant_message_id": assistant_id,
-                                "saved_message": bool(user_msg is not None and final_text),
+                                "saved_message": bool(user_msg_id and final_text),
                                 "title_updated": bool(new_title),
                             },
                             metadata={
