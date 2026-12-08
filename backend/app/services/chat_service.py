@@ -4,13 +4,14 @@ import json
 import logging
 from contextlib import aclosing
 from datetime import datetime, timezone
-from typing import Optional, AsyncIterator
+from typing import Any, Optional, AsyncIterator
 from fastapi import HTTPException
+from langgraph.errors import GraphRecursionError
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.graphs import build_graph_config, chat_graph, run_chat_graph
 from app.observability.langsmith_config import build_trace_metadata
 from app.observability.redaction import redact_secrets
 from app.observability.tracing import (
-    llm_call_telemetry_scope,
     safe_set_usage_metadata,
     safe_trace,
     safe_update_run,
@@ -28,7 +29,7 @@ from app.services.openrouter_service import (
 gemini_service = openrouter_service  # Backwards compatibility alias
 from app.services.memory_service import MemoryService
 from app.services.routing_service import routing_service
-from app.services.domain_policy import domain_policy_service, DomainIntent
+from app.services.domain_policy import domain_policy_service
 from app.services.supabase_retrieval_service import SupabaseRetrievalService
 from app.schemas.rag import RAGRequestContext, RouteDecision, EvidenceOutcome, AppMode
 from app.models.conversation import Conversation
@@ -160,10 +161,8 @@ class ChatService:
             },
             metadata=root_metadata,
         ) as root_run:
-            # 1. Validate conversation exists and belongs to user
             conv = await self.get_conversation(conversation_id, user_id)
 
-            # 2-4. Memory extraction, retrieval, query normalization, and user message persistence
             async with safe_trace(
                 "ChatService.context_and_memory",
                 run_type="chain",
@@ -186,7 +185,6 @@ class ChatService:
                     current_prompt=normalized_content,
                     limit=5,
                 )
-
                 user_msg = await self.repo.save_message(
                     conversation_id=conversation_id,
                     role="user",
@@ -205,153 +203,128 @@ class ChatService:
                     end=True,
                 )
 
-            # Check domain policy classification before making external LLM calls
-            async with safe_trace(
-                "ChatService.domain_policy",
-                run_type="chain",
-                inputs={"query": normalized_content},
-                metadata={"surface": "chat_send"},
-            ) as policy_run:
-                domain_res = domain_policy_service.classify_prompt(normalized_content)
-                safe_update_run(
-                    policy_run,
-                    outputs={
-                        "domain_intent": domain_res.intent.value,
-                        "is_prohibited": domain_res.is_prohibited,
-                        "prohibited_category": domain_res.prohibited_category,
-                    },
-                    metadata={
-                        "domain_intent": domain_res.intent.value,
-                        "is_prohibited": domain_res.is_prohibited,
-                    },
-                    end=True,
-                )
-
-            if domain_res.is_prohibited:
-                refusal = domain_res.refusal_message or (
-                    "I am an educational AI tutor focused on academic coursework. "
-                    "This topic is outside my permitted educational scope."
-                )
-                assistant_msg = await self.repo.save_message(
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=refusal,
-                    parent_id=user_msg.id,
-                )
-                safe_update_run(
-                    root_run,
-                    outputs={
-                        "output": assistant_msg.content,
-                        "assistant_message_id": assistant_msg.id,
-                    },
-                    metadata={
-                        "route": "DIRECT",
-                        "short_circuited": True,
-                        "domain_intent": domain_res.intent.value,
-                    },
-                    end=True,
-                )
-                return user_msg, assistant_msg
-
-            if domain_res.intent == DomainIntent.AMBIGUOUS_CLARIFICATION and domain_res.clarification_prompt:
-                assistant_msg = await self.repo.save_message(
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=domain_res.clarification_prompt,
-                    parent_id=user_msg.id,
-                )
-                safe_update_run(
-                    root_run,
-                    outputs={
-                        "output": assistant_msg.content,
-                        "assistant_message_id": assistant_msg.id,
-                    },
-                    metadata={
-                        "route": "DIRECT",
-                        "short_circuited": True,
-                        "domain_intent": domain_res.intent.value,
-                    },
-                    end=True,
-                )
-                return user_msg, assistant_msg
-
-            # 5. Load bounded context (most recent N messages including the one just saved)
             recent = await self.repo.get_recent_messages(
                 conversation_id=conversation_id,
                 limit=settings.chat_context_messages,
             )
-
-            # 6. Format as Gemini history
             history = []
             for msg in recent:
                 role = "user" if msg.role == "user" else "model"
                 history.append({"role": role, "parts": [msg.content]})
 
-            # 7. Call OpenRouter with injected memory context under isolated per-call telemetry
-            gen_kwargs = {}
-            if memory_context:
-                gen_kwargs["memory_context"] = memory_context
+            telemetry_slot: dict[str, Any] = {}
+            graph_config = build_graph_config(
+                {
+                    "db": self.db,
+                    "repo": self.repo,
+                    "telemetry_slot": telemetry_slot,
+                    "raise_on_recursion_error": True,
+                }
+            )
+            initial_state = {
+                "mode": "send",
+                "conversation_id": conversation_id,
+                "student_message": content,
+                "normalized_content": normalized_content,
+                "memory_context": memory_context,
+                "explanation_mode": explanation_mode,
+                "history": history,
+                "surface": "chat_send",
+                "app_mode": "student",
+            }
+            try:
+                result = await run_chat_graph(initial_state, config=graph_config)
+            except OpenRouterPaymentError as pay_err:
+                safe_update_run(
+                    root_run,
+                    metadata={
+                        "route": "DIRECT",
+                        "error_code": "PAYMENT_REQUIRED",
+                        "model_used": telemetry_slot.get("model_used"),
+                        "provider": telemetry_slot.get("provider"),
+                        "fallback_used": telemetry_slot.get("fallback_used"),
+                    },
+                    end=False,
+                )
+                raise HTTPException(status_code=402, detail=str(pay_err)) from pay_err
+            except OpenRouterAuthError as auth_err:
+                safe_update_run(
+                    root_run,
+                    metadata={
+                        "route": "DIRECT",
+                        "error_code": "AUTH_FAILED",
+                        "model_used": telemetry_slot.get("model_used"),
+                        "provider": telemetry_slot.get("provider"),
+                        "fallback_used": telemetry_slot.get("fallback_used"),
+                    },
+                    end=False,
+                )
+                raise HTTPException(
+                    status_code=401,
+                    detail="AI service authentication failed. Please check server configuration.",
+                ) from auth_err
+            except GraphRecursionError as exc:
+                safe_update_run(
+                    root_run,
+                    metadata={
+                        "route": "DIRECT",
+                        "error_code": "GRAPH_RECURSION_LIMIT",
+                        "model_used": telemetry_slot.get("model_used"),
+                        "provider": telemetry_slot.get("provider"),
+                        "fallback_used": telemetry_slot.get("fallback_used"),
+                    },
+                    end=False,
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail="AI service temporarily unavailable. Please try again.",
+                ) from exc
+            except Exception as exc:
+                logger.error(
+                    "Chat graph failed for conv=%s: %s",
+                    conversation_id,
+                    type(exc).__name__,
+                )
+                safe_update_run(
+                    root_run,
+                    metadata={
+                        "route": "DIRECT",
+                        "error_code": type(exc).__name__,
+                        "model_used": telemetry_slot.get("model_used"),
+                        "provider": telemetry_slot.get("provider"),
+                        "fallback_used": telemetry_slot.get("fallback_used"),
+                    },
+                    end=False,
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail="AI service temporarily unavailable. Please try again.",
+                ) from exc
 
-            with llm_call_telemetry_scope() as llm_telemetry:
-                try:
-                    ai_text = await openrouter_service.generate_response(
-                        history=history,
-                        explanation_mode=explanation_mode,
-                        **gen_kwargs
-                    )
-                except OpenRouterPaymentError as pay_err:
-                    logger.error(f"OpenRouter payment error: {pay_err}")
-                    safe_update_run(
-                        root_run,
-                        metadata={
-                            "route": "DIRECT",
-                            "error_code": "PAYMENT_REQUIRED",
-                            "model_used": llm_telemetry.get("model_used"),
-                            "provider": llm_telemetry.get("provider"),
-                            "fallback_used": llm_telemetry.get("fallback_used"),
-                        },
-                        end=False,
-                    )
-                    raise HTTPException(
-                        status_code=402,
-                        detail=str(pay_err),
-                    ) from pay_err
-                except OpenRouterAuthError as auth_err:
-                    logger.error(f"OpenRouter auth error: {auth_err}")
-                    safe_update_run(
-                        root_run,
-                        metadata={
-                            "route": "DIRECT",
-                            "error_code": "AUTH_FAILED",
-                            "model_used": llm_telemetry.get("model_used"),
-                            "provider": llm_telemetry.get("provider"),
-                            "fallback_used": llm_telemetry.get("fallback_used"),
-                        },
-                        end=False,
-                    )
-                    raise HTTPException(
-                        status_code=401,
-                        detail="AI service authentication failed. Please check server configuration.",
-                    ) from auth_err
-                except Exception as exc:
-                    logger.error(f"OpenRouter call failed for conv={conversation_id}: {type(exc).__name__}")
-                    safe_update_run(
-                        root_run,
-                        metadata={
-                            "route": "DIRECT",
-                            "error_code": type(exc).__name__,
-                            "model_used": llm_telemetry.get("model_used"),
-                            "provider": llm_telemetry.get("provider"),
-                            "fallback_used": llm_telemetry.get("fallback_used"),
-                        },
-                        end=False,
-                    )
-                    raise HTTPException(
-                        status_code=502,
-                        detail="AI service temporarily unavailable. Please try again.",
-                    ) from exc
+            domain_intent = result.get("domain_intent")
+            answer_text = result.get("answer_text", "")
+            if result.get("short_circuited"):
+                assistant_msg = await self.repo.save_message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=answer_text,
+                    parent_id=user_msg.id,
+                )
+                safe_update_run(
+                    root_run,
+                    outputs={
+                        "output": assistant_msg.content,
+                        "assistant_message_id": assistant_msg.id,
+                    },
+                    metadata={
+                        "route": "DIRECT",
+                        "short_circuited": True,
+                        "domain_intent": domain_intent,
+                    },
+                    end=True,
+                )
+                return user_msg, assistant_msg
 
-            # 8-9. Save assistant response and update conversation metadata
             async with safe_trace(
                 "ChatService.persistence",
                 run_type="chain",
@@ -364,12 +337,12 @@ class ChatService:
                 assistant_msg = await self.repo.save_message(
                     conversation_id=conversation_id,
                     role="assistant",
-                    content=ai_text,
+                    content=answer_text,
                     parent_id=user_msg.id,
                 )
                 logger.info(f"Saved assistant message id={assistant_msg.id}")
 
-                is_first_message = len(recent) <= 1
+                is_first_message = (result.get("recent_count") or 0) <= 1
                 new_title = None
                 if conv.title == "New Conversation" and is_first_message:
                     new_title = await _generate_title(content)
@@ -390,19 +363,19 @@ class ChatService:
                     end=True,
                 )
 
-            safe_set_usage_metadata(root_run, llm_telemetry.get("usage_metadata"))
+            safe_set_usage_metadata(root_run, telemetry_slot.get("usage_metadata"))
             safe_update_run(
                 root_run,
                 outputs={
-                    "output": ai_text,
+                    "output": answer_text,
                     "assistant_message_id": assistant_msg.id,
                 },
                 metadata={
                     "route": "DIRECT",
-                    "model_used": llm_telemetry.get("model_used"),
-                    "provider": llm_telemetry.get("provider"),
-                    "finish_reason": llm_telemetry.get("finish_reason"),
-                    "fallback_used": llm_telemetry.get("fallback_used"),
+                    "model_used": telemetry_slot.get("model_used"),
+                    "provider": telemetry_slot.get("provider"),
+                    "finish_reason": telemetry_slot.get("finish_reason"),
+                    "fallback_used": telemetry_slot.get("fallback_used"),
                 },
                 end=True,
             )
@@ -549,7 +522,7 @@ class ChatService:
             standalone_query: Optional[str] = None
             evidence_outcome: Optional[str] = None
             citation_count = 0
-            llm_telemetry: dict = {}
+            llm_telemetry: dict[str, Any] = {}
             new_title: Optional[str] = None
 
             try:
@@ -580,197 +553,69 @@ class ChatService:
                         conversation_history=history,
                     )
 
-                    # 7. Evaluate Route
-                    route_decision, standalone_query = await routing_service.route_query(
-                        normalized_content, rag_context
+                    llm_telemetry = {}
+                    graph_config = build_graph_config(
+                        {
+                            "db": self.db,
+                            "repo": self.repo,
+                            "rag_context": rag_context,
+                            "telemetry_slot": llm_telemetry,
+                        }
                     )
-                    yield f"data: {json.dumps({'type': 'route', 'decision': route_decision.value, 'query': standalone_query})}\n\n"
-
-                    # Check domain policy classification decisions
-                    domain_info = rag_context.domain_classification or {}
-                    if domain_info.get("is_prohibited"):
-                        refusal_msg = domain_info.get("refusal_message") or (
-                            "I am an educational AI tutor focused on academic coursework. "
-                            "This topic is outside my permitted educational scope."
+                    initial_state = {
+                        "mode": "stream",
+                        "conversation_id": conversation_id,
+                        "student_message": content,
+                        "normalized_content": normalized_content,
+                        "memory_context": memory_context,
+                        "explanation_mode": explanation_mode,
+                        "history": history,
+                        "app_mode": eff_app_mode.value,
+                        "board": eff_board,
+                        "class_grade": eff_class,
+                        "subject": eff_subject,
+                        "language": eff_language,
+                        "selected_chapter": selected_chapter,
+                        "surface": "chat_stream",
+                    }
+                    async with aclosing(
+                        chat_graph.astream(
+                            initial_state,
+                            config=graph_config,
+                            stream_mode=["custom", "updates"],
                         )
-                        accumulated_chunks.append(refusal_msg)
-                        yield f"data: {json.dumps({'type': 'token', 'content': refusal_msg})}\n\n"
-                        return
-
-                    if domain_info.get("intent") == "AMBIGUOUS_CLARIFICATION" and domain_info.get("clarification_prompt"):
-                        clarif_msg = domain_info["clarification_prompt"]
-                        accumulated_chunks.append(clarif_msg)
-                        yield f"data: {json.dumps({'type': 'token', 'content': clarif_msg})}\n\n"
-                        return
-
-                    if domain_info.get("intent") == "MIXED_INTENT":
-                        declined = domain_info.get("declined_subquery") or "the non-academic request"
-                        mixed_notice = (
-                            f"*(Note: As an educational assistant, I cannot provide advice on '{declined}', "
-                            f"but here is the help for your academic question:)*\n\n"
-                        )
-                        accumulated_chunks.append(mixed_notice)
-                        yield f"data: {json.dumps({'type': 'token', 'content': mixed_notice})}\n\n"
-
-                    if route_decision == RouteDecision.RAG:
-                        retrieval_service = SupabaseRetrievalService(self.db)
-                        async with safe_trace(
-                            "ChatService.query_normalization",
-                            run_type="chain",
-                            inputs={
-                                "standalone_query": standalone_query,
-                                "content": normalized_content,
-                            },
-                            metadata={"surface": "chat_stream"},
-                        ) as qnorm_run:
-                            retrieval_query = (
-                                normalize_query(standalone_query)
-                                if standalone_query
-                                else normalized_content
-                            )
-                            safe_update_run(
-                                qnorm_run,
-                                outputs={"query": retrieval_query},
-                                metadata={"used_standalone_query": bool(standalone_query)},
-                                end=True,
-                            )
-
-                        retrieval_resp = await retrieval_service.retrieve(
-                            retrieval_query, rag_context, top_k=5
-                        )
-                        evidence_outcome = retrieval_resp.evidence_outcome.value
-
-                        if retrieval_resp.evidence_outcome == EvidenceOutcome.CORPUS_NOT_CONFIGURED:
-                            msg = "General Mode knowledge retrieval is currently not configured in this release. Please switch to School Mode for syllabus-grounded learning or ask general questions directly."
-                            accumulated_chunks.append(msg)
-                            yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
-
-                        elif retrieval_resp.evidence_outcome == EvidenceOutcome.RETRIEVAL_ERROR:
-                            msg = f"Unable to retrieve curriculum references: {retrieval_resp.error_detail or 'Retrieval error'}. Please check network connection and credentials."
-                            accumulated_chunks.append(msg)
-                            yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
-
-                        elif retrieval_resp.evidence_outcome == EvidenceOutcome.CROSS_CURRICULUM_MATCH:
-                            b_str = eff_board or "CBSE"
-                            curr_c = f"Class {eff_class}" if eff_class else "your class"
-                            curr_s = f" {eff_subject}" if eff_subject else ""
-                            s_class = retrieval_resp.suggested_class or ""
-                            s_sub = retrieval_resp.suggested_subject or ""
-                            s_chap = retrieval_resp.suggested_chapter or ""
-
-                            details = []
-                            if s_class:
-                                details.append(f"Class {s_class}")
-                            if s_sub:
-                                details.append(s_sub)
-                            if s_chap:
-                                details.append(f"Chapter '{s_chap}'")
-                            loc_str = " ".join(details) if details else "another class in the official curriculum"
-
-                            msg = (
-                                f"This topic is not part of the official curriculum for {b_str} {curr_c}{curr_s}. "
-                                f"However, it is covered in the official {b_str} curriculum under **{loc_str}**. "
-                                f"To study this topic with verified curriculum grounding, please update your class or subject in Settings."
-                            )
-                            accumulated_chunks.append(msg)
-                            yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
-
-                        elif retrieval_resp.evidence_outcome == EvidenceOutcome.MISSING:
-                            b_str = eff_board or "your"
-                            c_str = f" Class {eff_class}" if eff_class else ""
-                            s_str = f" {eff_subject}" if eff_subject else ""
-                            msg = f"This topic was not found in the official curriculum corpus for {b_str}{c_str}{s_str}. Please verify the chapter or check your curriculum topics."
-                            accumulated_chunks.append(msg)
-                            yield f"data: {json.dumps({'type': 'token', 'content': msg})}\n\n"
-
-                        else:
-                            # SUFFICIENT, UNCERTAIN, or DEGRADED_KEYWORD_ONLY evidence
-                            async with safe_trace(
-                                "ChatService.context_construction",
-                                run_type="chain",
-                                inputs={
-                                    "evidence_outcome": evidence_outcome,
-                                    "chunk_count": len(retrieval_resp.chunks),
-                                },
-                                metadata={
-                                    "surface": "chat_stream",
-                                    "evidence_outcome": evidence_outcome,
-                                },
-                            ) as cc_run:
-                                citations = [
-                                    {
-                                        "chunk_id": c.chunk_id,
-                                        "textbook_title": c.textbook_title,
-                                        "chapter": c.chapter,
-                                        "section": c.section,
-                                        "page_reference": c.page_reference,
-                                        "score": c.normalized_score,
-                                    }
-                                    for c in retrieval_resp.chunks
-                                ]
-                                citation_count = len(citations)
-
-                                grounded_context = "\nOfficial Curriculum References:\n"
-                                for i, c in enumerate(retrieval_resp.chunks, 1):
-                                    ref = f"[{i}] {c.textbook_title or ''} (Chapter: {c.chapter or 'N/A'}, Page: {c.page_reference or 'N/A'}):\n{c.content}\n\n"
-                                    grounded_context += ref
-
-                                combined_memory = f"{memory_context}\n{grounded_context}".strip()
-                                safe_update_run(
-                                    cc_run,
-                                    outputs={
-                                        "evidence_outcome": evidence_outcome,
-                                        "citation_count": citation_count,
-                                        "grounded_context_chars": len(grounded_context),
-                                        "grounded_context": grounded_context,
-                                    },
-                                    metadata={
-                                        "evidence_outcome": evidence_outcome,
-                                        "citation_count": citation_count,
-                                        "grounded_context_chars": len(grounded_context),
-                                    },
-                                    end=True,
-                                )
-
-                            yield f"data: {json.dumps({'type': 'citations', 'outcome': retrieval_resp.evidence_outcome.value, 'citations': citations})}\n\n"
-
-                            if retrieval_resp.evidence_outcome == EvidenceOutcome.UNCERTAIN:
-                                uncertain_disclaimer = "\n> [!NOTE]\n> Limited curriculum evidence was found for this specific query. If needed, please clarify the exact chapter or topic name.\n\n"
-                                accumulated_chunks.append(uncertain_disclaimer)
-                                yield f"data: {json.dumps({'type': 'token', 'content': uncertain_disclaimer})}\n\n"
-                            elif retrieval_resp.evidence_outcome == EvidenceOutcome.DEGRADED_KEYWORD_ONLY:
-                                degraded_disclaimer = "\n> [!WARNING]\n> Semantic vector search is operating in degraded keyword-only mode. Content was matched via lexical keywords.\n\n"
-                                accumulated_chunks.append(degraded_disclaimer)
-                                yield f"data: {json.dumps({'type': 'token', 'content': degraded_disclaimer})}\n\n"
-
-                            with llm_call_telemetry_scope() as call_slot:
-                                llm_telemetry = call_slot
-                                async with aclosing(
-                                    openrouter_service.generate_response_stream(
-                                        history=history,
-                                        explanation_mode=explanation_mode,
-                                        memory_context=combined_memory,
-                                    )
-                                ) as token_stream:
-                                    async for token in token_stream:
-                                        accumulated_chunks.append(token)
-                                        yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
-
-                    else:
-                        # DIRECT generation
-                        with llm_call_telemetry_scope() as call_slot:
-                            llm_telemetry = call_slot
-                            async with aclosing(
-                                openrouter_service.generate_response_stream(
-                                    history=history,
-                                    explanation_mode=explanation_mode,
-                                    memory_context=memory_context,
-                                )
-                            ) as token_stream:
-                                async for token in token_stream:
-                                    accumulated_chunks.append(token)
-                                    yield f"data: {json.dumps({'type': 'token', 'content': token})}\n\n"
-
+                    ) as graph_stream:
+                        async for mode, chunk in graph_stream:
+                            if mode == "custom" and isinstance(chunk, dict):
+                                if chunk.get("type") == "route":
+                                    raw_decision = chunk.get("decision")
+                                    try:
+                                        route_decision = RouteDecision(raw_decision)
+                                    except (TypeError, ValueError):
+                                        route_decision = raw_decision
+                                    standalone_query = chunk.get("query")
+                                elif chunk.get("type") == "citations":
+                                    evidence_outcome = chunk.get("outcome")
+                                    citation_count = len(chunk.get("citations") or [])
+                                elif chunk.get("type") == "token":
+                                    accumulated_chunks.append(chunk.get("content", ""))
+                                yield f"data: {json.dumps(chunk)}\n\n"
+                            elif mode == "updates" and isinstance(chunk, dict):
+                                for node_update in chunk.values():
+                                    if not isinstance(node_update, dict):
+                                        continue
+                                    if "route_decision" in node_update:
+                                        raw_decision = node_update["route_decision"]
+                                        try:
+                                            route_decision = RouteDecision(raw_decision)
+                                        except (TypeError, ValueError):
+                                            route_decision = raw_decision
+                                    if "standalone_query" in node_update:
+                                        standalone_query = node_update["standalone_query"]
+                                    if "evidence_outcome" in node_update:
+                                        evidence_outcome = node_update["evidence_outcome"]
+                                    if "citation_count" in node_update:
+                                        citation_count = node_update["citation_count"]
                 except OpenRouterPaymentError as pay_err:
                     stream_interrupted = True
                     error_code = "PAYMENT_REQUIRED"
@@ -789,6 +634,11 @@ class ChatService:
                     error_summary = redact_secrets(str(rate_err))
                     logger.warning(f"OpenRouter rate limit in stream conv={conversation_id}: {rate_err}")
                     yield f"data: {json.dumps({'type': 'error', 'error_code': 'RATE_LIMIT_EXCEEDED', 'detail': 'AI service is temporarily rate limited. Please try again in a moment.'})}\n\n"
+                except GraphRecursionError as exc:
+                    stream_interrupted = True
+                    error_code = "GRAPH_RECURSION_LIMIT"
+                    error_summary = redact_secrets(f"{type(exc).__name__}: {exc}")
+                    yield f"data: {json.dumps({'type': 'error', 'error_code': 'GRAPH_RECURSION_LIMIT', 'detail': 'AI service could not complete this response safely.'})}\n\n"
                 except (GeneratorExit, asyncio.CancelledError):
                     raise
                 except Exception as exc:
@@ -886,6 +736,8 @@ class ChatService:
                             end=True,
                         )
 
+                await self.db.refresh(conv, attribute_names=["messages"])
+
                 if stream_interrupted and not client_disconnected:
                     finish_reason = "error"
                 elif client_disconnected:
@@ -909,7 +761,11 @@ class ChatService:
                         "assistant_message_id": assistant_id,
                     },
                     metadata={
-                        "route": route_decision.value if route_decision else None,
+                        "route": (
+                            getattr(route_decision, "value", route_decision)
+                            if route_decision
+                            else None
+                        ),
                         "evidence_outcome": evidence_outcome,
                         "citation_count": citation_count,
                         "finish_reason": finish_reason,
