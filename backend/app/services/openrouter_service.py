@@ -405,6 +405,7 @@ class OpenRouterService:
         Sends request to OpenRouter and returns full assistant response.
         Intelligently handles HTTP 402 payment errors and falls back across models where appropriate.
         """
+        call_start = time.perf_counter()
         run_tree = (
             None
             if is_wrapped_service_trace_suppressed("llm")
@@ -602,6 +603,7 @@ class OpenRouterService:
                 error_codes=list(error_codes),
                 explanation_mode=explanation_mode,
                 stream=False,
+                duration_ms=(time.perf_counter() - call_start) * 1000,
             )
 
     async def generate_response_stream(
@@ -910,6 +912,7 @@ class OpenRouterService:
                     ttft_ms=ttft_ms,
                     chunk_count=chunk_count,
                     accumulated_chars=accumulated_chars,
+                    duration_ms=(time.perf_counter() - stream_start) * 1000,
                 )
 
     @safe_traceable(

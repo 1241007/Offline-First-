@@ -1,6 +1,8 @@
 """Authenticated Prometheus exposition and bounded HTTP request metrics."""
 
 import hmac
+import logging
+import math
 import re
 import time
 from typing import Any
@@ -12,6 +14,69 @@ from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, G
 from app.core.config import settings
 
 REGISTRY = CollectorRegistry(auto_describe=True)
+logger = logging.getLogger(__name__)
+
+LLM_CALLS_TOTAL = Counter(
+    "edunova_llm_calls",
+    "LLM calls by bounded provider, model family, outcome, and stream mode.",
+    ("provider", "model", "outcome", "stream"),
+    registry=REGISTRY,
+)
+LLM_CALL_DURATION_SECONDS = Histogram(
+    "edunova_llm_call_duration_seconds",
+    "Duration of completed LLM calls in seconds.",
+    ("provider", "model", "stream"),
+    buckets=(0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120),
+    registry=REGISTRY,
+)
+LLM_PROVIDER_AVAILABILITY = Gauge(
+    "edunova_llm_provider_available",
+    "Whether the latest LLM call to a provider succeeded.",
+    ("provider",),
+    registry=REGISTRY,
+)
+LLM_MODEL_USAGE_TOTAL = Counter(
+    "edunova_llm_model_usage",
+    "LLM calls by bounded provider and model family.",
+    ("provider", "model"),
+    registry=REGISTRY,
+)
+LLM_TOKENS_TOTAL = Counter(
+    "edunova_llm_tokens",
+    "LLM tokens reported by providers.",
+    ("provider", "model", "direction"),
+    registry=REGISTRY,
+)
+LLM_REPORTED_COST_TOTAL = Counter(
+    "edunova_llm_reported_cost",
+    "Provider-reported LLM cost in USD.",
+    ("provider", "model"),
+    registry=REGISTRY,
+)
+LLM_FALLBACKS_TOTAL = Counter(
+    "edunova_llm_fallbacks",
+    "LLM calls that used a fallback model.",
+    ("provider", "model"),
+    registry=REGISTRY,
+)
+LLM_TIMEOUTS_TOTAL = Counter(
+    "edunova_llm_timeouts",
+    "LLM calls that timed out.",
+    ("provider", "model"),
+    registry=REGISTRY,
+)
+LLM_RATE_LIMIT_FAILURES_TOTAL = Counter(
+    "edunova_llm_rate_limit_failures",
+    "LLM calls rejected with HTTP 429 or 402.",
+    ("provider", "model", "status_code"),
+    registry=REGISTRY,
+)
+LLM_FAILURES_TOTAL = Counter(
+    "edunova_llm_failures",
+    "LLM calls by bounded failure category.",
+    ("provider", "model", "outcome"),
+    registry=REGISTRY,
+)
 HTTP_REQUESTS_TOTAL = Counter(
     "edunova_http_requests",
     "Total HTTP requests handled by EduNova.",
@@ -43,6 +108,84 @@ _METHODS = frozenset(
 )
 _ROUTE_TEMPLATE_RE = re.compile(r"^/[A-Za-z0-9._~{}:/-]{0,255}$")
 _UNKNOWN_ROUTE = "__unmatched__"
+_PROVIDERS = frozenset({"google", "openai", "anthropic", "meta", "mistral", "deepseek", "other"})
+
+
+def _provider_label(value: object) -> str:
+    if not isinstance(value, str):
+        return "other"
+    normalized = value.strip().casefold().split("/", 1)[0]
+    return normalized if normalized in _PROVIDERS else "other"
+
+
+def _model_label(value: object) -> str:
+    if not isinstance(value, str):
+        return "other"
+    normalized = value.strip().casefold()
+    if "free" in normalized:
+        return "free"
+    for family in ("gemini", "claude", "gpt", "llama", "mistral", "deepseek"):
+        if family in normalized:
+            return family
+    return "other"
+
+
+def _nonnegative_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def record_llm_metrics(fields: dict[str, Any]) -> None:
+    """Record LLM telemetry using only finite label domains and validated numeric values."""
+    try:
+        provider = _provider_label(fields.get("provider"))
+        model = _model_label(fields.get("model_used"))
+        finish_reason = str(fields.get("finish_reason", "")).casefold()
+        outcome = "error" if finish_reason == "error" else "success"
+        stream = "true" if fields.get("stream") is True else "false"
+        LLM_CALLS_TOTAL.labels(provider, model, outcome, stream).inc()
+        LLM_MODEL_USAGE_TOTAL.labels(provider, model).inc()
+        LLM_PROVIDER_AVAILABILITY.labels(provider).set(1 if outcome == "success" else 0)
+
+        duration_ms = _nonnegative_number(fields.get("duration_ms"))
+        if duration_ms is not None:
+            LLM_CALL_DURATION_SECONDS.labels(provider, model, stream).observe(
+                duration_ms / 1000
+            )
+
+        usage = fields.get("usage_metadata")
+        if isinstance(usage, dict):
+            for key, direction in (("input_tokens", "input"), ("output_tokens", "output")):
+                token_count = _nonnegative_number(usage.get(key))
+                if token_count is not None:
+                    LLM_TOKENS_TOTAL.labels(provider, model, direction).inc(token_count)
+            reported_cost = _nonnegative_number(usage.get("total_cost"))
+            if reported_cost is not None:
+                LLM_REPORTED_COST_TOTAL.labels(provider, model).inc(reported_cost)
+
+        if fields.get("fallback_used") is True:
+            LLM_FALLBACKS_TOTAL.labels(provider, model).inc()
+
+        error_codes = fields.get("error_codes")
+        normalized_errors = (
+            [str(code).casefold() for code in error_codes]
+            if isinstance(error_codes, (list, tuple))
+            else []
+        )
+        if any("timeout" in code for code in normalized_errors):
+            LLM_TIMEOUTS_TOTAL.labels(provider, model).inc()
+        if any("rate_limit" in code or "429" in code for code in normalized_errors):
+            LLM_RATE_LIMIT_FAILURES_TOTAL.labels(provider, model, "429").inc()
+            LLM_FAILURES_TOTAL.labels(provider, model, "rate_limited").inc()
+        elif any("payment" in code or "402" in code for code in normalized_errors):
+            LLM_RATE_LIMIT_FAILURES_TOTAL.labels(provider, model, "402").inc()
+            LLM_FAILURES_TOTAL.labels(provider, model, "payment_required").inc()
+        elif outcome == "error":
+            LLM_FAILURES_TOTAL.labels(provider, model, "error").inc()
+    except Exception:
+        logger.exception("Failed to record bounded LLM metrics")
 
 
 def _method_label(method: object) -> str:

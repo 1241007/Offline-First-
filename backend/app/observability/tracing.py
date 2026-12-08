@@ -25,6 +25,7 @@ from app.observability.langsmith_config import (
     should_sample_trace,
 )
 from app.observability.redaction import redact_secrets
+from app.observability.metrics import record_llm_metrics
 
 try:
     from langsmith.run_helpers import (
@@ -817,7 +818,8 @@ def llm_call_telemetry_scope() -> Iterator[dict[str, Any]]:
 
 
 def record_llm_call_telemetry(**fields: Any) -> None:
-    """Record telemetry fields into the active per-call LLM telemetry scope, if any."""
+    """Record bounded metrics and bind safe telemetry fields to the active call scope."""
+    record_llm_metrics(fields)
     slot = _llm_telemetry_var.get()
     if slot is not None:
         slot.update(fields)

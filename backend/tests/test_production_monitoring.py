@@ -22,9 +22,16 @@ from app.observability.metrics import (
     HTTP_ERRORS_TOTAL,
     HTTP_REQUESTS_IN_PROGRESS,
     HTTP_REQUESTS_TOTAL,
+    LLM_CALLS_TOTAL,
+    LLM_FALLBACKS_TOTAL,
+    LLM_RATE_LIMIT_FAILURES_TOTAL,
+    LLM_REPORTED_COST_TOTAL,
+    LLM_TIMEOUTS_TOTAL,
+    LLM_TOKENS_TOTAL,
     HttpMetricsMiddleware,
     configure_metrics,
 )
+from app.observability.tracing import record_llm_call_telemetry
 
 
 @pytest.mark.asyncio
@@ -293,5 +300,92 @@ async def test_metrics_auth_fails_closed_and_disabled_route_is_absent(
     assert request_count() == count_before_scrapes
     assert valid_token_response.headers["content-type"].startswith("text/plain")
     assert b"edunova_http_requests_total" in valid_token_response.content
+
+
+def test_llm_metrics_cover_usage_fallback_and_bounded_failures():
+    def metric_value(metric, name: str, labels: dict[str, str]) -> float:
+        return sum(
+            sample.value
+            for sample in metric.collect()[0].samples
+            if sample.name == name and sample.labels == labels
+        )
+
+    record_llm_call_telemetry(
+        provider="Google",
+        model_used="google/gemini-3.8-flash",
+        finish_reason="stop",
+        usage_metadata={"input_tokens": 12, "output_tokens": 7, "total_cost": 0.004},
+        fallback_used=False,
+        error_codes=[],
+        stream=False,
+        duration_ms=125,
+        user_id="private-user-canary",
+        prompt="private-prompt-canary",
+    )
+    record_llm_call_telemetry(
+        provider="unlisted-provider-canary",
+        model_used="unlisted-model-canary",
+        finish_reason="stop",
+        fallback_used=True,
+        error_codes=[],
+        stream=True,
+        duration_ms=250,
+    )
+    for code in ("ReadTimeout", "RATE_LIMIT_EXCEEDED", "PAYMENT_REQUIRED"):
+        record_llm_call_telemetry(
+            provider="Google",
+            model_used="google/gemini-3.8-flash",
+            finish_reason="error",
+            fallback_used=False,
+            error_codes=[code],
+            stream=False,
+            duration_ms=500,
+        )
+
+    provider_model = {"provider": "google", "model": "gemini"}
+    assert metric_value(
+        LLM_CALLS_TOTAL,
+        "edunova_llm_calls_total",
+        {**provider_model, "outcome": "success", "stream": "false"},
+    ) >= 1
+    assert metric_value(
+        LLM_TOKENS_TOTAL,
+        "edunova_llm_tokens_total",
+        {**provider_model, "direction": "input"},
+    ) >= 12
+    assert metric_value(
+        LLM_REPORTED_COST_TOTAL,
+        "edunova_llm_reported_cost_total",
+        provider_model,
+    ) >= 0.004
+    assert metric_value(
+        LLM_FALLBACKS_TOTAL,
+        "edunova_llm_fallbacks_total",
+        {"provider": "other", "model": "other"},
+    ) >= 1
+    assert metric_value(
+        LLM_TIMEOUTS_TOTAL,
+        "edunova_llm_timeouts_total",
+        provider_model,
+    ) >= 1
+    assert metric_value(
+        LLM_RATE_LIMIT_FAILURES_TOTAL,
+        "edunova_llm_rate_limit_failures_total",
+        {**provider_model, "status_code": "429"},
+    ) >= 1
+    assert metric_value(
+        LLM_RATE_LIMIT_FAILURES_TOTAL,
+        "edunova_llm_rate_limit_failures_total",
+        {**provider_model, "status_code": "402"},
+    ) >= 1
+
+    exposition = generate_latest(metrics.REGISTRY).decode("utf-8")
+    for canary in (
+        "private-user-canary",
+        "private-prompt-canary",
+        "unlisted-provider-canary",
+        "unlisted-model-canary",
+    ):
+        assert canary not in exposition
 
 
