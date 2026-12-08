@@ -1,0 +1,135 @@
+groups:
+  - name: edunova_http_alerts
+    rules:
+      - alert: EduNovaHighHttpErrorRate
+        expr: |
+          (
+            sum(rate(edunova_http_errors_total[5m]))
+            /
+            clamp_min(sum(rate(edunova_http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EduNova HTTP 5xx error rate exceeds 5%"
+          description: "HTTP 5xx error ratio has been above 5% for 5 minutes."
+
+      - alert: EduNovaHighHttpLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(edunova_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 2.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EduNova HTTP P95 latency exceeds 2.5s"
+          description: "Non-streaming API P95 latency has exceeded 2.5s for 5 minutes."
+
+  - name: edunova_llm_alerts
+    rules:
+      - alert: EduNovaLlmProviderUnavailable
+        expr: min(edunova_llm_provider_available) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EduNova LLM provider unavailable"
+          description: "At least one configured LLM provider has reported unavailable for 2 minutes."
+
+      - alert: EduNovaHighLlmFailureRate
+        expr: |
+          (
+            sum(rate(edunova_llm_failures_total[5m]))
+            /
+            clamp_min(sum(rate(edunova_llm_calls_total[5m])), 0.001)
+          ) > 0.10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EduNova LLM failure rate exceeds 10%"
+          description: "LLM call failure ratio has exceeded 10% over 5 minutes."
+
+      - alert: EduNovaLlmLatencyP95High
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(edunova_llm_call_duration_seconds_bucket[5m])) by (le)
+          ) > 15.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EduNova LLM P95 generation latency exceeds 15s"
+          description: "LLM call duration P95 has been above 15s for 5 minutes."
+
+      - alert: EduNovaLlmRateLimitSpike
+        expr: sum(rate(edunova_llm_rate_limit_failures_total[5m])) > 0.05
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EduNova OpenRouter rate-limit/quota failures elevated"
+          description: "Rate-limit or payment quota errors exceed 0.05/s over 3 minutes."
+
+  - name: edunova_rag_alerts
+    rules:
+      - alert: EduNovaRagRetrievalErrors
+        expr: |
+          (
+            sum(rate(edunova_rag_retrieval_errors_total[5m]))
+            /
+            clamp_min(sum(rate(edunova_rag_retrievals_total[5m])), 0.001)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EduNova RAG retrieval error rate exceeds 5%"
+          description: "Supabase hybrid retrieval errors exceed 5% over 5 minutes."
+
+      - alert: EduNovaRagEmptyResultSpike
+        expr: |
+          (
+            sum(rate(edunova_rag_empty_results_total[10m]))
+            /
+            clamp_min(sum(rate(edunova_rag_retrievals_total[10m])), 0.001)
+          ) > 0.40
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EduNova RAG empty retrieval rate exceeds 40%"
+          description: "Empty curriculum retrieval ratio exceeded 40% for 10 minutes."
+
+  - name: edunova_infrastructure_alerts
+    rules:
+      - alert: EduNovaDbPoolExhaustionRisk
+        expr: edunova_db_pool_utilization > 0.85
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "EduNova DB connection pool utilization above 85%"
+          description: "Async SQLAlchemy connection pool utilization has exceeded 85% for 3 minutes."
+
+      - alert: EduNovaRoadmapWorkerDown
+        expr: edunova_roadmap_job_worker_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EduNova roadmap background job worker is down"
+          description: "edunova_roadmap_job_worker_up has been 0 for 2 minutes."
+
+      - alert: EduNovaRedisUnhealthy
+        expr: (edunova_redis_configured == 1) and (edunova_redis_health == 0)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EduNova configured Redis rate-limit store is unhealthy"
+          description: "Redis is configured but failing health checks for 2 minutes."
