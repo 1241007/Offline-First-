@@ -8,13 +8,17 @@ import math
 import os
 import random
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.middleware.correlation import correlation_id_var
-from app.observability.redaction import redact_payload, redact_secrets
+from app.observability.redaction import (
+    _summarize_content,
+    redact_payload,
+    redact_secrets,
+)
 
 try:
     from langsmith import Client, configure as langsmith_configure
@@ -60,6 +64,110 @@ def _redact_run_dict(payload: Any) -> dict[str, Any]:
     if isinstance(sanitized, Mapping):
         return dict(sanitized)
     return {"value": sanitized}
+
+
+def _sanitize_stream_token_value(raw_token: Any, *, capture_content: bool) -> Any:
+    if raw_token is None:
+        return None
+    if not capture_content:
+        return _summarize_content(raw_token)
+    if isinstance(raw_token, str):
+        return redact_secrets(raw_token)
+    return redact_payload(raw_token, capture_content=True)
+
+
+def _sanitize_run_event(event: Any, *, capture_content: bool) -> Any:
+    if not isinstance(event, Mapping):
+        if isinstance(event, str):
+            return redact_secrets(event)
+        return redact_payload(event, capture_content=capture_content)
+
+    event_copy: dict[Any, Any] = dict(event)
+    raw_kwargs = event_copy.get("kwargs")
+    if isinstance(raw_kwargs, Mapping):
+        kwargs_copy: dict[Any, Any] = dict(raw_kwargs)
+        event_name = event_copy.get("name")
+        is_new_token_event = event_name == "new_token"
+        if "token" in kwargs_copy and (not capture_content or is_new_token_event):
+            raw_token = kwargs_copy.pop("token")
+            event_copy["kwargs"] = kwargs_copy
+            sanitized_event = redact_payload(event_copy, capture_content=capture_content)
+            if isinstance(sanitized_event, dict) and isinstance(sanitized_event.get("kwargs"), dict):
+                sanitized_event["kwargs"]["token"] = _sanitize_stream_token_value(
+                    raw_token,
+                    capture_content=capture_content,
+                )
+            return sanitized_event
+        event_copy["kwargs"] = kwargs_copy
+
+    return redact_payload(event_copy, capture_content=capture_content)
+
+
+def _sanitize_run_transport_payload(run_payload: Any) -> Any:
+    """Sanitize run error strings and event payloads at the LangSmith Client transport layer."""
+    if not isinstance(run_payload, Mapping):
+        return run_payload
+
+    raw_error = run_payload.get("error")
+    raw_events = run_payload.get("events")
+    has_error = isinstance(raw_error, str) and bool(raw_error)
+    has_events = (
+        isinstance(raw_events, Sequence)
+        and not isinstance(raw_events, (str, bytes, bytearray))
+        and len(raw_events) > 0
+    )
+    if not has_error and not has_events:
+        return run_payload
+
+    sanitized: dict[Any, Any] = dict(run_payload)
+    if has_error:
+        sanitized["error"] = redact_secrets(raw_error)
+    if has_events:
+        capture_content = bool(settings.langsmith_capture_content)
+        sanitized["events"] = [
+            _sanitize_run_event(event, capture_content=capture_content)
+            for event in raw_events
+        ]
+    return sanitized
+
+
+class _RedactingClientMixin:
+    """Mixin overriding LangSmith Client run transport methods to sanitize events and errors."""
+
+    def _create_run(self, run_create: Any, *args: Any, **kwargs: Any) -> Any:
+        sanitized = _sanitize_run_transport_payload(run_create)
+        return super()._create_run(sanitized, *args, **kwargs)  # type: ignore[misc]
+
+    def _update_run(self, run_update: Any, *args: Any, **kwargs: Any) -> Any:
+        sanitized = _sanitize_run_transport_payload(run_update)
+        return super()._update_run(sanitized, *args, **kwargs)  # type: ignore[misc]
+
+
+_DEFAULT_LANGSMITH_CLIENT = Client
+if isinstance(Client, type):
+
+    class _RedactingLangSmithClient(_RedactingClientMixin, Client):  # type: ignore[valid-type,misc]
+        """LangSmith Client subclass that sanitizes run events and error strings."""
+
+else:
+    _RedactingLangSmithClient = None  # type: ignore[assignment,misc]
+
+
+def _instantiate_langsmith_client(client_kwargs: dict[str, Any]) -> Any:
+    """Instantiate a transport-redacting LangSmith Client when Client is a class."""
+    if isinstance(Client, type):
+        if Client is _DEFAULT_LANGSMITH_CLIENT and _RedactingLangSmithClient is not None:
+            client_cls: type = _RedactingLangSmithClient
+        elif issubclass(Client, _RedactingClientMixin):
+            client_cls = Client
+        else:
+            client_cls = type(
+                f"_Redacting{Client.__name__}",
+                (_RedactingClientMixin, Client),
+                {},
+            )
+        return client_cls(**client_kwargs)
+    return Client(**client_kwargs)
 
 
 def _handle_tracing_error(exc: Exception) -> None:
@@ -225,7 +333,7 @@ def configure_langsmith() -> Optional[Client]:
             if workspace_id is not None:
                 client_kwargs["workspace_id"] = workspace_id
 
-            client = Client(**client_kwargs)
+            client = _instantiate_langsmith_client(client_kwargs)
 
             if callable(langsmith_configure):
                 langsmith_configure(
