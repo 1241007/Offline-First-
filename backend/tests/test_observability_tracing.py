@@ -1624,3 +1624,126 @@ async def test_fail_open_resilience_when_langsmith_errors_or_disabled(
         flush_langsmith(timeout_seconds=1.0)
         assert disabled_server.all_runs() == []
         assert disabled_server.posts == []
+
+
+@pytest.mark.asyncio
+async def test_chat_service_sync_and_sse_fail_open_403_unreachable_timeout_and_disabled(
+    db_session: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify ChatService sync & SSE streaming succeed across disabled, 403, unreachable, and timeout LangSmith modes."""
+    import http.server
+    import json
+    import threading
+    import time
+    from app.services.chat_service import ChatService
+    from app.services.openrouter_service import openrouter_service
+
+    conv = Conversation(user_id="test-user-id", title="New Conversation")
+    db_session.add(conv)
+    await db_session.commit()
+
+    async def _fake_generate_response(*args: Any, **kwargs: Any) -> str:
+        return "Mocked sync answer"
+
+    async def _fake_generate_response_stream(*args: Any, **kwargs: Any):
+        openrouter_service.last_finish_reason = "stop"
+        yield "Mocked "
+        yield "SSE answer"
+
+    async def _fake_generate_title(first_message: str) -> str:
+        return "Audit Chat"
+
+    monkeypatch.setattr(openrouter_service, "generate_response", _fake_generate_response)
+    monkeypatch.setattr(openrouter_service, "generate_response_stream", _fake_generate_response_stream)
+    monkeypatch.setattr(openrouter_service, "generate_title", _fake_generate_title)
+    monkeypatch.setattr("app.services.chat_service._generate_title", _fake_generate_title)
+
+    service = ChatService(db_session)
+
+    async def _assert_sync_and_sse_succeed() -> None:
+        user_msg, assistant_msg = await service.send_message(
+            conversation_id=conv.id,
+            user_id="test-user-id",
+            content="What is 2 + 2?",
+        )
+        assert user_msg.content == "What is 2 + 2?"
+        assert assistant_msg.content == "Mocked sync answer"
+
+        events = []
+        async for raw_evt in service.stream_message(
+            conversation_id=conv.id,
+            user_id="test-user-id",
+            content="What is 2 + 2?",
+            app_mode="general",
+        ):
+            assert raw_evt.startswith("data: ")
+            events.append(json.loads(raw_evt[len("data: "):].strip()))
+
+        event_types = [e["type"] for e in events]
+        assert event_types[0] == "metadata"
+        assert "route" in event_types
+        assert "token" in event_types
+        assert event_types[-1] == "done"
+        assert events[-1]["truncated"] is False
+        assert "".join(e["content"] for e in events if e["type"] == "token") == "Mocked SSE answer"
+
+    # 1. Disabled
+    reset_langsmith_state()
+    monkeypatch.setattr(settings, "observability_enabled", True)
+    monkeypatch.setattr(settings, "langsmith_tracing", False)
+    monkeypatch.setattr(settings, "langsmith_api_key", None)
+    configure_langsmith()
+    await _assert_sync_and_sse_succeed()
+    flush_langsmith(timeout_seconds=0.3)
+
+    # 2. HTTP 403 Forbidden
+    with recording_langsmith_server(force_error_status=403) as forbidden_server:
+        _configure_recording_langsmith(monkeypatch, forbidden_server.endpoint)
+        await _assert_sync_and_sse_succeed()
+        t0 = time.perf_counter()
+        flush_langsmith(timeout_seconds=0.4)
+        assert (time.perf_counter() - t0) < 2.0
+
+    # 3. Unreachable endpoint
+    reset_langsmith_state()
+    monkeypatch.setattr(settings, "observability_enabled", True)
+    monkeypatch.setattr(settings, "langsmith_tracing", True)
+    monkeypatch.setattr(settings, "langsmith_api_key", "lsv2_pt_unreachable")
+    monkeypatch.setattr(settings, "langsmith_endpoint", "http://127.0.0.1:59999")
+    monkeypatch.setattr(settings, "langsmith_sample_rate", 1.0)
+    configure_langsmith()
+    await _assert_sync_and_sse_succeed()
+    t0 = time.perf_counter()
+    flush_langsmith(timeout_seconds=0.4)
+    assert (time.perf_counter() - t0) < 2.0
+
+    # 4. Slow / timing-out LangSmith server
+    class _SlowHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            time.sleep(1.5)
+            self.send_response(200)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            time.sleep(1.5)
+            self.send_response(202)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    slow_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+    slow_thread = threading.Thread(target=slow_server.serve_forever, daemon=True)
+    slow_thread.start()
+    try:
+        slow_ep = f"http://127.0.0.1:{slow_server.server_address[1]}"
+        _configure_recording_langsmith(monkeypatch, slow_ep)
+        await _assert_sync_and_sse_succeed()
+        t0 = time.perf_counter()
+        flush_langsmith(timeout_seconds=0.4)
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 1.5, f"flush_langsmith blocked too long: {elapsed:.2f}s"
+    finally:
+        slow_server.shutdown()
+        slow_server.server_close()
