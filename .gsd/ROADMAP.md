@@ -13,8 +13,8 @@
 | **Phase 2** | LLM & RAG Instrumentation | Instrument `OpenRouterService` (sync, stream, fallback, tokens), `RoutingService`, `EmbeddingService`, `SupabaseRetrievalService`, and SSE streams | **Complete** |
 | **Phase 3** | LangChain Integration | Introduce `langchain-core` / `langchain-openai` model adapters, standardized prompt templates, structured outputs, `SupabaseRetriever`, and tools | **Complete** |
 | **Phase 4** | LangGraph Integration | Implement stateful LangGraph workflows (Educational Chat, RAG, Tutor, Learning/Roadmap) preserving auth, persistence, and SSE contracts | **Complete** |
-| **Phase 5** | Production Monitoring | OpenTelemetry tracing, bounded-cardinality Prometheus metrics (`/metrics` with auth), Prometheus/Grafana provisioning, alert rules | **Planned** |
-| **Phase 6** | Evaluation & Production Readiness | LangSmith datasets & evaluators, latency overhead benchmark, privacy/redaction verification, operational & deployment docs | **Not Started** |
+| **Phase 5** | Production Monitoring | OpenTelemetry tracing, bounded-cardinality Prometheus metrics (`/metrics` with auth), Prometheus/Grafana provisioning, alert rules | **Complete** |
+| **Phase 6** | Evaluation & Production Readiness | LangSmith datasets & evaluators, latency overhead benchmark, privacy/redaction verification, operational & deployment docs | **Next** |
 
 ---
 
