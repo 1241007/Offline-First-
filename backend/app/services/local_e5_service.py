@@ -21,6 +21,7 @@ from typing import Dict, List, Optional
 import urllib.request
 
 from app.observability.tracing import (
+    is_wrapped_service_trace_suppressed,
     safe_get_current_run_tree,
     safe_traceable,
     safe_update_run,
@@ -229,6 +230,8 @@ class LocalE5EmbeddingService:
 
     def _record_trace_metadata(self, *, batch_size: Optional[int] = None) -> None:
         """Attach non-PII local embedding metadata to the active LangSmith span."""
+        if is_wrapped_service_trace_suppressed("embedding"):
+            return
         metadata: Dict[str, object] = {
             "provider": "local_e5",
             "model": self.model_id,
