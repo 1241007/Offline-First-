@@ -1,11 +1,15 @@
 """Authenticated Prometheus exposition and bounded HTTP request metrics."""
 
+import hmac
 import re
 import time
 from typing import Any
 
-from fastapi import FastAPI
-from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram
+from fastapi import FastAPI, Request
+from fastapi.responses import Response
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+
+from app.core.config import settings
 
 REGISTRY = CollectorRegistry(auto_describe=True)
 HTTP_REQUESTS_TOTAL = Counter(
@@ -100,6 +104,36 @@ class HttpMetricsMiddleware:
 
 
 def configure_metrics(app: FastAPI) -> None:
+    if not settings.prometheus_metrics_enabled:
+        return
     if not getattr(app, "_edunova_http_metrics_enabled", False):
         app.add_middleware(HttpMetricsMiddleware)
         app._edunova_http_metrics_enabled = True
+    if getattr(app, "_edunova_metrics_route_registered", False):
+        return
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics_endpoint(request: Request) -> Response:
+        if not settings.prometheus_metrics_enabled:
+            return Response(status_code=404)
+
+        configured_token = settings.metrics_auth_token
+        if not configured_token:
+            return Response(status_code=503)
+
+        authorization = request.headers.get("authorization", "")
+        scheme, separator, supplied_token = authorization.partition(" ")
+        if not separator or scheme.casefold() != "bearer" or not supplied_token:
+            return Response(status_code=401)
+        if not hmac.compare_digest(
+            supplied_token.encode("utf-8"),
+            configured_token.encode("utf-8"),
+        ):
+            return Response(status_code=403)
+
+        return Response(
+            content=generate_latest(REGISTRY),
+            headers={"Content-Type": CONTENT_TYPE_LATEST},
+        )
+
+    app._edunova_metrics_route_registered = True

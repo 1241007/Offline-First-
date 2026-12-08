@@ -23,6 +23,7 @@ from app.observability.metrics import (
     HTTP_REQUESTS_IN_PROGRESS,
     HTTP_REQUESTS_TOTAL,
     HttpMetricsMiddleware,
+    configure_metrics,
 )
 
 
@@ -233,5 +234,64 @@ async def test_http_metrics_bound_cardinality_and_error_outcomes():
     exposition = generate_latest(metrics.REGISTRY).decode("utf-8")
     for canary in ("customer-unique", "metric-secret-", "header-secret-"):
         assert canary not in exposition
+
+
+@pytest.mark.asyncio
+async def test_metrics_auth_fails_closed_and_disabled_route_is_absent(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(metrics.settings, "prometheus_metrics_enabled", False)
+    monkeypatch.setattr(metrics.settings, "metrics_auth_token", None)
+    disabled_app = FastAPI()
+    configure_metrics(disabled_app)
+    async with AsyncClient(
+        transport=ASGITransport(app=disabled_app),
+        base_url="http://test",
+    ) as client:
+        disabled_response = await client.get("/metrics")
+    assert disabled_response.status_code == 404
+
+    monkeypatch.setattr(metrics.settings, "prometheus_metrics_enabled", True)
+    enabled_without_secret = FastAPI()
+    configure_metrics(enabled_without_secret)
+    async with AsyncClient(
+        transport=ASGITransport(app=enabled_without_secret),
+        base_url="http://test",
+    ) as client:
+        no_secret_response = await client.get("/metrics")
+    assert no_secret_response.status_code == 503
+
+    monkeypatch.setattr(metrics.settings, "metrics_auth_token", "phase5-token-test")
+    enabled_app = FastAPI()
+    configure_metrics(enabled_app)
+
+    def request_count() -> float:
+        return sum(
+            sample.value
+            for sample in HTTP_REQUESTS_TOTAL.collect()[0].samples
+            if sample.name == "edunova_http_requests_total"
+        )
+
+    count_before_scrapes = request_count()
+    async with AsyncClient(
+        transport=ASGITransport(app=enabled_app),
+        base_url="http://test",
+    ) as client:
+        missing_token_response = await client.get("/metrics")
+        wrong_token_response = await client.get(
+            "/metrics",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        valid_token_response = await client.get(
+            "/metrics",
+            headers={"Authorization": "Bearer phase5-token-test"},
+        )
+
+    assert missing_token_response.status_code == 401
+    assert wrong_token_response.status_code == 403
+    assert valid_token_response.status_code == 200
+    assert request_count() == count_before_scrapes
+    assert valid_token_response.headers["content-type"].startswith("text/plain")
+    assert b"edunova_http_requests_total" in valid_token_response.content
 
 
