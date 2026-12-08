@@ -28,6 +28,7 @@ from app.observability.langsmith_config import (
     is_langsmith_enabled,
 )
 from app.observability.logging_config import configure_logging
+from app.observability.otel import configure_otel, shutdown_otel
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ async def lifespan(app: FastAPI):
 
     # Initialize fail-open LangSmith observability (never blocks startup)
     configure_langsmith()
+    configure_otel(app)
 
     # Note: Database schema migrations are managed authoritatively via Alembic (`alembic upgrade head`).
     # Do not run competing create_all / ALTER TABLE DDL across application workers at startup.
@@ -72,10 +74,13 @@ async def lifespan(app: FastAPI):
     roadmap_job_worker.start()
 
     yield
-    await roadmap_job_worker.stop()
-    from app.services.openrouter_service import openrouter_service
-    await openrouter_service.close()
-    await asyncio.to_thread(flush_langsmith, 2.0)
+    try:
+        await roadmap_job_worker.stop()
+        from app.services.openrouter_service import openrouter_service
+        await openrouter_service.close()
+        await asyncio.to_thread(flush_langsmith, 2.0)
+    finally:
+        await asyncio.to_thread(shutdown_otel, 2.0)
     logger.info("EduNova Backend API shutdown completed")
 
 

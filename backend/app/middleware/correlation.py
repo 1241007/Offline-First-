@@ -1,7 +1,9 @@
 """Correlation ID middleware — generates a UUID per request and propagates it."""
 import contextvars
+import re
 import uuid
 
+from opentelemetry import trace
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -12,6 +14,15 @@ correlation_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 HEADER_NAME = "X-Correlation-ID"
+SPAN_ATTRIBUTE = "edunova.correlation_id"
+_SPAN_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def attach_correlation_id_to_span() -> None:
+    correlation_id = correlation_id_var.get()
+    span = trace.get_current_span()
+    if _SPAN_CORRELATION_ID_RE.fullmatch(correlation_id) and span.is_recording():
+        span.set_attribute(SPAN_ATTRIBUTE, correlation_id)
 
 
 class CorrelationIdMiddleware(BaseHTTPMiddleware):
@@ -25,6 +36,7 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
         )
         token = correlation_id_var.set(cid)
         request.state.correlation_id = cid
+        attach_correlation_id_to_span()
 
         try:
             response: Response = await call_next(request)
