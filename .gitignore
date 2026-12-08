@@ -350,3 +350,13 @@ backend/post_ingestion_verification*.json
 *.war
 *.nar
 *.ear
+
+# ============================================
+# Observability, Monitoring & Runtime Secrets
+# ============================================
+monitoring/secrets/
+*metrics_token*
+prometheus_data/
+grafana_data/
+.langsmith/
+backend/evals/langsmith/results/
