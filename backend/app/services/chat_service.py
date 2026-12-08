@@ -1,10 +1,20 @@
+import asyncio
 import uuid
 import json
 import logging
+from contextlib import aclosing
 from datetime import datetime, timezone
 from typing import Optional, AsyncIterator
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.observability.langsmith_config import build_trace_metadata
+from app.observability.redaction import redact_secrets
+from app.observability.tracing import (
+    llm_call_telemetry_scope,
+    safe_set_usage_metadata,
+    safe_trace,
+    safe_update_run,
+)
 from app.repositories.chat_repository import ChatRepository
 from app.repositories.profile_repository import ProfileRepository
 from app.services.openrouter_service import (
@@ -130,120 +140,274 @@ class ChatService:
         client_message_id: Optional[str] = None,
         parent_id: Optional[str] = None,
     ) -> tuple[Message, Message]:
-        # 1. Validate conversation exists and belongs to user
-        conv = await self.get_conversation(conversation_id, user_id)
-
-        # 2. Extract long-term memories from user statement
-        await self.memory_service.extract_and_save_memories(
+        root_metadata = build_trace_metadata(
             user_id=user_id,
-            message_text=content,
-            conversation_id=conversation_id,
+            surface="chat_send",
+            route="DIRECT",
+            extra={
+                "conversation_id": conversation_id,
+                "explanation_mode": explanation_mode,
+            },
         )
+        async with safe_trace(
+            "EduNova AI Request",
+            run_type="chain",
+            inputs={
+                "conversation_id": conversation_id,
+                "user_id": user_id,
+                "content": content,
+                "explanation_mode": explanation_mode,
+            },
+            metadata=root_metadata,
+        ) as root_run:
+            # 1. Validate conversation exists and belongs to user
+            conv = await self.get_conversation(conversation_id, user_id)
 
-        # 3. Retrieve relevant memory context for the current prompt
-        normalized_content = normalize_query(content)
-        memory_context = await self.memory_service.get_relevant_memory_context(
-            user_id=user_id,
-            current_prompt=normalized_content,
-            limit=5,
-        )
+            # 2-4. Memory extraction, retrieval, query normalization, and user message persistence
+            async with safe_trace(
+                "ChatService.context_and_memory",
+                run_type="chain",
+                inputs={
+                    "conversation_id": conversation_id,
+                    "user_id": user_id,
+                    "content": content,
+                },
+                metadata={"surface": "chat_send"},
+            ) as ctx_run:
+                await self.memory_service.extract_and_save_memories(
+                    user_id=user_id,
+                    message_text=content,
+                    conversation_id=conversation_id,
+                )
 
-        # 4. Save user message with stable ID if supplied
-        user_msg = await self.repo.save_message(
-            conversation_id=conversation_id,
-            role="user",
-            content=content,
-            message_id=client_message_id,
-            parent_id=parent_id,
-        )
-        logger.info(f"Saved user message id={user_msg.id} to conv={conversation_id}")
+                normalized_content = normalize_query(content)
+                memory_context = await self.memory_service.get_relevant_memory_context(
+                    user_id=user_id,
+                    current_prompt=normalized_content,
+                    limit=5,
+                )
 
-        # Check domain policy classification before making external LLM calls
-        domain_res = domain_policy_service.classify_prompt(normalized_content)
-        if domain_res.is_prohibited:
-            refusal = domain_res.refusal_message or (
-                "I am an educational AI tutor focused on academic coursework. "
-                "This topic is outside my permitted educational scope."
-            )
-            assistant_msg = await self.repo.save_message(
+                user_msg = await self.repo.save_message(
+                    conversation_id=conversation_id,
+                    role="user",
+                    content=content,
+                    message_id=client_message_id,
+                    parent_id=parent_id,
+                )
+                logger.info(f"Saved user message id={user_msg.id} to conv={conversation_id}")
+                safe_update_run(
+                    ctx_run,
+                    outputs={
+                        "user_message_id": user_msg.id,
+                        "memory_found": bool(memory_context),
+                    },
+                    metadata={"memory_found": bool(memory_context)},
+                    end=True,
+                )
+
+            # Check domain policy classification before making external LLM calls
+            async with safe_trace(
+                "ChatService.domain_policy",
+                run_type="chain",
+                inputs={"query": normalized_content},
+                metadata={"surface": "chat_send"},
+            ) as policy_run:
+                domain_res = domain_policy_service.classify_prompt(normalized_content)
+                safe_update_run(
+                    policy_run,
+                    outputs={
+                        "domain_intent": domain_res.intent.value,
+                        "is_prohibited": domain_res.is_prohibited,
+                        "prohibited_category": domain_res.prohibited_category,
+                    },
+                    metadata={
+                        "domain_intent": domain_res.intent.value,
+                        "is_prohibited": domain_res.is_prohibited,
+                    },
+                    end=True,
+                )
+
+            if domain_res.is_prohibited:
+                refusal = domain_res.refusal_message or (
+                    "I am an educational AI tutor focused on academic coursework. "
+                    "This topic is outside my permitted educational scope."
+                )
+                assistant_msg = await self.repo.save_message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=refusal,
+                    parent_id=user_msg.id,
+                )
+                safe_update_run(
+                    root_run,
+                    outputs={
+                        "output": assistant_msg.content,
+                        "assistant_message_id": assistant_msg.id,
+                    },
+                    metadata={
+                        "route": "DIRECT",
+                        "short_circuited": True,
+                        "domain_intent": domain_res.intent.value,
+                    },
+                    end=True,
+                )
+                return user_msg, assistant_msg
+
+            if domain_res.intent == DomainIntent.AMBIGUOUS_CLARIFICATION and domain_res.clarification_prompt:
+                assistant_msg = await self.repo.save_message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=domain_res.clarification_prompt,
+                    parent_id=user_msg.id,
+                )
+                safe_update_run(
+                    root_run,
+                    outputs={
+                        "output": assistant_msg.content,
+                        "assistant_message_id": assistant_msg.id,
+                    },
+                    metadata={
+                        "route": "DIRECT",
+                        "short_circuited": True,
+                        "domain_intent": domain_res.intent.value,
+                    },
+                    end=True,
+                )
+                return user_msg, assistant_msg
+
+            # 5. Load bounded context (most recent N messages including the one just saved)
+            recent = await self.repo.get_recent_messages(
                 conversation_id=conversation_id,
-                role="assistant",
-                content=refusal,
-                parent_id=user_msg.id,
+                limit=settings.chat_context_messages,
             )
+
+            # 6. Format as Gemini history
+            history = []
+            for msg in recent:
+                role = "user" if msg.role == "user" else "model"
+                history.append({"role": role, "parts": [msg.content]})
+
+            # 7. Call OpenRouter with injected memory context under isolated per-call telemetry
+            gen_kwargs = {}
+            if memory_context:
+                gen_kwargs["memory_context"] = memory_context
+
+            with llm_call_telemetry_scope() as llm_telemetry:
+                try:
+                    ai_text = await openrouter_service.generate_response(
+                        history=history,
+                        explanation_mode=explanation_mode,
+                        **gen_kwargs
+                    )
+                except OpenRouterPaymentError as pay_err:
+                    logger.error(f"OpenRouter payment error: {pay_err}")
+                    safe_update_run(
+                        root_run,
+                        metadata={
+                            "route": "DIRECT",
+                            "error_code": "PAYMENT_REQUIRED",
+                            "model_used": llm_telemetry.get("model_used"),
+                            "provider": llm_telemetry.get("provider"),
+                            "fallback_used": llm_telemetry.get("fallback_used"),
+                        },
+                        end=False,
+                    )
+                    raise HTTPException(
+                        status_code=402,
+                        detail=str(pay_err),
+                    ) from pay_err
+                except OpenRouterAuthError as auth_err:
+                    logger.error(f"OpenRouter auth error: {auth_err}")
+                    safe_update_run(
+                        root_run,
+                        metadata={
+                            "route": "DIRECT",
+                            "error_code": "AUTH_FAILED",
+                            "model_used": llm_telemetry.get("model_used"),
+                            "provider": llm_telemetry.get("provider"),
+                            "fallback_used": llm_telemetry.get("fallback_used"),
+                        },
+                        end=False,
+                    )
+                    raise HTTPException(
+                        status_code=401,
+                        detail="AI service authentication failed. Please check server configuration.",
+                    ) from auth_err
+                except Exception as exc:
+                    logger.error(f"OpenRouter call failed for conv={conversation_id}: {type(exc).__name__}")
+                    safe_update_run(
+                        root_run,
+                        metadata={
+                            "route": "DIRECT",
+                            "error_code": type(exc).__name__,
+                            "model_used": llm_telemetry.get("model_used"),
+                            "provider": llm_telemetry.get("provider"),
+                            "fallback_used": llm_telemetry.get("fallback_used"),
+                        },
+                        end=False,
+                    )
+                    raise HTTPException(
+                        status_code=502,
+                        detail="AI service temporarily unavailable. Please try again.",
+                    ) from exc
+
+            # 8-9. Save assistant response and update conversation metadata
+            async with safe_trace(
+                "ChatService.persistence",
+                run_type="chain",
+                inputs={
+                    "conversation_id": conversation_id,
+                    "user_message_id": user_msg.id,
+                },
+                metadata={"surface": "chat_send"},
+            ) as persist_run:
+                assistant_msg = await self.repo.save_message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=ai_text,
+                    parent_id=user_msg.id,
+                )
+                logger.info(f"Saved assistant message id={assistant_msg.id}")
+
+                is_first_message = len(recent) <= 1
+                new_title = None
+                if conv.title == "New Conversation" and is_first_message:
+                    new_title = await _generate_title(content)
+                await self.repo.update_conversation(
+                    conversation_id=conversation_id,
+                    title=new_title,
+                )
+                safe_update_run(
+                    persist_run,
+                    outputs={
+                        "assistant_message_id": assistant_msg.id,
+                        "title_updated": bool(new_title),
+                    },
+                    metadata={
+                        "is_first_message": is_first_message,
+                        "title_updated": bool(new_title),
+                    },
+                    end=True,
+                )
+
+            safe_set_usage_metadata(root_run, llm_telemetry.get("usage_metadata"))
+            safe_update_run(
+                root_run,
+                outputs={
+                    "output": ai_text,
+                    "assistant_message_id": assistant_msg.id,
+                },
+                metadata={
+                    "route": "DIRECT",
+                    "model_used": llm_telemetry.get("model_used"),
+                    "provider": llm_telemetry.get("provider"),
+                    "finish_reason": llm_telemetry.get("finish_reason"),
+                    "fallback_used": llm_telemetry.get("fallback_used"),
+                },
+                end=True,
+            )
+
             return user_msg, assistant_msg
-
-        if domain_res.intent == DomainIntent.AMBIGUOUS_CLARIFICATION and domain_res.clarification_prompt:
-            assistant_msg = await self.repo.save_message(
-                conversation_id=conversation_id,
-                role="assistant",
-                content=domain_res.clarification_prompt,
-                parent_id=user_msg.id,
-            )
-            return user_msg, assistant_msg
-
-        # 5. Load bounded context (most recent N messages including the one just saved)
-        recent = await self.repo.get_recent_messages(
-            conversation_id=conversation_id,
-            limit=settings.chat_context_messages,
-        )
-
-        # 6. Format as Gemini history
-        history = []
-        for msg in recent:
-            role = "user" if msg.role == "user" else "model"
-            history.append({"role": role, "parts": [msg.content]})
-
-        # 7. Call Gemini with injected memory context
-        gen_kwargs = {}
-        if memory_context:
-            gen_kwargs["memory_context"] = memory_context
-
-        try:
-            ai_text = await openrouter_service.generate_response(
-                history=history,
-                explanation_mode=explanation_mode,
-                **gen_kwargs
-            )
-        except OpenRouterPaymentError as pay_err:
-            logger.error(f"OpenRouter payment error: {pay_err}")
-            raise HTTPException(
-                status_code=402,
-                detail=str(pay_err),
-            ) from pay_err
-        except OpenRouterAuthError as auth_err:
-            logger.error(f"OpenRouter auth error: {auth_err}")
-            raise HTTPException(
-                status_code=401,
-                detail="AI service authentication failed. Please check server configuration.",
-            ) from auth_err
-        except Exception as exc:
-            logger.error(f"OpenRouter call failed for conv={conversation_id}: {type(exc).__name__}")
-            raise HTTPException(
-                status_code=502,
-                detail="AI service temporarily unavailable. Please try again.",
-            ) from exc
-
-        # 8. Save assistant response
-        assistant_msg = await self.repo.save_message(
-            conversation_id=conversation_id,
-            role="assistant",
-            content=ai_text,
-            parent_id=user_msg.id,
-        )
-        logger.info(f"Saved assistant message id={assistant_msg.id}")
-
-        # 9. Update conversation metadata (title on first real exchange)
-        is_first_message = len(recent) <= 1
-        new_title = None
-        if conv.title == "New Conversation" and is_first_message:
-            new_title = await _generate_title(content)
-        await self.repo.update_conversation(
-            conversation_id=conversation_id,
-            title=new_title,
-        )
-
-        return user_msg, assistant_msg
 
     async def stream_message(
         self,
