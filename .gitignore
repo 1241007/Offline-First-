@@ -214,6 +214,7 @@ yarn.lock
 *.bak
 *.backup
 *.orig
+*.hprof
 logs/
 log/
 temp/
@@ -288,7 +289,6 @@ screen_*.png
 .cache/
 hf_cache/
 .huggingface/
-.gsd/SPEC.md
 
 # ============================================
 # Syllabus Sources & Raw Textbook Corpora
@@ -314,6 +314,7 @@ backend/evals/**/eval_report_*.json
 backend/evals/**/eval_summary_*.md
 backend/evals/**/latest_eval_report.json
 backend/evals/**/latest_eval_summary.md
+backend/evals/**/benchmark_*.json
 backend/*_verification*.json
 backend/*_audit*.json
 backend/*_inventory*.json
