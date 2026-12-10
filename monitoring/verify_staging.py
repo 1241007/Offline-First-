@@ -173,7 +173,7 @@ def main() -> int:
 
     live_render: Dict[str, Any] = {"status": "not_provided"}
     if args.render_url:
-        r = httpx.get(f"{args.render_url.rstrip('/')}/api/v1/health", timeout=10.0)
+        r = httpx.get(f"{args.render_url.rstrip('/')}/api/v1/health", timeout=60.0)
         live_render = {"status_code": r.status_code, "body": r.json()}
 
     result = {
