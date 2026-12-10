@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     # - Free tier models (openrouter/free or *:free): 20 requests/minute, 50 requests/day (resets daily at 00:00 UTC).
     # - Paid models: require purchased credits; 0-credit accounts return HTTP 402 PAYMENT_REQUIRED.
     # - HTTP 429 represents rate limit / quota exhaustion, distinguished from HTTP 402 credit exhaustion.
-    openrouter_model: str = "google/gemini-3.8-flash"
+    openrouter_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
     openrouter_fallback_models: list[str] = [
         "google/gemini-2.5-flash",
         "openrouter/free",

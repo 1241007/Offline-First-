@@ -12,7 +12,7 @@ def test_normalize_model_name():
     assert _normalize_model_name("gemini-3.8-flash") == "google/gemini-3.8-flash"
     assert _normalize_model_name("google/gemini-3.8-flash") == "google/gemini-3.8-flash"
     assert _normalize_model_name("openai/gpt-4o") == "openai/gpt-4o"
-    assert _normalize_model_name("") == "google/gemini-3.8-flash"
+    assert _normalize_model_name("") == "nvidia/nemotron-3-ultra-550b-a55b:free"
 
 
 def test_format_messages_for_openrouter():

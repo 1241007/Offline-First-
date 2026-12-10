@@ -234,7 +234,7 @@ def _normalize_model_name(model_name: str) -> str:
     """Ensure OpenRouter model slug includes the provider prefix if omitted."""
     name = (model_name or "").strip()
     if not name:
-        return "google/gemini-3.8-flash"
+        return "nvidia/nemotron-3-ultra-550b-a55b:free"
     if "/" not in name and name.startswith("gemini"):
         return f"google/{name}"
     return name
@@ -286,7 +286,7 @@ class OpenRouterService:
         self._api_key = raw_key.strip().strip('"').strip("'")
         raw_model = (
             getattr(settings, "openrouter_model", None)
-            or getattr(settings, "gemini_model", "google/gemini-3.8-flash")
+            or getattr(settings, "gemini_model", "nvidia/nemotron-3-ultra-550b-a55b:free")
         )
         self._model_name = _normalize_model_name(raw_model)
         self._fallback_models = [

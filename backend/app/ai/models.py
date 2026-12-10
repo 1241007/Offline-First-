@@ -109,7 +109,7 @@ def extract_json_dict(raw_text: str) -> Optional[dict[str, Any]]:
 def _normalize_model_name(model_name: Optional[str]) -> str:
     name = (model_name or "").strip()
     if not name:
-        return "google/gemini-3.8-flash"
+        return "nvidia/nemotron-3-ultra-550b-a55b:free"
     if "/" not in name and name.startswith("gemini"):
         return f"google/{name}"
     return name
@@ -343,7 +343,7 @@ class EduNovaChatModel(BaseChatModel):
         return {
             "model_name": self.model_name
             or getattr(svc, "_model_name", None)
-            or getattr(settings, "openrouter_model", "google/gemini-3.8-flash"),
+            or getattr(settings, "openrouter_model", "nvidia/nemotron-3-ultra-550b-a55b:free"),
             "temperature": (
                 self.temperature
                 if self.temperature is not None
@@ -411,7 +411,7 @@ class EduNovaChatModel(BaseChatModel):
         default_model = (
             self.model_name
             or getattr(svc, "_model_name", None)
-            or getattr(settings, "openrouter_model", "google/gemini-3.8-flash")
+            or getattr(settings, "openrouter_model", "nvidia/nemotron-3-ultra-550b-a55b:free")
         )
         telemetry_meta, lc_usage = _build_telemetry_metadata(
             call_slot,
@@ -542,7 +542,7 @@ class EduNovaChatModel(BaseChatModel):
             default_model = (
                 self.model_name
                 or getattr(svc, "_model_name", None)
-                or getattr(settings, "openrouter_model", "google/gemini-3.8-flash")
+                or getattr(settings, "openrouter_model", "nvidia/nemotron-3-ultra-550b-a55b:free")
             )
             telemetry_meta, lc_usage = _build_telemetry_metadata(
                 call_slot,
@@ -669,7 +669,7 @@ def create_openrouter_chat_openai(
 ) -> ChatOpenAI:
     """Create a ChatOpenAI instance configured for OpenRouter tool-calling usage."""
     resolved_model = _normalize_model_name(
-        model or getattr(settings, "openrouter_model", None) or "google/gemini-3.8-flash"
+        model or getattr(settings, "openrouter_model", None) or "nvidia/nemotron-3-ultra-550b-a55b:free"
     )
     raw_key = (
         api_key
