@@ -126,13 +126,30 @@ open class E5EmbeddingService(
     private var tokenizer: E5Tokenizer? = null
     private val initLock = Any()
     private val inferenceLock = Any()
+    @Volatile
+    private var verifiedFingerprint: String? = null
+
+    private fun currentFileFingerprint(): String? {
+        if (!modelFile.exists() || !tokenizerFile.exists()) return null
+        return "${modelFile.length()}:${modelFile.lastModified()}:${tokenizerFile.length()}:${tokenizerFile.lastModified()}"
+    }
 
     /**
      * Checks if the quantized model and tokenizer files are downloaded and match SHA-256.
+     * Caches verification for unchanged files on disk to avoid re-hashing 118 MB per query.
      */
     open fun isModelReady(): Boolean {
         if (readyOverride != null) return readyOverride
-        return verifySha256(modelFile, MODEL_SHA256) && verifySha256(tokenizerFile, TOKENIZER_SHA256)
+        val fp = currentFileFingerprint() ?: run {
+            verifiedFingerprint = null
+            return false
+        }
+        if (fp == verifiedFingerprint) {
+            return true
+        }
+        val ok = verifySha256(modelFile, MODEL_SHA256) && verifySha256(tokenizerFile, TOKENIZER_SHA256)
+        verifiedFingerprint = if (ok) fp else null
+        return ok
     }
 
     @Synchronized
@@ -260,6 +277,7 @@ open class E5EmbeddingService(
                 } catch (_: Throwable) {}
                 ortEnvironment = null
                 tokenizer = null
+                verifiedFingerprint = null
             }
         }
     }

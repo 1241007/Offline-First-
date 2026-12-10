@@ -17,6 +17,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import threading
 from typing import Dict, List, Optional
 import urllib.request
 
@@ -137,6 +138,7 @@ class LocalE5EmbeddingService:
         self._session = None
         self._tokenizer = None
         self._lock = asyncio.Lock()
+        self._init_lock = threading.Lock()
 
     @property
     def is_ready(self) -> bool:
@@ -284,28 +286,49 @@ class LocalE5EmbeddingService:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self._run_inference, text)
 
-    def _run_inference(self, text: str) -> List[float]:
-        try:
-            import onnxruntime as ort
-            import tokenizers
-        except ImportError as exc:
-            raise EmbeddingUnavailableError(
-                f"onnxruntime or tokenizers package is not installed: {exc}"
-            ) from exc
+    def _ensure_session_loaded(self, download_if_missing: bool = True) -> None:
+        """Lazily verify and load the ONNX session and tokenizer once, thread-safely."""
+        if self._session is not None and self._tokenizer is not None:
+            return
 
-        if not self.ensure_quantized_model_cached():
-            raise EmbeddingUnavailableError(
-                f"Local quantized ONNX model or tokenizer is missing or unverified in {self.cache_dir}"
-            )
+        with self._init_lock:
+            if self._session is not None and self._tokenizer is not None:
+                return
 
-        try:
-            # Initialize session lazily if files are verified in cache
+            try:
+                import onnxruntime as ort
+                import tokenizers
+            except ImportError as exc:
+                raise EmbeddingUnavailableError(
+                    f"onnxruntime or tokenizers package is not installed: {exc}"
+                ) from exc
+
+            if not self.ensure_quantized_model_cached(download_if_missing=download_if_missing):
+                raise EmbeddingUnavailableError(
+                    f"Local quantized ONNX model or tokenizer is missing or unverified in {self.cache_dir}"
+                )
+
+            logger.info(f"Loading verified quantized ONNX model: {self.model_file}")
+            sess_options = ort.SessionOptions()
+            sess_options.intra_op_num_threads = 1
+            sess_options.inter_op_num_threads = 1
+            sess_options.enable_cpu_mem_arena = False
+            sess_options.enable_mem_pattern = False
+            sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
             if self._session is None:
-                logger.info(f"Loading verified quantized ONNX model: {self.model_file}")
-                sess_options = ort.SessionOptions()
-                sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                self._session = ort.InferenceSession(str(self.model_file), sess_options, providers=["CPUExecutionProvider"])
+                self._session = ort.InferenceSession(
+                    str(self.model_file),
+                    sess_options,
+                    providers=["CPUExecutionProvider"],
+                )
+            if self._tokenizer is None:
                 self._tokenizer = tokenizers.Tokenizer.from_file(str(self.tokenizer_file))
+
+    def _run_inference(self, text: str) -> List[float]:
+        self._ensure_session_loaded(download_if_missing=False)
+
+        try:
 
             # If session is active, run inference
             if self._session and self._tokenizer:
@@ -353,16 +376,7 @@ class LocalE5EmbeddingService:
         (optionally downloading if missing) and initializing the ONNX runtime session.
         """
         try:
-            if not self.ensure_quantized_model_cached(download_if_missing=download_if_missing):
-                return False
-            import onnxruntime as ort
-            import tokenizers
-            if self._session is None:
-                sess_options = ort.SessionOptions()
-                sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                self._session = ort.InferenceSession(str(self.model_file), sess_options, providers=["CPUExecutionProvider"])
-            if self._tokenizer is None:
-                self._tokenizer = tokenizers.Tokenizer.from_file(str(self.tokenizer_file))
+            self._ensure_session_loaded(download_if_missing=download_if_missing)
             return True
         except Exception as exc:
             logger.error(f"Failed to initialize LocalE5EmbeddingService: {exc}")

@@ -41,9 +41,12 @@ logger = logging.getLogger(__name__)
 
 
 async def _generate_title(first_message: str) -> str:
-    """Generate meaningful conversation title using LLM with deterministic fallback."""
+    """Generate meaningful conversation title using LLM with a bounded timeout and deterministic fallback."""
     try:
-        return await openrouter_service.generate_title(first_message)
+        return await asyncio.wait_for(
+            openrouter_service.generate_title(first_message),
+            timeout=2.0,
+        )
     except Exception as e:
         logger.warning(f"Error generating title via LLM, falling back: {e}")
         return clean_fallback_title(first_message)
