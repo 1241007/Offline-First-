@@ -58,7 +58,11 @@ data class SendMessageRequestDto(
     @SerialName("class_grade") val classGrade: String? = null,
     @SerialName("subject") val subject: String? = null,
     @SerialName("language") val language: String? = "en",
-    @SerialName("selected_chapter") val selectedChapter: String? = null
+    @SerialName("selected_chapter") val selectedChapter: String? = null,
+    @SerialName("query_embedding") val queryEmbedding: List<Float>? = null,
+    @SerialName("embedding_query") val embeddingQuery: String? = null,
+    @SerialName("embedding_model_id") val embeddingModelId: String? = null,
+    @SerialName("embedding_version") val embeddingVersion: String? = null
 )
 
 @Serializable
@@ -79,7 +83,7 @@ data class CitationDto(
 
 @Serializable
 data class StreamEventDto(
-    val type: String, // "metadata" | "route" | "citations" | "token" | "done" | "error"
+    val type: String, // "metadata" | "route" | "citations" | "token" | "reset" | "done" | "error"
     val content: String? = null,
     val detail: String? = null,
     @SerialName("error_code") val errorCode: String? = null,
@@ -92,7 +96,9 @@ data class StreamEventDto(
     val outcome: String? = null,
     val citations: List<CitationDto>? = null,
     @SerialName("finish_reason") val finishReason: String? = null,
-    val truncated: Boolean? = false
+    val truncated: Boolean? = false,
+    @SerialName("attempt_count") val attemptCount: Int? = null,
+    @SerialName("progress_seq") val progressSeq: Int? = null
 )
 
 @Serializable

@@ -78,7 +78,12 @@ data class StartAssessmentRequestDto(
     val domain: String = "Python",
     val goal: String? = null,
     val level: String? = null,
-    @SerialName("weeklyHours") val weeklyHours: Double? = null
+    @SerialName("weeklyHours") val weeklyHours: Double? = null,
+    @SerialName("app_mode") val appMode: String? = null,
+    @SerialName("education_mode") val educationMode: String? = null,
+    @SerialName("board") val board: String? = null,
+    @SerialName("class_grade") val classGrade: String? = null,
+    @SerialName("subject") val subject: String? = null
 )
 
 @Serializable
@@ -100,7 +105,12 @@ data class AssessmentSessionResponseDto(
     @SerialName("allowFreeText") val allowFreeText: Boolean = true,
     @SerialName("coveredDimensions") val coveredDimensions: List<String> = emptyList(),
     @SerialName("missingDimensions") val missingDimensions: List<String> = emptyList(),
-    val messages: List<AssessmentMessageItemDto> = emptyList()
+    val messages: List<AssessmentMessageItemDto> = emptyList(),
+    @SerialName("app_mode") val appMode: String? = null,
+    @SerialName("education_mode") val educationMode: String? = null,
+    @SerialName("board") val board: String? = null,
+    @SerialName("class_grade") val classGrade: String? = null,
+    @SerialName("subject") val subject: String? = null
 )
 
 @Serializable

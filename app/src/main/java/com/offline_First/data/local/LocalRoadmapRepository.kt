@@ -9,9 +9,26 @@ import com.offline_First.domain.model.RoadmapOption
 import com.offline_First.domain.model.TopicLearningContent
 import com.offline_First.domain.model.TopicReviewResult
 import com.offline_First.domain.model.TopicAssessmentResult
+import com.offline_First.domain.model.EducationMode
+import com.offline_First.domain.model.UserProfile
 import kotlinx.coroutines.delay
 
-class LocalRoadmapRepository : RoadmapRepository {
+class LocalRoadmapRepository(
+    private val syllabusDatabaseProvider: () -> SyllabusDatabase? = {
+        try {
+            com.offline_First.data.AppContainer.syllabusDatabase
+        } catch (_: Throwable) {
+            null
+        }
+    },
+    private val profileProvider: () -> UserProfile? = {
+        try {
+            com.offline_First.data.AppContainer.profileRepository.currentProfile
+        } catch (_: Throwable) {
+            null
+        }
+    }
+) : RoadmapRepository {
 
     private val categories = listOf(
         "All",
@@ -184,8 +201,18 @@ class LocalRoadmapRepository : RoadmapRepository {
     ): Result<AssessmentSessionState> =
         Result.success(LocalPersonalizedRoadmapEngine.correctProfileField(sessionId, field, value))
 
-    override suspend fun generatePersonalizedRoadmap(sessionId: String): Result<PersonalizedRoadmapDetail> =
-        Result.success(LocalPersonalizedRoadmapEngine.generateRoadmap(sessionId))
+    override suspend fun generatePersonalizedRoadmap(sessionId: String): Result<PersonalizedRoadmapDetail> = runCatching {
+        val profile = profileProvider()
+        val isStudentMode = profile?.educationMode == EducationMode.SCHOOL
+        LocalPersonalizedRoadmapEngine.generateRoadmap(
+            sessionId = sessionId,
+            isStudentMode = isStudentMode,
+            syllabusDatabase = if (isStudentMode) syllabusDatabaseProvider() else null,
+            board = profile?.board,
+            classGrade = profile?.classGrade,
+            subject = profile?.subject
+        )
+    }
 
     override suspend fun getMyPersonalizedRoadmaps(
         limit: Int?,

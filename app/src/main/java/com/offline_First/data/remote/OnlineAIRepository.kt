@@ -67,7 +67,12 @@ class OnlineAIRepository(
     private val offlineSyllabusRepository by lazy { offlineSyllabusRepositoryProvider() }
     private val e5EmbeddingService by lazy { e5EmbeddingServiceProvider() }
 
-    private val onlineProvider: LLMProvider by lazy { onlineProviderOverride ?: OnlineGeminiProvider() }
+    private val onlineProvider: LLMProvider by lazy {
+        onlineProviderOverride ?: OnlineGeminiProvider(
+            profileProvider = profileProvider,
+            e5EmbeddingServiceProvider = e5EmbeddingServiceProvider
+        )
+    }
     private val offlineProvider: LLMProvider by lazy { offlineProviderOverride ?: OfflineLlamaProvider(delegate) }
 
     private val _sessionsFlow = MutableStateFlow<List<ChatSession>>(emptyList())
@@ -500,6 +505,8 @@ class OnlineAIRepository(
                 subject = profile?.subject
             )
 
+            var embeddingMs = 0L
+            var retrievalMs = 0L
             val (chunks, outcome) = if (e5EmbeddingService.isModelReady()) {
                 val tEmbStart = com.offline_First.data.local.MonotonicClock.elapsedMillis()
                 val queryEmb = try {
@@ -509,7 +516,8 @@ class OnlineAIRepository(
                     null
                 }
                 val tEmbEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
-                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: query_embedding_completed, time=${tEmbEnd - tEmbStart}ms (+${tEmbEnd - sendTimestamp}ms from send_clicked)")
+                embeddingMs = tEmbEnd - tEmbStart
+                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: embedding_ms=$embeddingMs (+${tEmbEnd - sendTimestamp}ms from send_clicked)")
 
                 val tSqliteStart = com.offline_First.data.local.MonotonicClock.elapsedMillis()
                 val retrievalRes = offlineSyllabusRepository.retrieve(
@@ -519,7 +527,8 @@ class OnlineAIRepository(
                     queryEmbedding = queryEmb
                 )
                 val tSqliteEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
-                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: sqlite_retrieval_completed, time=${tSqliteEnd - tSqliteStart}ms (+${tSqliteEnd - sendTimestamp}ms from send_clicked)")
+                retrievalMs = tSqliteEnd - tSqliteStart
+                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: retrieval_ms=$retrievalMs (+${tSqliteEnd - sendTimestamp}ms from send_clicked)")
                 retrievalRes
             } else {
                 // Graceful keyword fallback when E5 model artifact is not ready
@@ -531,7 +540,8 @@ class OnlineAIRepository(
                     queryEmbedding = null
                 )
                 val tSqliteEnd = com.offline_First.data.local.MonotonicClock.elapsedMillis()
-                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: sqlite_retrieval_completed, time=${tSqliteEnd - tSqliteStart}ms (+${tSqliteEnd - sendTimestamp}ms from send_clicked)")
+                retrievalMs = tSqliteEnd - tSqliteStart
+                Log.i("OnlineAIRepository", "OFFLINE_LATENCY: embedding_ms=0, retrieval_ms=$retrievalMs (+${tSqliteEnd - sendTimestamp}ms from send_clicked)")
                 retrievalRes
             }
             retrievedChunks = chunks
@@ -622,7 +632,26 @@ class OnlineAIRepository(
             }
         }
 
-        val systemPrompt = systemPromptFor(_currentExplanationMode) + memoryContext + syllabusContext
+        // Keep base systemPrompt 100% static across turns to preserve llama.cpp KV-cache prefix reuse.
+        // Dynamic memoryContext and syllabusContext are placed in the current user-turn reference block.
+        val systemPrompt = systemPromptFor(_currentExplanationMode)
+        val effectivePrompt = if (isOffline && (memoryContext.isNotBlank() || syllabusContext.isNotBlank())) {
+            buildString {
+                append("[REFERENCE_MATERIAL_START]\n")
+                if (memoryContext.isNotBlank()) {
+                    append(memoryContext.trim())
+                    append("\n")
+                }
+                if (syllabusContext.isNotBlank()) {
+                    append(syllabusContext.trim())
+                    append("\n")
+                }
+                append("[REFERENCE_MATERIAL_END]\n\n")
+                append(prompt)
+            }
+        } else {
+            prompt
+        }
 
         // 3. Select active provider: Gemini for ONLINE, llama.cpp for OFFLINE
         val activeProvider: LLMProvider = if (isOffline) {
@@ -633,10 +662,25 @@ class OnlineAIRepository(
         val tempAiId = UUID.randomUUID().toString()
         val responseBuilder = StringBuilder()
         var streamCompletedNormally = false
+        var firstTokenMs: Long? = null
+
+        if (activeProvider is OnlineGeminiProvider) {
+            activeProvider.onStreamReset = {
+                responseBuilder.clear()
+                offlineCitations = emptyList()
+                val curr = _currentSessionFlow.value
+                if (curr != null && curr.id == originatingConvId) {
+                    val filtered = curr.messages.filterNot { it.id == tempAiId }
+                    if (filtered.size != curr.messages.size) {
+                        _currentSessionFlow.value = curr.copy(messages = filtered)
+                    }
+                }
+            }
+        }
 
         try {
             activeProvider.streamInference(
-                prompt = prompt,
+                prompt = effectivePrompt,
                 conversationId = current.id,
                 clientMessageId = userMsgId,
                 parentId = parentId,
@@ -645,6 +689,12 @@ class OnlineAIRepository(
                 systemPrompt = systemPrompt,
                 sendTimestamp = sendTimestamp
             ).collect { token ->
+                if (firstTokenMs == null) {
+                    firstTokenMs = com.offline_First.data.local.MonotonicClock.elapsedMillis() - sendTimestamp
+                    if (isOffline) {
+                        Log.i("OnlineAIRepository", "OFFLINE_LATENCY: first_token_ms=$firstTokenMs")
+                    }
+                }
                 responseBuilder.append(token)
                 emit(token)
 
@@ -706,6 +756,10 @@ class OnlineAIRepository(
                     messages + activeMsg
                 }
                 _currentSessionFlow.value = curr.copy(messages = updatedList)
+                val totalResponseMs = com.offline_First.data.local.MonotonicClock.elapsedMillis() - sendTimestamp
+                if (isOffline) {
+                    Log.i("OnlineAIRepository", "OFFLINE_LATENCY: total_response_ms=$totalResponseMs, first_token_ms=${firstTokenMs ?: -1}")
+                }
                 streamCompletedNormally = true
             } else {
                 Log.e(TAG, "Streaming failed: ${error.message}", error)

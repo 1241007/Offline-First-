@@ -191,6 +191,11 @@ jstring native_generate_stream(
         common_prefix = tokens.size() - 1;
     }
 
+    __android_log_print(ANDROID_LOG_INFO, "OFFLINE_LATENCY",
+        "KV_CACHE: common_prefix=%zu, total_tokens=%d, reused_ratio=%.2f",
+        common_prefix, token_count,
+        token_count > 0 ? (static_cast<double>(common_prefix) / static_cast<double>(token_count)) : 0.0);
+
     if (common_prefix < handle->cached_tokens.size()) {
         if (common_prefix == 0) {
             llama_memory_clear(llama_get_memory(handle->context), true);

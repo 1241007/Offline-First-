@@ -79,4 +79,19 @@ class SyllabusDatabaseTest {
         assertTrue(SyllabusDatabase.matchesSubject("Chemistry", "chemistry", "12"))
         assertFalse(SyllabusDatabase.matchesSubject("Physics", "chemistry", "12"))
     }
+
+    @Test
+    fun testAllowedNormalizedSubjectsForSqlPushdown() {
+        val sci12 = SyllabusDatabase.allowedNormalizedSubjects("Science", "12")
+        assertTrue(sci12.contains("physics"))
+        assertTrue(sci12.contains("chemistry"))
+        assertTrue(sci12.contains("mathematics"))
+        assertFalse(sci12.contains("accountancy"))
+
+        val sci10 = SyllabusDatabase.allowedNormalizedSubjects("Science", "10")
+        assertEquals(listOf("science"), sci10)
+
+        val custom = SyllabusDatabase.allowedNormalizedSubjects("Social_Science", "10")
+        assertEquals(listOf("social science"), custom)
+    }
 }

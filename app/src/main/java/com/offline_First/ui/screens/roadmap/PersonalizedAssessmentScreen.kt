@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -39,10 +40,18 @@ import com.offline_First.ui.theme.EduNovaSuccess
 fun PersonalizedAssessmentScreen(
     onBack: () -> Unit,
     onRoadmapReady: () -> Unit,
-    viewModel: PersonalizedRoadmapViewModel = viewModel()
+    viewModel: PersonalizedRoadmapViewModel = viewModel(),
+    isStudentMode: Boolean = false,
+    board: String? = null,
+    classGrade: String? = null,
+    subject: String? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val session = uiState.assessmentState
+
+    LaunchedEffect(isStudentMode, board, classGrade, subject) {
+        viewModel.updateEducationContext(isStudentMode, board, classGrade, subject)
+    }
 
     LaunchedEffect(Unit) {
         if (session == null) {
@@ -210,13 +219,27 @@ fun PersonalizedAssessmentScreen(
                             modifier = Modifier.padding(20.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
+                            val effectiveStudentMode = isStudentMode || uiState.isStudentMode
+                            val activeGrade = classGrade ?: uiState.classGrade
+                            val activeBoard = board ?: uiState.board
+
                             Text(
-                                text = "What do you want to learn?",
+                                text = if (effectiveStudentMode) {
+                                    "What subject do you want to master?"
+                                } else {
+                                    "What do you want to learn?"
+                                },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Enter a career path or specific technology (e.g., Backend Developer, AI Engineer, Java Developer, Python). EduNova adapts questions from your learning history and builds an interactive roadmap.sh-style path.",
+                                text = if (effectiveStudentMode) {
+                                    val gradeLabel = activeGrade?.let { "Class $it" } ?: "Class 9–12"
+                                    val boardLabel = activeBoard ?: "NCERT/CBSE"
+                                    "Choose your $boardLabel $gradeLabel subject. EduNova builds an assessment and chapter-by-chapter roadmap grounded in your official syllabus."
+                                } else {
+                                    "Enter a career path or specific technology (e.g., Backend Developer, AI Engineer, Java Developer, Python). EduNova adapts questions from your learning history and builds an interactive roadmap.sh-style path."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = onSurfaceVariant
                             )
@@ -224,8 +247,13 @@ fun PersonalizedAssessmentScreen(
                             OutlinedTextField(
                                 value = uiState.targetCourseInput,
                                 onValueChange = { viewModel.updateCourseInput(it) },
-                                label = { Text("Career Track, Language or Skill") },
-                                placeholder = { Text("e.g. Backend Developer, Java Developer, ML Engineer") },
+                                label = { Text(if (effectiveStudentMode) "Class 9–12 Subject" else "Career Track, Language or Skill") },
+                                placeholder = {
+                                    Text(
+                                        if (effectiveStudentMode) "e.g. Science, Physics, Mathematics"
+                                        else "e.g. Backend Developer, Java Developer, ML Engineer"
+                                    )
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 singleLine = true,
@@ -241,16 +269,29 @@ fun PersonalizedAssessmentScreen(
                             }
 
                             Text(
-                                text = "Popular Career Tracks & Skills:",
+                                text = if (effectiveStudentMode) {
+                                    val gradeLabel = activeGrade?.let { "Class $it " } ?: ""
+                                    "${activeBoard ?: "CBSE"} ${gradeLabel}Subjects:".trim()
+                                } else {
+                                    "Popular Career Tracks & Skills:"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = onSurfaceVariant
                             )
 
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            val chipOptions = if (effectiveStudentMode) {
+                                listOf(
+                                    "Science",
+                                    "Mathematics",
+                                    "Physics",
+                                    "Chemistry",
+                                    "Biology",
+                                    "Social Science",
+                                    "Computer Science",
+                                    "English"
+                                )
+                            } else {
                                 listOf(
                                     "Backend Developer",
                                     "Java Developer",
@@ -262,7 +303,14 @@ fun PersonalizedAssessmentScreen(
                                     "React",
                                     "SQL",
                                     "Docker"
-                                ).forEach { chip ->
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                chipOptions.forEach { chip ->
                                     FilterChip(
                                         selected = uiState.targetCourseInput.equals(chip, ignoreCase = true),
                                         onClick = { viewModel.updateCourseInput(chip) },
@@ -497,18 +545,24 @@ fun PersonalizedAssessmentScreen(
                                         ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Text(
                                                     text = job.stageLabel.ifBlank { job.stage },
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = primaryColor
+                                                    color = primaryColor,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
                                                 )
                                                 Text(
                                                     text = "${job.progressPct}% (Attempt ${job.attemptCount.coerceAtLeast(1)}/${job.maxAttempts})",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = onSurfaceVariant
+                                                    color = onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                             LinearProgressIndicator(

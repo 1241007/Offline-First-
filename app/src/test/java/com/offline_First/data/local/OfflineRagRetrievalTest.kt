@@ -198,7 +198,7 @@ class OfflineRagRetrievalTest {
         // Table names must use standard syllabus_chunks and syllabus_packs
         assertEquals("syllabus_chunks", SyllabusDatabase.TABLE_CHUNKS)
         assertEquals("syllabus_packs", SyllabusDatabase.TABLE_PACKS)
-        assertEquals(4, SyllabusDatabase.DATABASE_VERSION)
+        assertEquals(5, SyllabusDatabase.DATABASE_VERSION)
     }
 
     // ==============================================================================
@@ -285,5 +285,38 @@ class OfflineRagRetrievalTest {
             similarityScore = 0.30f
         )
         assertEquals(EvidenceOutcome.MISSING, OfflineSyllabusRepository.assessEvidenceOutcome(listOf(lowScoreChunk), query))
+    }
+
+    @Test
+    fun test_kv_cache_static_system_prompt_and_delimited_reference_block() {
+        val staticSys = systemPromptFor(com.offline_First.domain.model.ExplanationMode.GENERAL)
+        val turn1Prompt = buildChatMlPrompt(
+            systemPrompt = staticSys,
+            history = emptyList(),
+            newPrompt = "[REFERENCE_MATERIAL_START]\n[1] NCERT: Ohm's law V = IR\n[REFERENCE_MATERIAL_END]\n\nExplain Ohm's law"
+        )
+        val turn2Prompt = buildChatMlPrompt(
+            systemPrompt = staticSys,
+            history = listOf(
+                com.offline_First.domain.model.ChatMessage(id = "1", text = "Explain Ohm's law", fromUser = true),
+                com.offline_First.domain.model.ChatMessage(id = "2", text = "V equals I times R.", fromUser = false)
+            ),
+            newPrompt = "[REFERENCE_MATERIAL_START]\n[1] NCERT: Resistance R = V/I\n[REFERENCE_MATERIAL_END]\n\nWhat is resistance?"
+        )
+
+        val sysPrefix = "<|im_start|>system\n${staticSys.trim()}<|im_end|>\n"
+        assertTrue(turn1Prompt.startsWith(sysPrefix))
+        assertTrue(turn2Prompt.startsWith(sysPrefix))
+        assertTrue(turn1Prompt.contains("[REFERENCE_MATERIAL_START]"))
+        assertTrue(turn1Prompt.contains("[REFERENCE_MATERIAL_END]"))
+        assertTrue(turn2Prompt.contains("explain ohm's law"))
+    }
+
+    @Test
+    fun test_computeTokenBudget_respects_complexity_and_detailed_requests() {
+        val conciseSys = systemPromptFor(com.offline_First.domain.model.ExplanationMode.GENERAL)
+        assertEquals(256, computeTokenBudget(conciseSys, "What is inertia?"))
+        assertEquals(768, computeTokenBudget(conciseSys, "Explain Newton's laws in detail with examples"))
+        assertEquals(512, computeTokenBudget("You are a tutor.", "Explain photosynthesis"))
     }
 }

@@ -55,7 +55,11 @@ data class PersonalizedRoadmapUiState(
     val isReviewingTopic: Boolean = false,
     val topicReviewMessage: String? = null,
     val recommendations: RoadmapRecommendations? = null,
-    val roadmapJustGenerated: Boolean = false
+    val roadmapJustGenerated: Boolean = false,
+    val isStudentMode: Boolean = false,
+    val board: String? = null,
+    val classGrade: String? = null,
+    val subject: String? = null
 )
 
 class PersonalizedRoadmapViewModel(
@@ -127,7 +131,23 @@ class PersonalizedRoadmapViewModel(
                     resumableSession = null
                 )
             }
-            repository.startPersonalizedAssessment(domain, goal, level, weeklyHours)
+            val state = _uiState.value
+            val result = if (repository is com.offline_First.data.remote.OnlineRoadmapRepository && state.isStudentMode) {
+                repository.startPersonalizedAssessment(
+                    domain = domain,
+                    goal = goal,
+                    level = level,
+                    weeklyHours = weeklyHours,
+                    appMode = "student",
+                    educationMode = "school",
+                    board = state.board,
+                    classGrade = state.classGrade,
+                    subject = state.subject ?: domain
+                )
+            } else {
+                repository.startPersonalizedAssessment(domain, goal, level, weeklyHours)
+            }
+            result
                 .onSuccess { session ->
                     _uiState.update {
                         it.copy(
@@ -355,10 +375,34 @@ class PersonalizedRoadmapViewModel(
         }
     }
 
+    fun updateEducationContext(
+        isStudentMode: Boolean,
+        board: String?,
+        classGrade: String?,
+        subject: String?
+    ) {
+        _uiState.update {
+            it.copy(
+                isStudentMode = isStudentMode,
+                board = board,
+                classGrade = classGrade,
+                subject = subject
+            )
+        }
+    }
+
     fun retryGeneration() {
         val currentJob = _uiState.value.generationJob
         if (currentJob == null) {
             generateRoadmap()
+            return
+        }
+        // Block retry while job is actively QUEUED or RUNNING; resume polling instead
+        if (currentJob.status == "QUEUED" || currentJob.status == "RUNNING") {
+            _uiState.update { it.copy(isGenerating = true, errorMessage = null) }
+            if (pollingJob?.isActive != true) {
+                startJobPolling(currentJob.jobId)
+            }
             return
         }
         pollingJob?.cancel()
@@ -387,8 +431,13 @@ class PersonalizedRoadmapViewModel(
     private fun startJobPolling(jobId: String) {
         pollingJob?.cancel()
         pollingJob = viewModelScope.launch {
-            repeat(90) {
-                delay(1000L)
+            val maxWaitMs = 180_000L
+            var elapsedMs = 0L
+            var pollIndex = 0
+            while (elapsedMs < maxWaitMs) {
+                val delayMs = adaptivePollDelayMs(pollIndex++)
+                delay(delayMs)
+                elapsedMs += delayMs
                 val res = repository.getGenerationJob(jobId)
                 if (res.isSuccess) {
                     val job = res.getOrThrow()
@@ -406,6 +455,13 @@ class PersonalizedRoadmapViewModel(
                 )
             }
         }
+    }
+
+    internal fun adaptivePollDelayMs(pollIndex: Int): Long = when {
+        pollIndex < 5 -> 1500L
+        pollIndex < 12 -> 2500L
+        pollIndex < 25 -> 4000L
+        else -> 5000L
     }
 
     private fun handleJobSnapshot(job: GenerationJobState) {

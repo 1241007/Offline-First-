@@ -665,5 +665,49 @@ class OnlineRoadmapRepositoryTest {
         assertNotNull(job.roadmap)
         assertEquals("LLM Evals Roadmap", job.roadmap?.title)
     }
+
+    @Test
+    fun startPersonalizedAssessment_propagatesStudentModeEducationContext_andAdaptivePollBackoff() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""
+                    {
+                        "id": "sess-stu-1",
+                        "state": "DIAGNOSTIC",
+                        "domain": "Science",
+                        "app_mode": "student",
+                        "education_mode": "school",
+                        "board": "CBSE",
+                        "class_grade": "10",
+                        "subject": "Science"
+                    }
+                """.trimIndent())
+        )
+
+        val res = repository.startPersonalizedAssessment(
+            domain = "Science",
+            goal = "Board Exam Prep",
+            level = "Intermediate",
+            weeklyHours = 6.0,
+            appMode = "student",
+            educationMode = "school",
+            board = "CBSE",
+            classGrade = "10",
+            subject = "Science"
+        )
+        assertTrue(res.isSuccess)
+        val req = server.takeRequest()
+        val reqBody = req.body.readUtf8()
+        assertTrue(reqBody.contains("\"app_mode\":\"student\""))
+        assertTrue(reqBody.contains("\"board\":\"CBSE\""))
+        assertTrue(reqBody.contains("\"class_grade\":\"10\""))
+        assertTrue(reqBody.contains("\"subject\":\"Science\""))
+
+        assertEquals(1500L, repository.adaptivePollDelayMs(0))
+        assertEquals(2500L, repository.adaptivePollDelayMs(6))
+        assertEquals(4000L, repository.adaptivePollDelayMs(15))
+        assertEquals(5000L, repository.adaptivePollDelayMs(30))
+    }
 }
 

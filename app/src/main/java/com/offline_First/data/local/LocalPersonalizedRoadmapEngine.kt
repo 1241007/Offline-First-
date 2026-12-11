@@ -445,9 +445,38 @@ object LocalPersonalizedRoadmapEngine {
         return updated
     }
 
-    fun generateRoadmap(sessionId: String): PersonalizedRoadmapDetail {
+    fun generateRoadmap(
+        sessionId: String,
+        isStudentMode: Boolean = false,
+        syllabusDatabase: SyllabusDatabase? = null,
+        board: String? = null,
+        classGrade: String? = null,
+        subject: String? = null
+    ): PersonalizedRoadmapDetail {
         val session = activeSession?.takeIf { it.sessionId == sessionId } ?: startAssessment()
-        val template = getTemplateForDomain(session.domain)
+        val template = if (isStudentMode) {
+            val effectiveSubject = subject?.takeIf { it.isNotBlank() } ?: session.domain
+            val chapters = syllabusDatabase?.getChaptersForSyllabus(board, classGrade, effectiveSubject).orEmpty()
+            if (chapters.isEmpty()) {
+                val label = listOfNotNull(board, classGrade?.let { "Class $it" }, effectiveSubject).joinToString(" ")
+                throw IllegalStateException(
+                    "Local curriculum pack for $label is not installed. Download the syllabus pack to build an offline Student Mode roadmap."
+                )
+            }
+            chapters.mapIndexed { idx, chapterTitle ->
+                val tag = "chapter_${idx + 1}"
+                val prereqs = if (idx == 0) emptyList() else listOf("chapter_$idx")
+                TemplateTopic(
+                    tag = tag,
+                    title = chapterTitle,
+                    desc = "Official ${board ?: "Curriculum"} Class ${classGrade ?: ""} $effectiveSubject chapter: $chapterTitle".trim(),
+                    minutes = 60,
+                    prereqTags = prereqs
+                )
+            }
+        } else {
+            getTemplateForDomain(session.domain)
+        }
         val tagToId = template.associate { it.tag to it.tag }
 
         var totalMinutes = 0

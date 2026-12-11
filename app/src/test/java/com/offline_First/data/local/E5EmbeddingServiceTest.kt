@@ -41,4 +41,31 @@ class E5EmbeddingServiceTest {
         assertEquals(0.6f, normalized[0], 1e-4f)
         assertEquals(0.8f, normalized[1], 1e-4f)
     }
+
+    @Test
+    fun testConfigurableIntraOpThreadsAndTimingField() {
+        val svc = E5EmbeddingService(intraOpNumThreads = 1, readyOverride = false)
+        assertEquals(1, svc.intraOpNumThreads)
+        svc.setIntraOpNumThreads(4)
+        assertEquals(4, svc.intraOpNumThreads)
+        svc.setIntraOpNumThreads(0)
+        assertEquals(1, svc.intraOpNumThreads)
+        assertEquals(0L, svc.lastEmbeddingMs)
+    }
+
+    @Test
+    fun testCanonicalQueryNormalizerParityWithPythonCasefold() {
+        // Uppercase + whitespace collapse
+        assertEquals("what is ohm's law?", QueryNormalizer.normalize("  What   is   OHM'S\t\nLAW?  "))
+        // Unicode NFC normalization (e + combining acute -> é)
+        assertEquals("café", QueryNormalizer.normalize("cafe\u0301"))
+        // Full Unicode casefold parity: German sharp S and Greek final sigma
+        assertEquals("strasse", QueryNormalizer.normalize("Straße"))
+        assertEquals("όλοσ", QueryNormalizer.normalize("ΌΛΟΣ"))
+        // Structured code/math preserves casing and internal whitespace
+        val code = "def solve(X):\n    return X * 2"
+        assertEquals(code, QueryNormalizer.normalize(code))
+        val latex = "\\frac{d}{dx} (X^2)"
+        assertEquals(latex, QueryNormalizer.normalize(latex))
+    }
 }

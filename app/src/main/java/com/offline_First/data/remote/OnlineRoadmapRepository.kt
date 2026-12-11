@@ -12,7 +12,14 @@ class OnlineRoadmapRepository(
     private val userIdProvider: () -> String = { "default_user" },
     val cacheDb: ChatCacheDatabase? = context?.let { ChatCacheDatabase(it.applicationContext) },
     private val tokenProvider: () -> String? = { null },
-    private val isOnlineProvider: () -> Boolean = { true }
+    private val isOnlineProvider: () -> Boolean = { true },
+    private val profileProvider: () -> UserProfile? = {
+        try {
+            com.offline_First.data.AppContainer.profileRepository.currentProfile
+        } catch (_: Throwable) {
+            null
+        }
+    }
 ) : RoadmapRepository {
 
     val isOnline: Boolean
@@ -127,11 +134,42 @@ class OnlineRoadmapRepository(
         level: String?,
         weeklyHours: Double?
     ): Result<AssessmentSessionState> {
+        val profile = profileProvider()
+        val isSchool = profile?.educationMode == EducationMode.SCHOOL
+        return startPersonalizedAssessment(
+            domain = domain,
+            goal = goal,
+            level = level,
+            weeklyHours = weeklyHours,
+            appMode = if (isSchool) "student" else "general",
+            educationMode = profile?.educationMode?.name?.lowercase(),
+            board = if (isSchool) profile?.board else null,
+            classGrade = if (isSchool) profile?.classGrade else null,
+            subject = if (isSchool) profile?.subject else null
+        )
+    }
+
+    suspend fun startPersonalizedAssessment(
+        domain: String,
+        goal: String?,
+        level: String?,
+        weeklyHours: Double?,
+        appMode: String?,
+        educationMode: String?,
+        board: String?,
+        classGrade: String?,
+        subject: String?
+    ): Result<AssessmentSessionState> {
         return ChatApiClient.startPersonalizedAssessment(
             domain = domain,
             goal = goal,
             level = level,
-            weeklyHours = weeklyHours
+            weeklyHours = weeklyHours,
+            appMode = appMode,
+            educationMode = educationMode,
+            board = board,
+            classGrade = classGrade,
+            subject = subject
         ).map { it.toDomain() }
     }
 
@@ -249,7 +287,10 @@ class OnlineRoadmapRepository(
         if (currentJob.status == "COMPLETED" && currentJob.roadmap != null) {
             return Result.success(currentJob.roadmap!!)
         }
-        repeat(60) {
+        val maxWaitMs = 180_000L
+        var elapsedMs = 0L
+        var pollIndex = 0
+        while (elapsedMs < maxWaitMs) {
             if (currentJob.status == "COMPLETED") {
                 val ready = currentJob.roadmap ?: currentJob.roadmapId?.let { rid ->
                     getPersonalizedRoadmapDetail(rid).getOrNull()
@@ -259,7 +300,9 @@ class OnlineRoadmapRepository(
             if (currentJob.status == "FAILED") {
                 return Result.failure(IllegalStateException(currentJob.errorMessage ?: "Roadmap generation failed"))
             }
-            delay(1000L)
+            val delayMs = adaptivePollDelayMs(pollIndex++)
+            delay(delayMs)
+            elapsedMs += delayMs
             currentJob = getGenerationJob(currentJob.jobId).getOrElse { return Result.failure(it) }
         }
         return if (currentJob.status == "COMPLETED" && currentJob.roadmap != null) {
@@ -267,6 +310,13 @@ class OnlineRoadmapRepository(
         } else {
             Result.failure(IllegalStateException("Generation still running in background (job=${currentJob.jobId})"))
         }
+    }
+
+    internal fun adaptivePollDelayMs(pollIndex: Int): Long = when {
+        pollIndex < 5 -> 1500L
+        pollIndex < 12 -> 2500L
+        pollIndex < 25 -> 4000L
+        else -> 5000L
     }
 
     override suspend fun updateTopicProgress(

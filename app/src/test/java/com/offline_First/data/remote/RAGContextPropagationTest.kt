@@ -88,4 +88,44 @@ class RAGContextPropagationTest {
         assertEquals("en", dto.preferredLanguage)
         assertEquals("school", dto.educationMode)
     }
+
+    @Test
+    fun testSendMessageRequestDtoClientEmbeddingSerialization() {
+        val vec = List(384) { idx -> if (idx == 0) 1.0f else 0.0f }
+        val dto = SendMessageRequestDto(
+            content = "What is Ohm's law?",
+            explanationMode = "general",
+            clientMessageId = "cmsg-1",
+            appMode = "student",
+            queryEmbedding = vec,
+            embeddingQuery = "what is ohm's law?",
+            embeddingModelId = "intfloat/multilingual-e5-small",
+            embeddingVersion = "1.0"
+        )
+        val serialized = json.encodeToString(SendMessageRequestDto.serializer(), dto)
+        assertTrue(serialized.contains("\"query_embedding\":[1.0"))
+        assertTrue(serialized.contains("\"embedding_query\":\"what is ohm's law?\""))
+        assertTrue(serialized.contains("\"embedding_model_id\":\"intfloat/multilingual-e5-small\""))
+        assertTrue(serialized.contains("\"embedding_version\":\"1.0\""))
+
+        val generalDto = SendMessageRequestDto(
+            content = "Hello",
+            explanationMode = "general",
+            clientMessageId = "cmsg-2",
+            appMode = "general"
+        )
+        val generalSerialized = json.encodeToString(SendMessageRequestDto.serializer(), generalDto)
+        assertTrue(!generalSerialized.contains("query_embedding"))
+        assertTrue(!generalSerialized.contains("embedding_query"))
+    }
+
+    @Test
+    fun testStreamEventDtoResetAndAttemptMetadata() {
+        val raw = """{"type":"reset","attempt_count":2,"progress_seq":0,"assistant_message_id":"asst-1"}"""
+        val ev = json.decodeFromString(StreamEventDto.serializer(), raw)
+        assertEquals("reset", ev.type)
+        assertEquals(2, ev.attemptCount)
+        assertEquals(0, ev.progressSeq)
+        assertEquals("asst-1", ev.assistantMessageId)
+    }
 }

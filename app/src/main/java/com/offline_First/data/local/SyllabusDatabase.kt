@@ -15,7 +15,7 @@ private const val TAG = "SyllabusDatabase"
 private const val SYLLABUS_DB_NAME = "edunova_syllabus.db"
 // Bumped from version 1 to 2 to safely migrate away from unsupported SQLite FTS5 module
 // on Android and enable safe LIKE-based search plus 384-dimensional vector embeddings.
-private const val SYLLABUS_DB_VERSION = 4
+private const val SYLLABUS_DB_VERSION = 5
 
 /** Data class representing a locally installed syllabus pack record. */
 data class InstalledPackRecord(
@@ -106,6 +106,37 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             "economics",
             "mathematics"
         )
+
+        private const val VECTOR_CANDIDATE_RERANK_THRESHOLD = 250
+
+        internal fun allowedNormalizedSubjects(
+            targetSubject: String?,
+            classGrade: String?
+        ): List<String> {
+            if (targetSubject.isNullOrBlank()) return emptyList()
+            val normTarget = normalizeSubject(targetSubject)
+            val result = linkedSetOf(normTarget)
+            val gradeNum = classGrade?.filter { it.isDigit() }?.toIntOrNull()
+            if (gradeNum == 11 || gradeNum == 12) {
+                if (normTarget == "science") result.addAll(SENIOR_SECONDARY_SCIENCE_SUBJECTS)
+                if (normTarget == "commerce") result.addAll(SENIOR_SECONDARY_COMMERCE_SUBJECTS)
+            }
+            return result.toList()
+        }
+
+        internal fun appendSubjectSqlFilter(
+            subjectColumnExpr: String,
+            targetSubject: String?,
+            classGrade: String?,
+            whereClauses: MutableList<String>,
+            args: MutableList<String>
+        ) {
+            val allowed = allowedNormalizedSubjects(targetSubject, classGrade)
+            if (allowed.isEmpty()) return
+            val placeholders = allowed.joinToString(", ") { "?" }
+            whereClauses.add("lower(trim(replace(replace($subjectColumnExpr, '_', ' '), '-', ' '))) IN ($placeholders)")
+            args.addAll(allowed)
+        }
 
         /**
          * Returns true when a chunk's subject matches the requested profile subject.
@@ -286,6 +317,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_board ON $TABLE_CHUNKS(board)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_class ON $TABLE_CHUNKS(class_grade)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_subject ON $TABLE_CHUNKS(subject)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_board_class_subject ON $TABLE_CHUNKS(board, class_grade, subject)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_chapter ON $TABLE_CHUNKS(chapter_title)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_chunk_id ON $TABLE_CHUNKS(chunk_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_pack_id ON $TABLE_CHUNKS(pack_id)")
@@ -404,6 +436,10 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                 Log.e(TAG, "Failed to migrate database to v4: ${e.message}", e)
                 throw e
             }
+        }
+        if (oldVersion < 5) {
+            createIndexes(db)
+            Log.i(TAG, "Successfully migrated $TABLE_CHUNKS to v5 with composite (board, class_grade, subject) index")
         }
     }
 
@@ -575,6 +611,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             args.add(classGrade.trim())
         }
         val targetSubject = subject?.takeIf { it.isNotBlank() }?.let { normalizeSubject(it) }
+        appendSubjectSqlFilter("subject", targetSubject, classGrade, whereClauses, args)
 
         val whereStr = if (whereClauses.isNotEmpty()) "WHERE " + whereClauses.joinToString(" AND ") else ""
         val cursor: Cursor = db.rawQuery("SELECT DISTINCT subject FROM $TABLE_CHUNKS $whereStr", args.toTypedArray())
@@ -878,6 +915,54 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
                 it.classGrade.trim().lowercase() == normGrade &&
                 normalizeSubject(it.subject) == normSubject
         }
+    }
+
+    /**
+     * Returns distinct ordered chapter titles from the locally installed syllabus chunks
+     * matching the given (board, classGrade, subject) slice.
+     */
+    open fun getChaptersForSyllabus(
+        board: String?,
+        classGrade: String?,
+        subject: String?
+    ): List<String> {
+        val db = readableDatabase
+        val whereClauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (!board.isNullOrBlank()) {
+            whereClauses.add("board = ?")
+            args.add(board.trim())
+        }
+        if (!classGrade.isNullOrBlank()) {
+            whereClauses.add("class_grade = ?")
+            args.add(classGrade.trim())
+        }
+        val targetSubject = subject?.takeIf { it.isNotBlank() }?.let { normalizeSubject(it) }
+        appendSubjectSqlFilter("subject", targetSubject, classGrade, whereClauses, args)
+
+        val whereSql = if (whereClauses.isNotEmpty()) "WHERE ${whereClauses.joinToString(" AND ")}" else ""
+        val sql = """
+            SELECT chapter_title
+            FROM $TABLE_CHUNKS
+            $whereSql
+            GROUP BY chapter_title
+            ORDER BY MIN(id) ASC
+        """.trimIndent()
+
+        val chapters = mutableListOf<String>()
+        try {
+            db.rawQuery(sql, args.toTypedArray()).use { c ->
+                while (c.moveToNext()) {
+                    val title = c.getString(0)?.trim()
+                    if (!title.isNullOrBlank()) {
+                        chapters.add(title)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to query syllabus chapters: ${e.message}", e)
+        }
+        return chapters
     }
 
     /**
@@ -1206,6 +1291,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             whereClauses.add("c.class_grade = ?")
             filterArgs.add(classGrade.trim())
         }
+        appendSubjectSqlFilter("c.subject", targetSubject, classGrade, whereClauses, filterArgs)
 
         val sql = """
             SELECT c.chunk_id, c.content, c.board, c.class_grade, c.subject,
@@ -1327,6 +1413,7 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
             args.add(classGrade.trim())
         }
         val targetSubject = subject?.takeIf { it.isNotBlank() }?.let { normalizeSubject(it) }
+        appendSubjectSqlFilter("subject", targetSubject, classGrade, whereClauses, args)
 
         val sql = """
             SELECT chunk_id, content, board, class_grade, subject,
@@ -1390,8 +1477,110 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    private fun countVectorPartitionSize(
+        board: String?,
+        classGrade: String?,
+        subject: String?
+    ): Int {
+        val db = readableDatabase
+        val whereClauses = mutableListOf("embedding IS NOT NULL")
+        val args = mutableListOf<String>()
+        if (!board.isNullOrBlank()) {
+            whereClauses.add("board = ?")
+            args.add(board.trim())
+        }
+        if (!classGrade.isNullOrBlank()) {
+            whereClauses.add("class_grade = ?")
+            args.add(classGrade.trim())
+        }
+        val targetSubject = subject?.takeIf { it.isNotBlank() }?.let { normalizeSubject(it) }
+        appendSubjectSqlFilter("subject", targetSubject, classGrade, whereClauses, args)
+        val sql = "SELECT COUNT(*) FROM $TABLE_CHUNKS WHERE ${whereClauses.joinToString(" AND ")}"
+        return try {
+            db.rawQuery(sql, args.toTypedArray()).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /**
+     * Reranks a pre-filtered candidate chunk ID list by cosine similarity against [queryEmbedding].
+     */
+    internal fun rerankCandidatesByVector(
+        candidateIds: List<String>,
+        queryEmbedding: FloatArray,
+        limit: Int = 5
+    ): List<RetrievedChunk> {
+        if (candidateIds.isEmpty() || queryEmbedding.size != EMBEDDING_DIMENSION) return emptyList()
+        val db = readableDatabase
+        val placeholders = candidateIds.joinToString(", ") { "?" }
+        val args = mutableListOf(E5EmbeddingService.MODEL_ID, E5EmbeddingService.MODEL_VERSION)
+        args.addAll(candidateIds)
+        val sql = """
+            SELECT chunk_id, content, board, class_grade, subject,
+                   chapter_title, section_title, page_reference, source_id, embedding
+            FROM $TABLE_CHUNKS
+            WHERE embedding IS NOT NULL
+              AND (embedding_model = ? OR embedding_model IS NULL)
+              AND (embedding_version = ? OR embedding_version IS NULL)
+              AND chunk_id IN ($placeholders)
+        """.trimIndent()
+
+        data class ScoredItem(val chunk: RetrievedChunk, val similarity: Float)
+        val scoredList = mutableListOf<ScoredItem>()
+        try {
+            db.rawQuery(sql, args.toTypedArray()).use { c ->
+                while (c.moveToNext()) {
+                    val chunkId = c.getString(0)
+                    val content = c.getString(1)
+                    val b = c.getString(2)
+                    val cg = c.getString(3)
+                    val s = c.getString(4)
+                    val chapter = c.getString(5)
+                    val section = c.getString(6)
+                    val pageRef = c.getString(7)
+                    val sourceId = c.getString(8)
+                    val blob = c.getBlob(9)
+                    val chunkEmbedding = blobToFloatArray(blob) ?: continue
+                    val sim = cosineSimilarity(queryEmbedding, chunkEmbedding)
+                    scoredList.add(
+                        ScoredItem(
+                            chunk = RetrievedChunk(
+                                chunkId = chunkId,
+                                content = content,
+                                board = b,
+                                classGrade = cg,
+                                subject = s,
+                                chapter = chapter,
+                                section = section,
+                                textbookTitle = "$b Class $cg $s",
+                                pageReference = pageRef,
+                                sourceId = sourceId,
+                                relevanceScore = sim,
+                                rawRrfScore = sim,
+                                normalizedScore = ((sim + 1.0f) / 2.0f).coerceIn(0.0f, 1.0f),
+                                similarityScore = sim
+                            ),
+                            similarity = sim
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Vector candidate reranking failed: ${e.message}", e)
+        }
+        scoredList.sortWith(compareByDescending<ScoredItem> { it.similarity }.thenBy { it.chunk.chunkId })
+        return scoredList.take(limit).mapIndexed { idx, item ->
+            item.chunk.copy(vectorRank = idx + 1)
+        }
+    }
+
     /**
      * Executes hybrid retrieval combining keyword search and vector search with RRF scoring.
+     * Uses candidate generation + vector reranking on large partitions (> 250 chunks) with a
+     * recall-safe fallback to full partition vector scan when keyword candidates are sparse.
      */
     fun hybridSearch(
         query: String,
@@ -1402,7 +1591,9 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         limit: Int = 5
     ): List<RetrievedChunk> {
         val tKwStart = System.currentTimeMillis()
-        val keywordResults = searchChunks(query, board, classGrade, subject, limit = limit * 2)
+        val candidatePoolLimit = maxOf(limit * 10, 50)
+        val allKeywordCandidates = searchChunks(query, board, classGrade, subject, limit = candidatePoolLimit)
+        val keywordResults = allKeywordCandidates.take(limit * 2)
         val kwDuration = System.currentTimeMillis() - tKwStart
 
         if (queryEmbedding == null || queryEmbedding.isEmpty()) {
@@ -1413,9 +1604,19 @@ open class SyllabusDatabase(context: Context) : SQLiteOpenHelper(
         }
 
         val tVecStart = System.currentTimeMillis()
-        val vectorResults = searchByVector(queryEmbedding, board, classGrade, subject, limit = limit * 2)
+        val partitionSize = countVectorPartitionSize(board, classGrade, subject)
+        val usedCandidateRerank = partitionSize > VECTOR_CANDIDATE_RERANK_THRESHOLD && allKeywordCandidates.size >= limit
+        var vectorResults = if (usedCandidateRerank) {
+            rerankCandidatesByVector(allKeywordCandidates.map { it.chunkId }, queryEmbedding, limit = limit * 2)
+        } else {
+            searchByVector(queryEmbedding, board, classGrade, subject, limit = limit * 2)
+        }
+        if (usedCandidateRerank && vectorResults.isEmpty()) {
+            // Recall-safe fallback when keyword candidates lack stored embeddings
+            vectorResults = searchByVector(queryEmbedding, board, classGrade, subject, limit = limit * 2)
+        }
         val vecDuration = System.currentTimeMillis() - tVecStart
-        android.util.Log.i("SyllabusDatabase", "OFFLINE_LATENCY: sqlite_retrieval_breakdown: keyword=${kwDuration}ms (${keywordResults.size} matches), vector=${vecDuration}ms (${vectorResults.size} matches)")
+        android.util.Log.i("SyllabusDatabase", "OFFLINE_LATENCY: sqlite_retrieval_breakdown: keyword=${kwDuration}ms (${keywordResults.size} matches), vector=${vecDuration}ms (${vectorResults.size} matches, partition=$partitionSize, rerank=$usedCandidateRerank)")
         if (vectorResults.isEmpty()) {
             return keywordResults.take(limit).mapIndexed { idx, chunk ->
                 chunk.copy(sparseRank = idx + 1)
