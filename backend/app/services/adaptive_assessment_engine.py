@@ -1,5 +1,6 @@
 """Dynamic AI-Powered Adaptive Assessment Engine with Deterministic Readiness Evaluation"""
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timezone
@@ -459,12 +460,12 @@ class AdaptiveAssessmentEngine:
         weekly_hours: Optional[float],
         target_timeline: Optional[str],
         quiz_feedback_note: str = "",
-        use_ai: bool = True,
+        use_ai: bool = False,
     ) -> Dict[str, Any]:
         """
         Generates the next adaptive question or diagnostic probe.
-        Uses OpenRouter LLM when available; falls back to contextual dynamic generator
-        that respects covered dimensions and never repeats asked questions.
+        Primary path is deterministic (zero external LLM invocation).
+        Optional LLM phrasing refinement is capped at 3.0s timeout with immediate fallback.
         """
         missing = readiness["missing_dimensions"]
         needs_diag = readiness["needs_diagnostic_probe"]
@@ -476,7 +477,7 @@ class AdaptiveAssessmentEngine:
         if needs_diag and "prerequisites" in missing and "goal" not in missing and "baseline_proficiency" not in missing:
             next_dim = "prerequisites"
 
-        # Try dynamic AI turn generation if configured
+        # Optional LLM phrasing refinement (only when explicitly requested; capped at 3.0s timeout)
         if use_ai and openrouter_service.is_configured:
             try:
                 transcript = "\n".join(
@@ -491,29 +492,32 @@ class AdaptiveAssessmentEngine:
                     include_raw=True,
                     inject_schema_instruction=False,
                 )
-                ai_result = await (ADAPTIVE_ASSESSMENT_PROMPT | structured_llm).ainvoke(
-                    {
-                        "next_dim": next_dim,
-                        "domain": domain,
-                        "goal": goal or "Unknown",
-                        "target_level": target_level or "Unknown",
-                        "weekly_hours": weekly_hours or "Unknown",
-                        "target_timeline": target_timeline or "Unknown",
-                        "needs_diag": needs_diag,
-                        "covered_dimensions": readiness["covered_dimensions"],
-                        "missing_dimensions": missing,
-                        "asked_sigs": list(asked_sigs)[-8:],
-                        "course_completion_evidence": learner_context.get(
-                            "course_completion_evidence", []
-                        ),
-                        "verified_topic_mastery": learner_context.get(
-                            "verified_topic_mastery", []
-                        ),
-                        "weak_or_revision_skills": learner_context.get(
-                            "weak_or_revision_skills", []
-                        ),
-                        "transcript": transcript,
-                    }
+                ai_result = await asyncio.wait_for(
+                    (ADAPTIVE_ASSESSMENT_PROMPT | structured_llm).ainvoke(
+                        {
+                            "next_dim": next_dim,
+                            "domain": domain,
+                            "goal": goal or "Unknown",
+                            "target_level": target_level or "Unknown",
+                            "weekly_hours": weekly_hours or "Unknown",
+                            "target_timeline": target_timeline or "Unknown",
+                            "needs_diag": needs_diag,
+                            "covered_dimensions": readiness["covered_dimensions"],
+                            "missing_dimensions": missing,
+                            "asked_sigs": list(asked_sigs)[-8:],
+                            "course_completion_evidence": learner_context.get(
+                                "course_completion_evidence", []
+                            ),
+                            "verified_topic_mastery": learner_context.get(
+                                "verified_topic_mastery", []
+                            ),
+                            "weak_or_revision_skills": learner_context.get(
+                                "weak_or_revision_skills", []
+                            ),
+                            "transcript": transcript,
+                        }
+                    ),
+                    timeout=3.0,
                 )
                 parsed_model = (
                     ai_result.get("parsed") if isinstance(ai_result, dict) else None

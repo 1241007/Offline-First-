@@ -114,6 +114,11 @@ class AssessmentSessionResponse(BaseModel):
     id: str
     state: str
     domain: str = "Python"
+    app_mode: Optional[str] = Field(None, alias="appMode")
+    education_mode: Optional[str] = Field(None, alias="educationMode")
+    board: Optional[str] = None
+    class_grade: Optional[str] = Field(None, alias="classGrade")
+    subject: Optional[str] = None
     current_step_id: Optional[str] = Field(None, alias="currentStepId")
     completed_steps: List[str] = Field(default_factory=list, alias="completedSteps")
     goal: Optional[str] = None
@@ -524,6 +529,11 @@ class StartAssessmentRequest(BaseModel):
     goal: Optional[str] = None
     level: Optional[str] = None
     weekly_hours: Optional[float] = Field(None, alias="weeklyHours")
+    app_mode: Optional[str] = Field(None, alias="appMode")
+    education_mode: Optional[str] = Field(None, alias="educationMode")
+    board: Optional[str] = None
+    class_grade: Optional[str] = Field(None, alias="classGrade")
+    subject: Optional[str] = None
 
     model_config = ConfigDict(populate_by_name=True)
 

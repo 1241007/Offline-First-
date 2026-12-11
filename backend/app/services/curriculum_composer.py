@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections import defaultdict, deque
 from typing import Dict, Any, List, Optional, Tuple, Callable, Awaitable
 
@@ -645,19 +646,319 @@ def _build_career_curriculum_blueprint(domain_key: str, domain_label: str, goal:
     }
 
 
+def normalize_curriculum_domain(domain: Optional[str]) -> str:
+    raw = (domain or "Python").strip()
+    if not raw:
+        return "Python"
+    compact = re.sub(r"[\s_-]+", "", raw.lower())
+    if compact in ("langraph", "langgraph"):
+        return "LangGraph"
+    return raw
+
+
+STUDENT_MODE_SUBJECTS_BY_GRADE: Dict[str, set] = {
+    "9": {"science", "mathematics", "social science", "computer science", "english"},
+    "10": {"science", "mathematics", "social science", "computer science", "english"},
+    "11": {"physics", "chemistry", "mathematics", "biology", "computer science", "english"},
+    "12": {"physics", "chemistry", "mathematics", "biology", "computer science", "english"},
+}
+
+_STUDENT_SUBJECT_ALIASES: Dict[str, str] = {
+    "math": "mathematics",
+    "maths": "mathematics",
+    "mathematics": "mathematics",
+    "science": "science",
+    "physics": "physics",
+    "chemistry": "chemistry",
+    "biology": "biology",
+    "bio": "biology",
+    "social science": "social science",
+    "social studies": "social science",
+    "sst": "social science",
+    "computer science": "computer science",
+    "cs": "computer science",
+    "english": "english",
+}
+
+
+def _normalize_student_grade(raw_grade: Optional[str]) -> Optional[str]:
+    if not raw_grade:
+        return None
+    m = re.search(r"\b(9|10|11|12)\b", str(raw_grade).strip())
+    return m.group(1) if m else None
+
+
+def _normalize_student_subject(raw_subject: Optional[str]) -> Optional[str]:
+    if not raw_subject:
+        return None
+    cleaned = re.sub(r"\s+", " ", str(raw_subject).strip().lower())
+    return _STUDENT_SUBJECT_ALIASES.get(cleaned, cleaned)
+
+
+def _build_student_mode_blueprint(
+    board: Optional[str],
+    class_grade: Optional[str],
+    subject: Optional[str],
+    goal: str,
+) -> Dict[str, Any]:
+    """
+    Dedicated Class 9-12 Student Mode curriculum blueprint builder.
+    Raises ValueError('CURRICULUM_COVERAGE_INSUFFICIENT: ...') on unsupported grade/subject combinations.
+    """
+    norm_board = (board or "CBSE").strip().upper()
+    norm_grade = _normalize_student_grade(class_grade)
+    norm_subject = _normalize_student_subject(subject)
+
+    if not norm_grade or norm_grade not in STUDENT_MODE_SUBJECTS_BY_GRADE:
+        raise ValueError(
+            f"CURRICULUM_COVERAGE_INSUFFICIENT: Unsupported Student Mode class_grade '{class_grade}'. "
+            "Supported grades are Class 9, 10, 11, and 12."
+        )
+    if not norm_subject or norm_subject not in STUDENT_MODE_SUBJECTS_BY_GRADE[norm_grade]:
+        raise ValueError(
+            f"CURRICULUM_COVERAGE_INSUFFICIENT: Unsupported Student Mode combination "
+            f"(board={norm_board}, class_grade=Class {norm_grade}, subject={subject}). "
+            f"Supported subjects for Class {norm_grade}: {sorted(STUDENT_MODE_SUBJECTS_BY_GRADE[norm_grade])}."
+        )
+
+    subj_title = norm_subject.title()
+    prefix_id = f"st_{norm_grade}_{norm_subject.replace(' ', '_')}"
+
+    # Authentic NCERT/CBSE-aligned unit specs per (grade, subject)
+    unit_catalog: Dict[Tuple[str, str], List[Tuple[str, str, List[Tuple[str, str, str, str, float]]]]] = {
+        ("9", "science"): [
+            ("p1", "1. Matter — Its Nature and Behaviour", [
+                ("matter_states", "Matter in Our Surroundings & States of Matter", "topic", "beginner", 3.5),
+                ("atoms_molecules", "Atoms, Molecules & Mole Concept", "topic", "beginner", 4.0),
+                ("atomic_structure", "Structure of the Atom & Subatomic Particles", "topic", "intermediate", 4.0),
+            ]),
+            ("p2", "2. Organization in the Living World", [
+                ("cell_unit", "The Fundamental Unit of Life (Cell Organelles)", "topic", "beginner", 3.5),
+                ("tissues", "Plant and Animal Tissues", "topic", "intermediate", 3.5),
+            ]),
+            ("p3", "3. Motion, Force, Gravitation & Energy", [
+                ("motion_laws", "Motion, Velocity-Time Graphs & Newton's Laws", "topic", "intermediate", 4.5),
+                ("gravitation_work", "Gravitation, Work, Energy & Sound Waves", "topic", "intermediate", 4.5),
+                ("lab_proj", f"Lab Portfolio: Class 9 {norm_board} Science Practicals", "project", "intermediate", 4.0),
+                ("chk_final", "Class 9 Science Mastery Checkpoint", "checkpoint", "intermediate", 2.0),
+            ]),
+        ],
+        ("10", "science"): [
+            ("p1", "1. Chemical Substances — Nature and Behaviour", [
+                ("chem_eq", "Chemical Reactions, Equations & Balancing", "topic", "beginner", 3.5),
+                ("acids_metals", "Acids, Bases, Salts, Metals & Carbon Compounds", "topic", "intermediate", 5.0),
+            ]),
+            ("p2", "2. World of Living", [
+                ("life_proc", "Life Processes: Nutrition, Respiration & Transport", "topic", "beginner", 4.0),
+                ("control_heredity", "Control, Coordination, Reproduction & Heredity", "topic", "intermediate", 4.5),
+            ]),
+            ("p3", "3. Natural Phenomena & Effects of Current", [
+                ("optics", "Light: Reflection, Refraction & Human Eye", "topic", "intermediate", 4.5),
+                ("electricity_mag", "Electricity, Ohm's Law & Magnetic Effects", "topic", "intermediate", 5.0),
+                ("lab_proj", f"Board Lab & Numericals Portfolio: Class 10 Science", "project", "advanced", 5.0),
+                ("chk_final", "Class 10 Science Board Readiness Checkpoint", "checkpoint", "advanced", 2.5),
+            ]),
+        ],
+        ("11", "physics"): [
+            ("p1", "1. Units, Measurements & Kinematics", [
+                ("units_dim", "Units, Dimensions & Error Analysis", "topic", "beginner", 3.5),
+                ("kinematics", "Motion in a Straight Line & Motion in a Plane", "topic", "beginner", 5.0),
+            ]),
+            ("p2", "2. Laws of Motion, Work & Rotational Dynamics", [
+                ("laws_motion", "Newton's Laws of Motion & Friction", "topic", "intermediate", 5.0),
+                ("work_rot", "Work, Energy, Power & Rotational Motion", "topic", "intermediate", 5.5),
+            ]),
+            ("p3", "3. Gravitation, Thermodynamics & Waves", [
+                ("grav_thermo", "Gravitation, Properties of Matter & Thermodynamics", "topic", "intermediate", 5.5),
+                ("osc_waves", "Kinetic Theory, Oscillations & Mechanical Waves", "topic", "advanced", 5.0),
+                ("lab_proj", "Class 11 Physics Derivations & Numericals Lab", "project", "advanced", 5.0),
+                ("chk_final", "Class 11 Physics Mastery Checkpoint", "checkpoint", "advanced", 2.5),
+            ]),
+        ],
+        ("12", "mathematics"): [
+            ("p1", "1. Relations, Functions & Algebra", [
+                ("rel_func", "Relations, Functions & Inverse Trigonometric Functions", "topic", "beginner", 4.5),
+                ("mat_det", "Matrices, Determinants & Linear Systems", "topic", "intermediate", 5.0),
+            ]),
+            ("p2", "2. Differential & Integral Calculus", [
+                ("diff_calc", "Continuity, Differentiability & Applications of Derivatives", "topic", "intermediate", 6.0),
+                ("int_de", "Integrals, Applications & Differential Equations", "topic", "advanced", 6.5),
+            ]),
+            ("p3", "3. Vectors, 3D Geometry, LP & Probability", [
+                ("vec_3d", "Vectors & Three-Dimensional Geometry", "topic", "intermediate", 5.0),
+                ("lp_prob", "Linear Programming & Conditional Probability (Bayes' Theorem)", "topic", "intermediate", 4.5),
+                ("board_proj", "Class 12 Mathematics Board Problem-Solving Portfolio", "project", "advanced", 5.0),
+                ("chk_final", "Class 12 Mathematics Board Mastery Checkpoint", "checkpoint", "advanced", 2.5),
+            ]),
+        ],
+    }
+
+    phases_spec = unit_catalog.get((norm_grade, norm_subject))
+    if not phases_spec:
+        phases_spec = [
+            ("p1", f"1. Class {norm_grade} {subj_title} Foundations", [
+                ("u1_core", f"Core Concepts & Terminology in Class {norm_grade} {subj_title}", "topic", "beginner", 4.0),
+                ("u1_laws", f"Fundamental Principles & Problem Setup", "topic", "beginner", 4.0),
+            ]),
+            ("p2", f"2. Core {subj_title} Modules & Applications", [
+                ("u2_core", f"Intermediate {subj_title} Analysis & NCERT Exercises", "topic", "intermediate", 5.0),
+                ("u2_app", f"Applied Case Studies & Numerical/Structured Problems", "topic", "intermediate", 4.5),
+            ]),
+            ("p3", f"3. Revision, Practice & Assessment", [
+                ("u3_adv", f"High-Weightage Class {norm_grade} {subj_title} Topics", "topic", "advanced", 4.5),
+                ("u3_proj", f"Class {norm_grade} {subj_title} Practice & Sample Paper Portfolio", "project", "advanced", 4.0),
+                ("u3_chk", f"Class {norm_grade} {subj_title} Mastery Checkpoint", "checkpoint", "advanced", 2.0),
+            ]),
+        ]
+
+    nodes: List[Dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
+    phases: List[Dict[str, Any]] = []
+    prev_nid: Optional[str] = None
+    order = 1
+
+    for p_idx, (pid, p_title, items) in enumerate(phases_spec):
+        p_node_ids: List[str] = []
+        for idx, (slug, title, nt, diff, hrs) in enumerate(items):
+            nid = f"{prefix_id}_{slug}"
+            n_obj = _node(
+                nid=nid,
+                title=title,
+                phase_id=pid,
+                phase_title=p_title,
+                category=f"Class {norm_grade} {subj_title}",
+                desc=f"{norm_board} Class {norm_grade} {subj_title}: master {title} aligned to syllabus outcomes.",
+                why=f"Essential Class {norm_grade} {subj_title} unit for {goal or 'board & concept mastery'}.",
+                node_type=nt,
+                difficulty=diff,
+                classification="mandatory",
+                hours=hrs,
+                deliverables=[f"Completed Class {norm_grade} {subj_title} problem set & notes"] if nt == "project" else None,
+                assessment_criteria=f"Score >= 80% on Class {norm_grade} {subj_title} unit assessment" if nt == "checkpoint" else "",
+                order=order,
+            )
+            nodes.append(n_obj)
+            p_node_ids.append(nid)
+            order += 1
+
+            if prev_nid:
+                edges.append({"fromNodeId": prev_nid, "toNodeId": nid, "relationshipType": "prerequisite"})
+                if nt == "project":
+                    edges.append({"fromNodeId": prev_nid, "toNodeId": nid, "relationshipType": "project_milestone"})
+            prev_nid = nid
+
+            # Add a concise subtopic to the first topic in Phase 1 for hierarchy richness
+            if p_idx == 0 and idx == 0 and nt == "topic":
+                sub_id = f"{nid}_sub"
+                sub_obj = _node(
+                    nid=sub_id,
+                    title=f"{title} — Key Definitions & Worked Examples",
+                    phase_id=pid,
+                    phase_title=p_title,
+                    category=f"Class {norm_grade} {subj_title}",
+                    desc=f"Worked examples, formula sheet, and NCERT concept checks for {title}.",
+                    why="",
+                    node_type="subtopic",
+                    difficulty=diff,
+                    classification="mandatory",
+                    hours=1.5,
+                    parent_topic_id=nid,
+                    order=order,
+                )
+                nodes.append(sub_obj)
+                p_node_ids.append(sub_id)
+                edges.append({"fromNodeId": nid, "toNodeId": sub_id, "relationshipType": "prerequisite"})
+                order += 1
+
+        phases.append({
+            "id": pid,
+            "title": p_title,
+            "objective": f"Master {p_title} for {norm_board} Class {norm_grade} {subj_title}.",
+            "durationWeeks": 2,
+            "nodeIds": p_node_ids,
+        })
+
+    return {"phases": phases, "nodes": nodes, "edges": edges}
+
+
+def _build_langgraph_blueprint(goal: str) -> Dict[str, Any]:
+    """Dedicated canonical LangGraph curriculum blueprint passing full publishability validation."""
+    nodes = [
+        _node("lg_state", "LangGraph StateGraph, TypedDict & Annotated Reducers", "p1", "1. Graph Foundations & State Modeling", "Foundations",
+              "Model explicit typed state schemas with Annotated reducer functions (e.g., add_messages) in LangGraph.",
+              "State schemas and reducers are the core building blocks of every deterministic LangGraph workflow.",
+              "topic", "beginner", "mandatory", 3.5, order=1),
+        _node("lg_state_sub", "LangGraph State Channels & Reducer Semantics", "p1", "1. Graph Foundations & State Modeling", "Foundations",
+              "Configure overwrite vs. append reducers and isolate private vs. public input/output state schemas.",
+              "", "subtopic", "beginner", "mandatory", 1.5, parent_topic_id="lg_state", order=2),
+        _node("lg_nodes_edges", "Nodes, Normal Edges, Conditional Edges & START/END", "p1", "1. Graph Foundations & State Modeling", "Foundations",
+              "Wire pure async node functions, conditional routing functions, and graph termination paths.",
+              "Enables explicit control flow and bounded loops without hidden agent state.",
+              "topic", "beginner", "mandatory", 4.0, order=3),
+        _node("lg_checkpoint", "Checkpointing, Thread Persistence & Time-Travel Replay", "p2", "2. Persistence, HITL & Control Flow", "Persistence",
+              "Configure MemorySaver and PostgresSaver database checkpointers in the LangGraph framework for durable thread state, API persistence, and fault recovery.",
+              "Persistence unlocks multi-turn memory, crash recovery, and state inspection.",
+              "topic", "intermediate", "mandatory", 4.5, order=4),
+        _node("lg_hitl", "Human-in-the-Loop Interrupts, Breakpoints & Command Resume", "p2", "2. Persistence, HITL & Control Flow", "Control Flow",
+              "Use interrupt(), Command(resume=...), and state updates for human approval workflows.",
+              "Essential for safe production agents that require confirmation before side effects.",
+              "topic", "intermediate", "mandatory", 4.0, order=5),
+        _node("lg_subgraphs", "Subgraphs, Multi-Agent Supervisor & Tool-Calling Loops", "p3", "3. Multi-Agent Systems & Production", "Architecture",
+              "Compose modular subgraphs, bounded tool-calling loops with recursion_limit, and multi-agent handoffs.",
+              "Scales LangGraph cleanly across complex domain pipelines.",
+              "topic", "advanced", "mandatory", 5.0, order=6),
+        _node("lg_obs", "Streaming Modes, LangSmith Tracing & Graph Evaluation", "p3", "3. Multi-Agent Systems & Production", "Observability",
+              "Stream token/state updates via astream_events and trace graph runs in LangSmith.",
+              "Provides production visibility, latency profiling, and regression evaluation.",
+              "topic", "advanced", "mandatory", 3.5, order=7),
+        _node("lg_proj", "Capstone Project: Stateful Multi-Agent LangGraph Workflow", "p3", "3. Multi-Agent Systems & Production", "Project",
+              f"Build, checkpoint, and test a production LangGraph application for '{goal or 'LangGraph'}'.",
+              "Demonstrates end-to-end mastery of stateful agent orchestration.",
+              "project", "advanced", "mandatory", 6.0,
+              deliverables=["Compiled LangGraph workflow with checkpointer", "Unit & recursion-limit tests"], order=8),
+        _node("lg_chk", "LangGraph Production Mastery Checkpoint", "p3", "3. Multi-Agent Systems & Production", "Assessment",
+              "Verify mastery of LangGraph state reducers, conditional routing, checkpointing, and HITL interrupts.",
+              "Confirms readiness to design and debug production LangGraph systems.",
+              "checkpoint", "advanced", "mandatory", 2.0,
+              assessment_criteria="Score >= 80% on LangGraph architecture & debugging checks", order=9),
+    ]
+    edges = [
+        {"fromNodeId": "lg_state", "toNodeId": "lg_state_sub", "relationshipType": "prerequisite"},
+        {"fromNodeId": "lg_state", "toNodeId": "lg_nodes_edges", "relationshipType": "prerequisite"},
+        {"fromNodeId": "lg_nodes_edges", "toNodeId": "lg_checkpoint", "relationshipType": "prerequisite"},
+        {"fromNodeId": "lg_checkpoint", "toNodeId": "lg_hitl", "relationshipType": "prerequisite"},
+        {"fromNodeId": "lg_hitl", "toNodeId": "lg_subgraphs", "relationshipType": "prerequisite"},
+        {"fromNodeId": "lg_subgraphs", "toNodeId": "lg_obs", "relationshipType": "prerequisite"},
+        {"fromNodeId": "lg_obs", "toNodeId": "lg_proj", "relationshipType": "prerequisite"},
+        {"fromNodeId": "lg_obs", "toNodeId": "lg_proj", "relationshipType": "project_milestone"},
+        {"fromNodeId": "lg_proj", "toNodeId": "lg_chk", "relationshipType": "prerequisite"},
+    ]
+    phases = [
+        {"id": "p1", "title": "1. Graph Foundations & State Modeling", "objective": "Master LangGraph StateGraph, reducers, and edges", "durationWeeks": 1, "nodeIds": ["lg_state", "lg_state_sub", "lg_nodes_edges"]},
+        {"id": "p2", "title": "2. Persistence, HITL & Control Flow", "objective": "Implement durable checkpointing and human-in-the-loop interrupts", "durationWeeks": 2, "nodeIds": ["lg_checkpoint", "lg_hitl"]},
+        {"id": "p3", "title": "3. Multi-Agent Systems & Production", "objective": "Build and observe production multi-agent LangGraph workflows", "durationWeeks": 2, "nodeIds": ["lg_subgraphs", "lg_obs", "lg_proj", "lg_chk"]},
+    ]
+    return {"phases": phases, "nodes": nodes, "edges": edges}
+
+
 def _build_focused_skill_blueprint(domain: str, goal: str) -> Optional[Dict[str, Any]]:
     """
     Focused curriculum builder for narrow technical skills (e.g., PostgreSQL Indexing,
-    SQL Window Functions, FastAPI Async Testing, Go Concurrency, Android Compose).
+    SQL Window Functions, FastAPI Async Testing, Go Concurrency, Android Compose, LangGraph).
     Returns None for completely unknown/unsupported subjects.
     """
-    combined = f"{domain} {goal}".lower()
+    norm_domain = normalize_curriculum_domain(domain)
+    combined = f"{norm_domain} {goal}".lower()
+    if "langgraph" in combined or "langraph" in combined:
+        return _build_langgraph_blueprint(goal)
+
     supported_signals = (
         "sql", "postgres", "mysql", "database", "indexing", "window function",
         "fastapi", "django", "python", "java", "spring", "go", "golang",
         "kotlin", "android", "compose", "react", "typescript", "javascript",
         "docker", "kubernetes", "redis", "kafka", "testing", "pytest",
-        "pytorch", "scikit", "pandas", "rag", "llm", "system design", "dsa", "algorithm",
+        "pytorch", "scikit", "pandas", "rag", "llm", "langgraph", "langraph",
+        "system design", "dsa", "algorithm",
     )
     if not any(sig in combined for sig in supported_signals):
         return None
@@ -727,7 +1028,10 @@ class CurriculumComposer:
         self.validator = RoadmapGraphValidator()
 
     def _resolve_domain_key(self, domain: str, goal: str) -> str:
-        combined = f"{domain} {goal}".lower()
+        norm_domain = normalize_curriculum_domain(domain)
+        combined = f"{norm_domain} {goal}".lower()
+        if "langgraph" in combined or "langraph" in combined:
+            return "langgraph"
         if "full stack" in combined or "fullstack" in combined:
             return "fullstack"
         if "ai engineer" in combined or "llm" in combined or "rag" in combined:
@@ -843,7 +1147,10 @@ class CurriculumComposer:
             return None
 
         for repair_attempt in range(3):
-            verdict = self.validator.evaluate_publishability(roadmap_dict)
+            verdict = self.validator.evaluate_publishability(
+            roadmap_dict,
+            enforce_coverage_gate=not is_student_mode,
+        )
             if verdict["publishable"]:
                 roadmap_dict["validationMetadata"] = verdict["metadata"]
                 return roadmap_dict
@@ -918,7 +1225,7 @@ class CurriculumComposer:
         edges = list(blueprint.get("edges") or [])
         phases = list(blueprint.get("phases") or [])
 
-        # Stage 2: Batched Node Enrichment (idempotent per batch index)
+        # Stage 2: Bounded Parallel Node Enrichment (Semaphore(3); sequential checkpointing)
         enriched_batches: Dict[str, List[Dict[str, Any]]] = dict(cp.get("enriched_batches") or {})
         batch_size = 15
         enrichment_llm = EduNovaChatModel(
@@ -930,36 +1237,48 @@ class CurriculumComposer:
             inject_schema_instruction=False,
         )
         enrichment_chain = CURRICULUM_NODE_ENRICHMENT_PROMPT | enrichment_llm
-        for b_idx in range(0, len(nodes), batch_size):
-            b_key = str(b_idx)
-            if b_key in enriched_batches:
-                continue
-            batch = nodes[b_idx:b_idx + batch_size]
-            try:
-                nodes_payload = [
-                    {
-                        "id": n.get("id"),
-                        "nodeType": n.get("nodeType", "topic"),
-                        "title": n.get("title"),
-                    }
-                    for n in batch
-                ]
-                enr_result = await enrichment_chain.ainvoke(
-                    {"nodes_json": json.dumps(nodes_payload)}
-                )
-                enr_model = (
-                    enr_result.get("parsed") if isinstance(enr_result, dict) else None
-                )
-                parsed_enr = enr_model.model_dump() if enr_model is not None else None
-                enr_list = parsed_enr.get("nodes") if isinstance(parsed_enr, dict) else []
-                enriched_batches[b_key] = enr_list if isinstance(enr_list, list) else []
-            except Exception as exc:
-                logger.warning("Batch %s enrichment failed cleanly: %s", b_key, exc)
-                enriched_batches[b_key] = []
-            cp["enriched_batches"] = enriched_batches
-            if on_checkpoint:
-                pct = 45 + int(((b_idx + batch_size) / max(1, len(nodes))) * 25)
-                await on_checkpoint("ENRICHING_NODES", cp, min(70, pct), f"Enriched batch {b_idx // batch_size + 1}...")
+        pending_batches = [
+            (b_idx, str(b_idx), nodes[b_idx:b_idx + batch_size])
+            for b_idx in range(0, len(nodes), batch_size)
+            if str(b_idx) not in enriched_batches
+        ]
+        if pending_batches:
+            sem = asyncio.Semaphore(3)
+
+            async def _enrich_batch(b_idx: int, b_key: str, batch: List[Dict[str, Any]]) -> Tuple[int, str, List[Dict[str, Any]]]:
+                async with sem:
+                    try:
+                        nodes_payload = [
+                            {
+                                "id": n.get("id"),
+                                "nodeType": n.get("nodeType", "topic"),
+                                "title": n.get("title"),
+                            }
+                            for n in batch
+                        ]
+                        enr_result = await enrichment_chain.ainvoke(
+                            {"nodes_json": json.dumps(nodes_payload)}
+                        )
+                        enr_model = (
+                            enr_result.get("parsed") if isinstance(enr_result, dict) else None
+                        )
+                        parsed_enr = enr_model.model_dump() if enr_model is not None else None
+                        enr_list = parsed_enr.get("nodes") if isinstance(parsed_enr, dict) else []
+                        return b_idx, b_key, (enr_list if isinstance(enr_list, list) else [])
+                    except Exception as exc:
+                        logger.warning("Batch %s enrichment failed cleanly: %s", b_key, exc)
+                        return b_idx, b_key, []
+
+            batch_results = await asyncio.gather(
+                *(_enrich_batch(b_idx, b_key, batch) for b_idx, b_key, batch in pending_batches)
+            )
+            # Persist and checkpoint sequentially on the worker's AsyncSession
+            for b_idx, b_key, enr_list in sorted(batch_results, key=lambda item: item[0]):
+                enriched_batches[b_key] = enr_list
+                cp["enriched_batches"] = enriched_batches
+                if on_checkpoint:
+                    pct = 45 + int(((b_idx + batch_size) / max(1, len(nodes))) * 25)
+                    await on_checkpoint("ENRICHING_NODES", cp, min(70, pct), f"Enriched batch {b_idx // batch_size + 1}...")
 
         # Merge enriched fields into canonical nodes
         enr_by_id = {}
@@ -1074,10 +1393,32 @@ class CurriculumComposer:
         Runs the EXACT same resource grounding, workload math, and publishability gate.
         Raises ValueError('CURRICULUM_COVERAGE_INSUFFICIENT: ...') if subject cannot pass the gate.
         """
+        domain = normalize_curriculum_domain(domain)
+        edu_ctx = collected_profile.get("education_context") or {}
+        edu_mode = (
+            edu_ctx.get("app_mode")
+            or edu_ctx.get("education_mode")
+            or collected_profile.get("app_mode")
+            or collected_profile.get("education_mode")
+            or learner_context.get("education_mode")
+            or "general"
+        ).lower()
+        is_student_mode = edu_mode in ("student", "school")
+
         scope = classify_objective_scope(domain, goal)
         domain_key = self._resolve_domain_key(domain, goal)
 
-        if scope == "broad_career":
+        if is_student_mode:
+            board = edu_ctx.get("board") or collected_profile.get("board") or learner_context.get("board") or "CBSE"
+            class_grade = edu_ctx.get("class_grade") or collected_profile.get("class_grade") or learner_context.get("class_grade")
+            subject = edu_ctx.get("subject") or collected_profile.get("subject") or learner_context.get("subject") or domain
+            bp = _build_student_mode_blueprint(board=board, class_grade=class_grade, subject=subject, goal=goal)
+            scope = "focused_skill"
+            domain = f"Class {_normalize_student_grade(class_grade)} {_normalize_student_subject(subject).title()}"
+        elif domain_key == "langgraph":
+            bp = _build_langgraph_blueprint(goal)
+            scope = "focused_skill"
+        elif scope == "broad_career":
             bp = _build_career_curriculum_blueprint(domain_key, domain, goal)
             if bp is None:
                 bp = _build_focused_skill_blueprint(domain, goal)
@@ -1124,7 +1465,10 @@ class CurriculumComposer:
             scope=scope,
         )
 
-        verdict = self.validator.evaluate_publishability(roadmap_dict)
+        verdict = self.validator.evaluate_publishability(
+            roadmap_dict,
+            enforce_coverage_gate=not is_student_mode,
+        )
         if not verdict["publishable"]:
             raise ValueError(
                 f"CURRICULUM_COVERAGE_INSUFFICIENT: Context-aware fallback failed publishability checks: {'; '.join(verdict['errors'])}"

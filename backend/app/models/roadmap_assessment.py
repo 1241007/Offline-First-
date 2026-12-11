@@ -27,6 +27,11 @@ class RoadmapAssessmentSession(Base):
         String(50), nullable=False, default="INITIALIZING"
     )
     domain: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, default="Python")
+    app_mode: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    education_mode: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    board: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    class_grade: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    subject: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     goal: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     target_level: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     target_timeline: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)

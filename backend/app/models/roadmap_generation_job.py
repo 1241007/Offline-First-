@@ -67,6 +67,9 @@ class RoadmapGenerationJob(Base):
     checkpoint_data: Mapped[Optional[dict]] = mapped_column(
         JSONB().with_variant(JSON, "sqlite"), nullable=True
     )
+    context_snapshot: Mapped[Optional[dict]] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=True
+    )
 
     error_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
