@@ -50,8 +50,19 @@ const val OFFLINE_MODEL_IDLE_TIMEOUT_MS: Long = 180_000L
 class OfflineModelManager(
     private val engine: OfflineInferenceEngine?,
     private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
-    private val idleTimeoutMs: Long = OFFLINE_MODEL_IDLE_TIMEOUT_MS
+    private val idleTimeoutMs: Long = OFFLINE_MODEL_IDLE_TIMEOUT_MS,
+    private val availableMemoryMbProvider: () -> Long = { defaultAvailableMemoryMb() }
 ) {
+    companion object {
+        const val MIN_CONCURRENT_PREWARM_HEADROOM_MB = 350L
+
+        internal fun defaultAvailableMemoryMb(): Long {
+            val runtime = Runtime.getRuntime()
+            val maxMem = runtime.maxMemory()
+            val usedMem = runtime.totalMemory() - runtime.freeMemory()
+            return ((maxMem - usedMem).coerceAtLeast(0L)) / (1024L * 1024L)
+        }
+    }
     private val mutex = Mutex()
 
     @Volatile
@@ -195,7 +206,7 @@ total_elapsed=${totalResponseTime}ms
 tok_per_sec=%.2f
                 """.trimIndent().format(tokPerSec))
                 val totalPromptTokens = (systemPrompt.length + userPrompt.length + history.sumOf { it.text.length }) / 4
-                logInfo(TAG, "OFFLINE_METRICS: message_number=$msgNum, prompt_chars=${userPrompt.length}, prompt_tokens=${userPrompt.length / 4}, total_context_tokens=$totalPromptTokens, generated_tokens=$tokenCount, ttft_ms=$ttft, gen_time_ms=$tokenGenTime, tok_per_sec=%.2f".format(tokPerSec))
+                logInfo(TAG, "OFFLINE_METRICS: message_number=$msgNum, prompt_chars=${userPrompt.length}, prompt_tokens=${userPrompt.length / 4}, total_context_tokens=$totalPromptTokens, generated_tokens=$tokenCount, first_token_ms=$ttft, ttft_ms=$ttft, total_response_ms=$totalResponseTime, gen_time_ms=$tokenGenTime, tok_per_sec=%.2f".format(tokPerSec))
 
                 mutex.withLock {
                     generationActive = false
@@ -252,6 +263,33 @@ tok_per_sec=%.2f
                 generationActive = false
                 logInfo(TAG, "OFFLINE_MODEL: generation_completed, total=${tDone - tStart}ms")
                 resetIdleTimerLocked()
+            }
+        }
+    }
+
+    fun hasSufficientMemoryHeadroom(minFreeMb: Long = MIN_CONCURRENT_PREWARM_HEADROOM_MB): Boolean {
+        return availableMemoryMbProvider() >= minFreeMb
+    }
+
+    /**
+     * Coordinated non-blocking prewarming for Offline Mode:
+     * 1. Loads the GGUF model first (sequentially, never concurrently with E5 ONNX).
+     * 2. Only prewarms E5 ONNX in Student Mode when measured memory headroom is sufficient.
+     */
+    fun prewarmCoordinated(
+        modelFile: File?,
+        e5Service: E5EmbeddingService? = null,
+        isStudentMode: Boolean = false
+    ): Job = coroutineScope.launch {
+        if (modelFile != null && modelFile.exists() && modelFile.length() > 0) {
+            ensureModelLoaded(modelFile)
+        }
+        if (isStudentMode && e5Service != null && e5Service.isModelReady()) {
+            if (hasSufficientMemoryHeadroom()) {
+                logInfo(TAG, "OFFLINE_PREWARM: memory headroom ok (${availableMemoryMbProvider()}MB), prewarming E5 ONNX")
+                e5Service.prewarm()
+            } else {
+                logInfo(TAG, "OFFLINE_PREWARM: skipped E5 prewarm due to low memory headroom (${availableMemoryMbProvider()}MB < ${MIN_CONCURRENT_PREWARM_HEADROOM_MB}MB)")
             }
         }
     }

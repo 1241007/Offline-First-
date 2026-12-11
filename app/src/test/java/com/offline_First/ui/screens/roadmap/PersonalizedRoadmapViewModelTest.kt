@@ -1165,6 +1165,34 @@ class PersonalizedRoadmapViewModelTest {
         testScheduler.advanceUntilIdle()
         assertEquals("rm-retry-1", vm.uiState.value.activeRoadmap?.id)
     }
+
+    @Test
+    fun retryGeneration_blocksWhileJobIsQueuedOrRunning_andEducationContextUpdates() = runTest {
+        val vm = PersonalizedRoadmapViewModel(repository = fakeRepo)
+        vm.updateEducationContext(isStudentMode = true, board = "CBSE", classGrade = "10", subject = "Science")
+        assertTrue(vm.uiState.value.isStudentMode)
+        assertEquals("CBSE", vm.uiState.value.board)
+        assertEquals("10", vm.uiState.value.classGrade)
+        assertEquals("Science", vm.uiState.value.subject)
+
+        // Enqueue a RUNNING job, then complete on poll
+        val ready = PersonalizedRoadmapDetail(id = "rm-active-1", title = "Class 10 Science")
+        fakeRepo.queuedJobResponses.addAll(
+            listOf(
+                GenerationJobState(jobId = "job-run", sessionId = "sess-1", status = "RUNNING", stage = "COMPOSING", progressPct = 45),
+                GenerationJobState(jobId = "job-run", sessionId = "sess-1", status = "COMPLETED", stage = "FINALIZING", progressPct = 100, roadmapId = "rm-active-1", roadmap = ready)
+            )
+        )
+        vm.startAssessment("Science")
+        testScheduler.advanceUntilIdle()
+        vm.generateRoadmap()
+        // Calling retryGeneration while RUNNING should not error or double-enqueue
+        vm.retryGeneration()
+        testScheduler.advanceUntilIdle()
+        assertEquals("rm-active-1", vm.uiState.value.activeRoadmap?.id)
+        assertEquals(1500L, vm.adaptivePollDelayMs(0))
+        assertEquals(5000L, vm.adaptivePollDelayMs(30))
+    }
 }
 
 

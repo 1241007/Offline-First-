@@ -309,8 +309,10 @@ class OnlineChatIntegrationTest {
 
     @Test
     fun test9_networkFailureHandling() = runBlocking {
-        // Disconnect immediately to simulate network drop
-        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        // Disconnect immediately on each pre-first-token transport retry attempt
+        repeat(3) {
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
 
         try {
             ChatApiClient.streamMessage("conv-1", "Network fail").toList()
@@ -442,5 +444,112 @@ class OnlineChatIntegrationTest {
         assertNotNull(doneEvent)
         assertEquals("length", doneEvent?.finishReason)
         assertEquals(true, doneEvent?.truncated)
+    }
+
+    @Test
+    fun test13_preFirstTokenRetryReusesClientMessageIdAndIgnoresKeepalive() = runBlocking {
+        // Attempt 1 drops before first content token
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(": keepalive\n\ndata: {\"type\":\"metadata\",\"user_message_id\":\"u-1\",\"assistant_message_id\":\"a-1\"}\n\n")
+        )
+        // Attempt 2 succeeds
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(": keepalive\n\ndata: {\"type\":\"token\",\"content\":\"Recovered\",\"attempt_count\":1,\"progress_seq\":1}\n\ndata: {\"type\":\"done\"}\n\n")
+        )
+
+        val events = ChatApiClient.streamMessage(
+            conversationId = "conv-retry",
+            content = "Hello",
+            clientMessageId = "stable-id-123"
+        ).toList()
+
+        assertEquals(2, server.requestCount)
+        val req1Body = server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()
+        val req2Body = server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue(req1Body.contains("\"client_message_id\":\"stable-id-123\""))
+        assertTrue(req2Body.contains("\"client_message_id\":\"stable-id-123\""))
+        assertTrue(events.any { it.type == "token" && it.content == "Recovered" })
+    }
+
+    @Test
+    fun test14_noRetryAfterContentTokenOrTerminalError() = runBlocking {
+        // Drop AFTER first content token -> must NOT retry
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"type\":\"token\",\"content\":\"Partial\"}\n\n")
+        )
+        try {
+            ChatApiClient.streamMessage("conv-no-retry", "Hi", clientMessageId = "id-1").toList()
+            fail("Expected IOException")
+        } catch (_: java.io.IOException) {}
+        assertEquals(1, server.requestCount)
+
+        // Terminal SSE error event -> must NOT retry
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"type\":\"error\",\"detail\":\"Terminal failure\"}\n\n")
+        )
+        try {
+            ChatApiClient.streamMessage("conv-err", "Hi", clientMessageId = "id-2").toList()
+            fail("Expected IOException on terminal error")
+        } catch (_: java.io.IOException) {}
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun test15_resetEventClearsBufferAndStopGenerationCallsEndpoint() = runBlocking {
+        val ssePayload = """
+            data: {"type":"token","content":"Stale ","attempt_count":1,"progress_seq":1}
+
+            data: {"type":"reset","attempt_count":2,"progress_seq":0,"assistant_message_id":"a-1"}
+
+            data: {"type":"token","content":"Fresh","attempt_count":2,"progress_seq":1}
+
+            data: {"type":"done"}
+
+        """.trimIndent()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(ssePayload)
+        )
+
+        var resetCalled = false
+        val provider = OnlineGeminiProvider(
+            profileProvider = { null },
+            e5EmbeddingServiceProvider = { null },
+            onBufferReset = { resetCalled = true }
+        )
+        val emitted = provider.streamInference(
+            prompt = "Test",
+            conversationId = "conv-reset",
+            clientMessageId = "cmsg-reset",
+            parentId = null,
+            explanationMode = ExplanationMode.GENERAL,
+            history = emptyList(),
+            systemPrompt = ""
+        ).toList()
+
+        assertTrue(resetCalled)
+        assertEquals(listOf("Stale ", "Fresh"), emitted)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"status\":\"ok\"}"))
+        val stopRes = ChatApiClient.stopGeneration("conv-reset", "cmsg-reset")
+        assertTrue(stopRes.isSuccess)
+        server.takeRequest(5, TimeUnit.SECONDS) // stream
+        val stopReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("POST", stopReq.method)
+        assertEquals("/api/v1/chat/conversations/conv-reset/generations/cmsg-reset/stop", stopReq.path)
     }
 }

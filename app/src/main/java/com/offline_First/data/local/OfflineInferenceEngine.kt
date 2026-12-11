@@ -42,7 +42,9 @@ interface OfflineInferenceEngine {
     fun clearCache() {}
 }
 
-class LlamaCppInferenceEngine : OfflineInferenceEngine {
+class LlamaCppInferenceEngine(
+    private val defaultMaxTokens: Int = 512
+) : OfflineInferenceEngine {
     private val handle = AtomicLong(0L)
     override val isLoaded: Boolean
         get() = handle.get() != 0L
@@ -203,7 +205,7 @@ class LlamaCppInferenceEngine : OfflineInferenceEngine {
             }
 
             try {
-                val tokenBudget = if (systemPrompt.contains("concisely", ignoreCase = true)) 384 else 512
+                val tokenBudget = computeTokenBudget(systemPrompt, prompt, defaultMaxTokens)
                 LlamaNativeBridge.nativeGenerateStream(
                     handle = loadedHandle,
                     prompt = chatPrompt,
@@ -327,8 +329,53 @@ fun buildChatMlPrompt(
         }
     }
     append("<|im_start|>user\n")
-    append(QueryNormalizer.normalize(newPrompt))
+    append(formatUserTurnForPrompt(newPrompt))
     append("<|im_end|>\n<|im_start|>assistant\n")
+}
+
+private const val REF_START_MARKER = "[REFERENCE_MATERIAL_START]"
+private const val REF_END_MARKER = "[REFERENCE_MATERIAL_END]"
+
+internal fun formatUserTurnForPrompt(rawUserPrompt: String): String {
+    val startIdx = rawUserPrompt.indexOf(REF_START_MARKER)
+    val endIdx = rawUserPrompt.indexOf(REF_END_MARKER)
+    if (startIdx >= 0 && endIdx > startIdx) {
+        val afterEnd = endIdx + REF_END_MARKER.length
+        val refBlock = rawUserPrompt.substring(0, afterEnd).trim()
+        val userQuery = rawUserPrompt.substring(afterEnd).trim()
+        return if (userQuery.isNotEmpty()) {
+            "$refBlock\n\n${QueryNormalizer.normalize(userQuery)}"
+        } else {
+            refBlock
+        }
+    }
+    return QueryNormalizer.normalize(rawUserPrompt)
+}
+
+internal fun computeTokenBudget(
+    systemPrompt: String,
+    userPrompt: String,
+    defaultMaxTokens: Int = 512
+): Int {
+    val queryPart = userPrompt.substringAfter(REF_END_MARKER, userPrompt).trim()
+    val qLower = queryPart.lowercase()
+    val wantsDetailed = listOf(
+        "in detail", "detailed", "step by step", "step-by-step",
+        "explain thoroughly", "elaborate", "derive", "derivation",
+        "proof", "essay", "examples", "in depth", "in-depth", "comprehensive"
+    ).any { it in qLower }
+    if (wantsDetailed) {
+        return maxOf(defaultMaxTokens, 768)
+    }
+    val isConciseSystem = systemPrompt.contains("concisely", ignoreCase = true)
+    val isShortSimpleQuery = queryPart.length <= 80 && !queryPart.contains(" and ") && queryPart.count { it == '?' } <= 1
+    if (isConciseSystem && isShortSimpleQuery) {
+        return minOf(defaultMaxTokens, 256)
+    }
+    if (isConciseSystem) {
+        return minOf(defaultMaxTokens, 384)
+    }
+    return defaultMaxTokens
 }
 
 internal fun systemPromptFor(mode: com.offline_First.domain.model.ExplanationMode): String =

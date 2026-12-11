@@ -27,12 +27,22 @@ private const val TAG = "E5EmbeddingService"
 open class E5EmbeddingService(
     private val context: Context? = null,
     modelDirParam: File? = null,
-    private val readyOverride: Boolean? = null
+    private val readyOverride: Boolean? = null,
+    intraOpNumThreads: Int = DEFAULT_INTRA_OP_THREADS
 ) : AutoCloseable {
+
+    @Volatile
+    var intraOpNumThreads: Int = intraOpNumThreads.coerceAtLeast(1)
+        private set
+
+    @Volatile
+    var lastEmbeddingMs: Long = 0L
+        private set
 
     val modelDir: File = modelDirParam ?: resolveDefaultModelDir(context)
 
     companion object {
+        const val DEFAULT_INTRA_OP_THREADS = 2
         const val MODEL_ID = "intfloat/multilingual-e5-small"
         const val MODEL_VERSION = "1.0"
         const val EMBEDDING_DIMENSION = 384
@@ -152,6 +162,25 @@ open class E5EmbeddingService(
         return ok
     }
 
+    open fun setIntraOpNumThreads(threads: Int) {
+        intraOpNumThreads = threads.coerceAtLeast(1)
+    }
+
+    open fun isSessionLoaded(): Boolean = synchronized(initLock) {
+        ortSession != null && tokenizer != null
+    }
+
+    open suspend fun prewarm(): Boolean = withContext(Dispatchers.IO) {
+        if (!isModelReady()) return@withContext false
+        try {
+            ensureSessionLoaded()
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "E5 prewarm failed: ${e.message}")
+            false
+        }
+    }
+
     @Synchronized
     private fun ensureSessionLoaded() {
         if (ortSession != null && tokenizer != null) return
@@ -163,12 +192,14 @@ open class E5EmbeddingService(
         synchronized(initLock) {
             if (ortSession == null) {
                 val env = OrtEnvironment.getEnvironment()
+                val threads = intraOpNumThreads.coerceAtLeast(1)
                 val sessionOpts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(2)
+                    setIntraOpNumThreads(threads)
                 }
                 val session = env.createSession(modelFile.absolutePath, sessionOpts)
                 ortEnvironment = env
                 ortSession = session
+                Log.i(TAG, "E5 ONNX session loaded with intraOpNumThreads=$threads")
             }
             if (tokenizer == null) {
                 tokenizer = E5Tokenizer.fromFile(tokenizerFile)
@@ -193,6 +224,7 @@ open class E5EmbeddingService(
     }
 
     open fun runInference(text: String): FloatArray = synchronized(inferenceLock) {
+        val tStart = System.nanoTime()
         ensureSessionLoaded()
         val session = ortSession ?: throw IllegalStateException("OrtSession not initialized")
         val env = ortEnvironment ?: throw IllegalStateException("OrtEnvironment not initialized")
@@ -240,7 +272,11 @@ open class E5EmbeddingService(
                 }
             }
 
-            return l2Normalize(pooled)
+            val normalized = l2Normalize(pooled)
+            val elapsedMs = (System.nanoTime() - tStart) / 1_000_000L
+            lastEmbeddingMs = elapsedMs
+            Log.i(TAG, "OFFLINE_LATENCY: embedding_ms=$elapsedMs, threads=$intraOpNumThreads")
+            return normalized
         } finally {
             tensorInputIds.close()
             tensorMask.close()

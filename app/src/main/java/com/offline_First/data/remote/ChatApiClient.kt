@@ -247,6 +247,8 @@ object ChatApiClient {
     /**
      * POST Server-Sent Events (SSE) AI generation streaming with cancellation support.
      * Cancelling this Flow immediately cancels the underlying HTTP call, signaling Stop Generation to backend.
+     * Transport drops BEFORE the first content token are retried reusing the exact same clientMessageId;
+     * drops after content tokens, terminal SSE error events, or user cancellation are never retried.
      */
     fun streamMessage(
         conversationId: String,
@@ -259,131 +261,209 @@ object ChatApiClient {
         classGrade: String? = null,
         subject: String? = null,
         language: String? = "en",
-        selectedChapter: String? = null
+        selectedChapter: String? = null,
+        queryEmbedding: List<Float>? = null,
+        embeddingQuery: String? = null,
+        embeddingModelId: String? = null,
+        embeddingVersion: String? = null
     ): Flow<StreamEventDto> = callbackFlow {
         android.util.Log.i("ChatApiClient", "ONLINE_CHAT: request_started")
+        val effectiveClientMessageId = clientMessageId?.takeIf { it.isNotBlank() }
+            ?: java.util.UUID.randomUUID().toString()
         val url = buildUrl("/chat/conversations/$conversationId/messages/stream")
         val bodyJson = json.encodeToString(
             SendMessageRequestDto(
                 content = content,
                 explanationMode = explanationMode,
-                clientMessageId = clientMessageId,
+                clientMessageId = effectiveClientMessageId,
                 parentId = parentId,
                 appMode = appMode,
                 board = board,
                 classGrade = classGrade,
                 subject = subject,
                 language = language,
-                selectedChapter = selectedChapter
+                selectedChapter = selectedChapter,
+                queryEmbedding = queryEmbedding,
+                embeddingQuery = embeddingQuery,
+                embeddingModelId = embeddingModelId,
+                embeddingVersion = embeddingVersion
             )
         )
         val mediaType = "application/json; charset=utf-8".toMediaType()
-        val request = Request.Builder()
-            .url(url)
-            .post(bodyJson.toRequestBody(mediaType))
-            .addHeader("Accept", "text/event-stream")
-            .build()
-
-        android.util.Log.i("ChatApiClient", "ONLINE_CHAT: request_authenticated")
-
         val streamingClient = okHttpClient.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
-        val call = streamingClient.newCall(request)
 
-        try {
-            val response: Response = call.execute()
-            if (!response.isSuccessful) {
-                val errorBody = response.body?.string().orEmpty()
-                android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed HTTP ${response.code} $errorBody")
-                val errorMsg = when (response.code) {
-                    401 -> "AI service authentication failed (HTTP 401). Please verify API credentials or login."
-                    402 -> "AI provider account credits or key spending limit exhausted (HTTP 402). Please check your OpenRouter account."
-                    403 -> "Access denied (HTTP 403). Please check your account permissions."
-                    404 -> "The selected AI model is currently unavailable (HTTP 404)."
-                    429 -> {
-                        if (errorBody.contains("daily", ignoreCase = true) || errorBody.contains("50 requests", ignoreCase = true)) {
-                            "Daily free AI limit reached (50 requests/day). Resets at 00:00 UTC. Check back tomorrow or switch to offline mode."
-                        } else {
-                            "AI service is temporarily rate limited (max 20 requests/minute). Please try again shortly."
+        var activeCall: okhttp3.Call? = null
+        var userCancelled = false
+        var hasReceivedContentToken = false
+        var receivedTerminalError = false
+        val maxTransportAttempts = MAX_RETRIES + 1
+
+        var attempt = 0
+        while (attempt < maxTransportAttempts) {
+            attempt++
+            if (userCancelled || isClosedForSend) break
+
+            val request = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody(mediaType))
+                .addHeader("Accept", "text/event-stream")
+                .build()
+
+            android.util.Log.i("ChatApiClient", "ONLINE_CHAT: request_authenticated (attempt=$attempt)")
+            val call = streamingClient.newCall(request)
+            activeCall = call
+
+            var shouldRetryTransport = false
+            var pendingError: Throwable? = null
+
+            try {
+                val response: Response = call.execute()
+                if (!response.isSuccessful) {
+                    val errorBody = response.body?.string().orEmpty()
+                    android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed HTTP ${response.code} $errorBody")
+                    val errorMsg = when (response.code) {
+                        401 -> "AI service authentication failed (HTTP 401). Please verify API credentials or login."
+                        402 -> "AI provider account credits or key spending limit exhausted (HTTP 402). Please check your OpenRouter account."
+                        403 -> "Access denied (HTTP 403). Please check your account permissions."
+                        404 -> "The selected AI model is currently unavailable (HTTP 404)."
+                        429 -> {
+                            if (errorBody.contains("daily", ignoreCase = true) || errorBody.contains("50 requests", ignoreCase = true)) {
+                                "Daily free AI limit reached (50 requests/day). Resets at 00:00 UTC. Check back tomorrow or switch to offline mode."
+                            } else {
+                                "AI service is temporarily rate limited (max 20 requests/minute). Please try again shortly."
+                            }
                         }
+                        502, 503, 504 -> "AI service temporarily unavailable (HTTP ${response.code}). Please try again."
+                        else -> "AI service returned HTTP ${response.code}."
                     }
-                    502, 503, 504 -> "AI service temporarily unavailable (HTTP ${response.code}). Please try again."
-                    else -> "AI service returned HTTP ${response.code}."
-                }
-                close(java.io.IOException(errorMsg))
-                return@callbackFlow
-            }
-
-            android.util.Log.i("ChatApiClient", "ONLINE_CHAT: stream_started")
-
-            val body = response.body
-            if (body == null) {
-                android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed Empty response body")
-                close(java.io.IOException("Empty response body from AI service."))
-                return@callbackFlow
-            }
-
-            var hasLoggedFirstToken = false
-            var receivedDoneEvent = false
-            val reader = BufferedReader(InputStreamReader(body.byteStream()))
-            var line: String? = reader.readLine()
-            while (line != null) {
-                if (line.startsWith("data: ")) {
-                    val data = line.removePrefix("data: ").trim()
-                    if (data.isNotEmpty()) {
-                        try {
-                            val event = json.decodeFromString<StreamEventDto>(data)
-                            if (event.type == "error") {
-                                android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed ${event.detail}")
-                                val friendlyMessage = when (event.errorCode) {
-                                    "PAYMENT_REQUIRED" -> event.detail ?: "AI provider account credits or spending limit exhausted. Please check your OpenRouter account."
-                                    "AUTH_FAILED" -> "AI service authentication failed. Please verify API configuration."
-                                    "RATE_LIMIT_EXCEEDED" -> {
-                                        if (event.detail?.contains("daily", ignoreCase = true) == true || event.detail?.contains("50 requests", ignoreCase = true) == true) {
-                                            "Daily free AI limit reached (50 requests/day). Resets at 00:00 UTC. Check back tomorrow or switch to offline mode."
-                                        } else {
-                                            event.detail ?: "AI service is temporarily rate limited (max 20 requests/minute). Please try again shortly."
+                    val err = java.io.IOException(errorMsg)
+                    if (response.code in listOf(502, 503, 504) && !hasReceivedContentToken && attempt < maxTransportAttempts && !userCancelled) {
+                        shouldRetryTransport = true
+                        pendingError = err
+                    } else {
+                        close(err)
+                        return@callbackFlow
+                    }
+                } else {
+                    android.util.Log.i("ChatApiClient", "ONLINE_CHAT: stream_started")
+                    val body = response.body
+                    if (body == null) {
+                        android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed Empty response body")
+                        val err = java.io.IOException("Empty response body from AI service.")
+                        if (!hasReceivedContentToken && attempt < maxTransportAttempts && !userCancelled) {
+                            shouldRetryTransport = true
+                            pendingError = err
+                        } else {
+                            close(err)
+                            return@callbackFlow
+                        }
+                    } else {
+                        var receivedDoneEvent = false
+                        val reader = BufferedReader(InputStreamReader(body.byteStream()))
+                        var line: String? = reader.readLine()
+                        while (line != null) {
+                            if (line.startsWith(":")) {
+                                // Ignore SSE keepalive/comment lines
+                                line = reader.readLine()
+                                continue
+                            }
+                            if (line.startsWith("data: ")) {
+                                val data = line.removePrefix("data: ").trim()
+                                if (data.isNotEmpty()) {
+                                    try {
+                                        val event = json.decodeFromString<StreamEventDto>(data)
+                                        if (event.type == "error") {
+                                            receivedTerminalError = true
+                                            android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed ${event.detail}")
+                                            val friendlyMessage = when (event.errorCode) {
+                                                "PAYMENT_REQUIRED" -> event.detail ?: "AI provider account credits or spending limit exhausted. Please check your OpenRouter account."
+                                                "AUTH_FAILED" -> "AI service authentication failed. Please verify API configuration."
+                                                "RATE_LIMIT_EXCEEDED" -> {
+                                                    if (event.detail?.contains("daily", ignoreCase = true) == true || event.detail?.contains("50 requests", ignoreCase = true) == true) {
+                                                        "Daily free AI limit reached (50 requests/day). Resets at 00:00 UTC. Check back tomorrow or switch to offline mode."
+                                                    } else {
+                                                        event.detail ?: "AI service is temporarily rate limited (max 20 requests/minute). Please try again shortly."
+                                                    }
+                                                }
+                                                "MODEL_UNAVAILABLE" -> "Requested AI model is currently unavailable."
+                                                else -> event.detail ?: "Streaming error from AI service"
+                                            }
+                                            close(java.io.IOException(friendlyMessage))
+                                            return@callbackFlow
                                         }
+                                        if (event.type == "token" && !event.content.isNullOrEmpty()) {
+                                            if (!hasReceivedContentToken) {
+                                                hasReceivedContentToken = true
+                                                android.util.Log.i("ChatApiClient", "ONLINE_CHAT: first_token_received")
+                                            }
+                                        }
+                                        trySend(event)
+                                        if (event.type == "done") {
+                                            receivedDoneEvent = true
+                                            android.util.Log.i("ChatApiClient", "ONLINE_CHAT: stream_completed")
+                                            break
+                                        }
+                                    } catch (e: Exception) {
+                                        android.util.Log.e("ChatApiClient", "Error parsing SSE event: $data", e)
                                     }
-                                    "MODEL_UNAVAILABLE" -> "Requested AI model is currently unavailable."
-                                    else -> event.detail ?: "Streaming error from AI service"
                                 }
-                                close(java.io.IOException(friendlyMessage))
+                            }
+                            line = reader.readLine()
+                        }
+                        if (!receivedDoneEvent) {
+                            android.util.Log.e("ChatApiClient", "ONLINE_CHAT: stream_interrupted_unexpected_eof")
+                            val eofErr = java.io.IOException("Incomplete stream: SSE connection closed before completion event.")
+                            if (!hasReceivedContentToken && !receivedTerminalError && !userCancelled && attempt < maxTransportAttempts) {
+                                shouldRetryTransport = true
+                                pendingError = eofErr
+                            } else {
+                                close(eofErr)
                                 return@callbackFlow
                             }
-                            if (event.type == "token" && !hasLoggedFirstToken) {
-                                hasLoggedFirstToken = true
-                                android.util.Log.i("ChatApiClient", "ONLINE_CHAT: first_token_received")
-                            }
-                            trySend(event)
-                            if (event.type == "done") {
-                                receivedDoneEvent = true
-                                android.util.Log.i("ChatApiClient", "ONLINE_CHAT: stream_completed")
-                                break
-                            }
-                        } catch (e: Exception) {
-                            android.util.Log.e("ChatApiClient", "Error parsing SSE event: $data", e)
+                        } else {
+                            close()
+                            return@callbackFlow
                         }
                     }
                 }
-                line = reader.readLine()
+            } catch (e: Exception) {
+                android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed ${e.message}")
+                if (!hasReceivedContentToken && !receivedTerminalError && !userCancelled &&
+                    e is java.io.IOException && attempt < maxTransportAttempts
+                ) {
+                    shouldRetryTransport = true
+                    pendingError = e
+                } else {
+                    close(e)
+                    return@callbackFlow
+                }
             }
-            if (!receivedDoneEvent) {
-                android.util.Log.e("ChatApiClient", "ONLINE_CHAT: stream_interrupted_unexpected_eof")
-                close(java.io.IOException("Incomplete stream: SSE connection closed before completion event."))
-            } else {
-                close()
+
+            if (shouldRetryTransport) {
+                val waitMs = (RETRY_DELAY_MS * attempt).coerceAtMost(10_000L)
+                android.util.Log.w("ChatApiClient", "ONLINE_CHAT: pre-first-token transport retry in ${waitMs}ms (attempt=$attempt, client_message_id=$effectiveClientMessageId)")
+                delay(waitMs)
+            } else if (pendingError != null) {
+                close(pendingError)
+                return@callbackFlow
             }
-        } catch (e: Exception) {
-            android.util.Log.e("ChatApiClient", "ONLINE_CHAT: request_failed ${e.message}")
-            close(e)
         }
 
         awaitClose {
-            call.cancel()
+            userCancelled = true
+            activeCall?.cancel()
         }
     }.flowOn(Dispatchers.IO)
+
+    suspend fun stopGeneration(
+        conversationId: String,
+        clientMessageId: String
+    ): Result<Unit> = runCatching {
+        val (code, body) = post("/chat/conversations/$conversationId/generations/$clientMessageId/stop", "{}")
+        if (code !in 200..299) error("HTTP $code: $body")
+    }
 
     suspend fun updateConversation(
         conversationId: String,
@@ -556,14 +636,24 @@ object ChatApiClient {
         domain: String = "Python",
         goal: String? = null,
         level: String? = null,
-        weeklyHours: Double? = null
+        weeklyHours: Double? = null,
+        appMode: String? = null,
+        educationMode: String? = null,
+        board: String? = null,
+        classGrade: String? = null,
+        subject: String? = null
     ): Result<AssessmentSessionResponseDto> = runCatching {
         val payload = json.encodeToString(
             StartAssessmentRequestDto(
                 domain = domain,
                 goal = goal,
                 level = level,
-                weeklyHours = weeklyHours
+                weeklyHours = weeklyHours,
+                appMode = appMode,
+                educationMode = educationMode,
+                board = board,
+                classGrade = classGrade,
+                subject = subject
             )
         )
         val (code, body) = post("/roadmaps/personalized/start", payload)

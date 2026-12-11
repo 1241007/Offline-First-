@@ -315,7 +315,11 @@ class MainActivity : ComponentActivity() {
                     AppDestination.ROADMAP_BUILDER -> PersonalizedAssessmentScreen(
                         onBack = { navigateBack() },
                         onRoadmapReady = { pushDestination(AppDestination.PERSONALIZED_ROADMAP) },
-                        viewModel = personalizedRoadmapViewModel
+                        viewModel = personalizedRoadmapViewModel,
+                        isStudentMode = (profile?.educationMode == com.offline_First.domain.model.EducationMode.SCHOOL),
+                        board = profile?.board,
+                        classGrade = profile?.classGrade,
+                        subject = profile?.subject
                     )
                     AppDestination.PERSONALIZED_ROADMAP -> PersonalizedRoadmapScreen(
                         onBack = { navigateBack() },

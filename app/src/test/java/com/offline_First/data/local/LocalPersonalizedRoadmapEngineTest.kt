@@ -92,4 +92,22 @@ class LocalPersonalizedRoadmapEngineTest {
         assertNotNull(retrieved)
         assertEquals(s1.sessionId, retrieved!!.sessionId)
     }
+
+    @Test
+    fun generateRoadmap_studentModeFailsExplicitlyWhenLocalSyllabusPackIsMissing() {
+        val s1 = engine.startAssessment("Science")
+        try {
+            engine.generateRoadmap(
+                sessionId = s1.sessionId,
+                isStudentMode = true,
+                syllabusDatabase = null,
+                board = "CBSE",
+                classGrade = "10",
+                subject = "Science"
+            )
+            fail("Expected IllegalStateException when local syllabus pack is missing in Student Mode")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message?.contains("not installed") == true)
+        }
+    }
 }

@@ -1,5 +1,8 @@
 package com.offline_First.data.provider
 
+import android.util.Log
+import com.offline_First.data.local.E5EmbeddingService
+import com.offline_First.data.local.QueryNormalizer
 import com.offline_First.data.remote.ChatApiClient
 import com.offline_First.domain.model.ChatMessage
 import com.offline_First.domain.model.ExplanationMode
@@ -17,12 +20,25 @@ class OnlineGeminiProvider(
         } catch (_: Throwable) {
             null
         }
-    }
+    },
+    private val e5EmbeddingServiceProvider: () -> E5EmbeddingService? = {
+        try {
+            com.offline_First.data.AppContainer.sharedE5Service
+        } catch (_: Throwable) {
+            null
+        }
+    },
+    private val onBufferReset: (() -> Unit)? = null
 ) : LLMProvider {
     override val name: String = "Online"
     private var activeJob: Job? = null
+    @Volatile
+    private var activeConversationId: String? = null
+    @Volatile
+    private var activeClientMessageId: String? = null
     private var capturedCitations: List<com.offline_First.domain.model.SourceCitation> = emptyList()
     private var capturedTitle: String? = null
+    var onStreamReset: (() -> Unit)? = null
 
     override fun getLastCitations(): List<com.offline_First.domain.model.SourceCitation> = capturedCitations
     override fun getLastTitle(): String? = capturedTitle
@@ -38,6 +54,8 @@ class OnlineGeminiProvider(
     ): Flow<String> = flow {
         capturedCitations = emptyList()
         capturedTitle = null
+        activeConversationId = conversationId
+        activeClientMessageId = clientMessageId
         val modeStr = when (explanationMode) {
             ExplanationMode.TEACHER -> "teacher"
             ExplanationMode.EXPLAINABLE -> "explainable"
@@ -52,6 +70,40 @@ class OnlineGeminiProvider(
         val subject = if (isSchool) profile?.subject else null
         val language = profile?.preferredLanguage ?: "en"
 
+        var queryEmbedding: List<Float>? = null
+        var embeddingQuery: String? = null
+        var embeddingModelId: String? = null
+        var embeddingVersion: String? = null
+
+        if (isSchool) {
+            val canonicalQuery = QueryNormalizer.normalize(prompt)
+            val e5 = try {
+                e5EmbeddingServiceProvider()
+            } catch (_: Throwable) {
+                null
+            }
+            if (canonicalQuery.isNotEmpty() && e5 != null && e5.isModelReady()) {
+                try {
+                    val rawVec = e5.embedQuery(canonicalQuery)
+                    val normalizedVec = E5EmbeddingService.l2Normalize(rawVec.copyOf())
+                    if (normalizedVec.size == E5EmbeddingService.EMBEDDING_DIMENSION &&
+                        normalizedVec.all { it.isFinite() }
+                    ) {
+                        queryEmbedding = normalizedVec.toList()
+                        embeddingQuery = canonicalQuery
+                        embeddingModelId = E5EmbeddingService.MODEL_ID
+                        embeddingVersion = E5EmbeddingService.MODEL_VERSION
+                    }
+                } catch (e: Throwable) {
+                    Log.w("OnlineGeminiProvider", "Client E5 embedding failed; omitting vector: ${e.message}")
+                    queryEmbedding = null
+                    embeddingQuery = null
+                    embeddingModelId = null
+                    embeddingVersion = null
+                }
+            }
+        }
+
         var bufferedCitations: List<com.offline_First.data.remote.CitationDto>? = null
 
         ChatApiClient.streamMessage(
@@ -64,9 +116,20 @@ class OnlineGeminiProvider(
             board = board,
             classGrade = classGrade,
             subject = subject,
-            language = language
+            language = language,
+            queryEmbedding = queryEmbedding,
+            embeddingQuery = embeddingQuery,
+            embeddingModelId = embeddingModelId,
+            embeddingVersion = embeddingVersion
         ).collect { chunk ->
             when (chunk.type) {
+                "reset" -> {
+                    capturedCitations = emptyList()
+                    capturedTitle = null
+                    bufferedCitations = null
+                    onBufferReset?.invoke()
+                    onStreamReset?.invoke()
+                }
                 "token" -> {
                     val tokenText = chunk.content
                     if (tokenText != null) {
@@ -133,5 +196,13 @@ class OnlineGeminiProvider(
     override suspend fun stopInference() {
         activeJob?.cancel()
         activeJob = null
+        val convId = activeConversationId
+        val msgId = activeClientMessageId
+        if (!convId.isNullOrBlank() && !msgId.isNullOrBlank()) {
+            try {
+                ChatApiClient.stopGeneration(convId, msgId)
+            } catch (_: Throwable) {
+            }
+        }
     }
 }
