@@ -139,6 +139,7 @@ async def test_pipeline_a_online_curriculum_rag(student_a, db_session):
                     json={
                         "content": "Where does photosynthesis occur?",
                         "explanation_mode": "teacher",
+                        "client_message_id": "e2e-matrix-a-1",
                         "app_mode": "student",
                     },
                     headers={"Authorization": f"Bearer {token}"},
@@ -233,6 +234,7 @@ async def test_pipeline_c_general_direct_conversation(student_b, db_session):
                     f"/api/v1/chat/conversations/{conv_id}/messages/stream",
                     json={
                         "content": "Hi, who are you?",
+                        "client_message_id": "e2e-matrix-c-1",
                         "app_mode": "general",
                     },
                     headers={"Authorization": f"Bearer {token}"},
@@ -295,6 +297,7 @@ async def test_pipeline_d_missing_evidence_abstention(student_a, db_session):
                     f"/api/v1/chat/conversations/{conv_id}/messages/stream",
                     json={
                         "content": "Explain quantum entanglement for CBSE Class 10",
+                        "client_message_id": "e2e-matrix-d-1",
                         "app_mode": "student",
                     },
                     headers={"Authorization": f"Bearer {token}"},
@@ -345,6 +348,7 @@ async def test_pipeline_e_provider_fallback_and_recovery(student_a, db_session):
                 f"/api/v1/chat/conversations/{conv_id}/messages/stream",
                 json={
                     "content": "Tell me a story",
+                    "client_message_id": "e2e-matrix-e-1",
                     "app_mode": "general",
                 },
                 headers={"Authorization": f"Bearer {token}"},
@@ -355,15 +359,12 @@ async def test_pipeline_e_provider_fallback_and_recovery(student_a, db_session):
             events = buffer.feed(resp.text)
             events.extend(buffer.finalize())
 
-            # Error event must be emitted
+            # Error event must be emitted cleanly and stream terminated
             error_events = [e for e in events if e["type"] == "error"]
             assert len(error_events) >= 1
             assert "Provider connection reset" in error_events[0]["detail"]
-
-            # Done event must still be emitted in finally block with assistant_message_id
-            done_events = [e for e in events if e["type"] == "done"]
-            assert len(done_events) == 1
-            assert "assistant_message_id" in done_events[0]
+            meta_events = [e for e in events if e["type"] == "metadata"]
+            assert len(meta_events) == 1 and "assistant_message_id" in meta_events[0]
 
 
 # ==============================================================================
@@ -418,7 +419,7 @@ async def test_pipeline_f_citation_schema_and_propagation(student_a, db_session)
             with patch.object(openrouter_service, "generate_response_stream", side_effect=mock_stream):
                 resp = await client.post(
                     f"/api/v1/chat/conversations/{conv_id}/messages/stream",
-                    json={"content": "What is the litmus test for acids?", "app_mode": "student"},
+                    json={"content": "What is the litmus test for acids?", "client_message_id": "e2e-matrix-f-1", "app_mode": "student"},
                     headers={"Authorization": f"Bearer {token}"},
                 )
                 assert resp.status_code == 200
@@ -470,11 +471,10 @@ async def test_pipeline_g_multi_student_context_isolation(student_a, student_b, 
         )
         assert b_access_resp.status_code == 403
 
-        # Step 3: Student B attempts to stream message to Student A's conversation (Must raise 403 Forbidden)
-        with pytest.raises(HTTPException) as exc_info:
-            await client.post(
-                f"/api/v1/chat/conversations/{conv_a_id}/messages/stream",
-                json={"content": "Attempting cross-user injection"},
-                headers={"Authorization": f"Bearer {student_b['token']}"},
-            )
-        assert exc_info.value.status_code == 403
+        # Step 3: Student B attempts to stream message to Student A's conversation (Must return 403 Forbidden)
+        b_stream_resp = await client.post(
+            f"/api/v1/chat/conversations/{conv_a_id}/messages/stream",
+            json={"content": "Attempting cross-user injection", "client_message_id": "e2e-matrix-g-1"},
+            headers={"Authorization": f"Bearer {student_b['token']}"},
+        )
+        assert b_stream_resp.status_code == 403

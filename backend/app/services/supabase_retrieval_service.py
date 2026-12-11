@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from app.core.config import settings
+from app.core.query_normalizer import normalize_query
 from app.observability.metrics import record_retrieval_metrics
 from app.observability.tracing import (
     is_wrapped_service_trace_suppressed,
@@ -377,10 +378,11 @@ class SupabaseRetrievalService:
         is_degraded_keyword = True
         embedding_meta: Dict[str, Any] = {"embedding_source": "none"}
 
+        canonical_query = normalize_query(query)
         if (
             context.app_mode == AppMode.STUDENT
             and client_payload is not None
-            and client_payload.embedding_query == query
+            and client_payload.embedding_query == canonical_query
         ):
             query_embedding = list(client_payload.query_embedding)
             is_degraded_keyword = False
@@ -393,7 +395,7 @@ class SupabaseRetrievalService:
         elif client_payload is not None:
             logger.info(
                 "Client embedding bypassed (query_mismatch=%s, app_mode=%s); using keyword-only retrieval.",
-                client_payload.embedding_query != query,
+                client_payload.embedding_query != canonical_query,
                 context.app_mode.value,
             )
             embedding_meta = {

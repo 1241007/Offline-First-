@@ -412,11 +412,26 @@ async def test_retrieve_clears_chunks_on_missing_outcome():
         subject="Science",
     )
 
-    with patch.object(embedding_service, "embed_query", return_value=[0.1] * 384):
+    from app.services.supabase_retrieval_service import ClientEmbeddingPayload, _client_embedding_ctx
+    from app.core.query_normalizer import normalize_query
+    import math
+    q_text = "Explain quantum chromodynamics and gluon flux tubes."
+    unit_vec = [1.0 / math.sqrt(384)] * 384
+    tok = _client_embedding_ctx.set(
+        ClientEmbeddingPayload(
+            query_embedding=tuple(unit_vec),
+            embedding_query=normalize_query(q_text),
+            embedding_model_id="intfloat/multilingual-e5-small",
+            embedding_version="1.0",
+        )
+    )
+    try:
         # Query has no lexical corroboration with plant hormones -> assess_evidence_outcome evaluates to MISSING
-        res = await svc.retrieve("Explain quantum chromodynamics and gluon flux tubes.", context=ctx)
+        res = await svc.retrieve(q_text, context=ctx)
         assert res.evidence_outcome == EvidenceOutcome.MISSING
         assert res.chunks == [], "Candidate chunks must be emptied when evidence_outcome is MISSING."
+    finally:
+        _client_embedding_ctx.reset(tok)
 
 
 @pytest.mark.asyncio

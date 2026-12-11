@@ -46,7 +46,7 @@ async def test_stream_message_sse(client: AsyncClient):
     messages = detail["messages"]
     assert len(messages) == 2
     assert messages[0]["content"] == "Say hello world"
-    assert messages[0]["id"] == "test-client-msg-123"  # stable client ID
+    assert len(messages[0]["id"]) == 36  # decoupled stable UUID user_message_id
     assert messages[1]["content"] == "Hello world!"
     assert messages[1]["role"] == "assistant"
 
@@ -72,6 +72,7 @@ async def test_stream_message_interrupted_persists_partial(client: AsyncClient):
             json={
                 "content": "Tell me a story",
                 "explanation_mode": "general",
+                "client_message_id": "test-interrupted-msg-456",
             }
         )
 

@@ -163,6 +163,7 @@ async def test_online_rag_e2e_full_streaming_pipeline(authenticated_student, db_
                 payload = {
                     "content": "What happens when magnesium ribbon burns in oxygen?",
                     "explanation_mode": "teacher",
+                    "client_message_id": "e2e-rag-stream-1",
                     "app_mode": "student",
                     "board": "CBSE",
                     "class_grade": "10",
@@ -289,11 +290,26 @@ async def test_live_supabase_retrieval_curriculum_isolation():
                         subject="Science",
                     )
 
-                    resp = await service.retrieve(
-                        "Ohm's law resistance current voltage in electric circuits",
-                        ctx,
-                        top_k=5
+                    from app.services.supabase_retrieval_service import ClientEmbeddingPayload, _client_embedding_ctx
+                    from app.core.query_normalizer import normalize_query
+                    q_live = "Ohm's law resistance current voltage in electric circuits"
+                    vec = await embedding_service.embed_query(q_live)
+                    tok_live = _client_embedding_ctx.set(
+                        ClientEmbeddingPayload(
+                            query_embedding=tuple(vec),
+                            embedding_query=normalize_query(q_live),
+                            embedding_model_id="intfloat/multilingual-e5-small",
+                            embedding_version="1.0",
+                        )
                     )
+                    try:
+                        resp = await service.retrieve(
+                            q_live,
+                            ctx,
+                            top_k=5
+                        )
+                    finally:
+                        _client_embedding_ctx.reset(tok_live)
 
                     assert resp.evidence_outcome == EvidenceOutcome.SUFFICIENT
                     assert len(resp.chunks) > 0
@@ -366,6 +382,7 @@ async def test_missing_evidence_halts_llm_generation(authenticated_student, db_s
                         payload = {
                             "content": "Explain quantum entanglement and Bell state tomography.",
                             "explanation_mode": "teacher",
+                            "client_message_id": "e2e-rag-missing-2",
                             "app_mode": "student",
                             "board": "CBSE",
                             "class_grade": "10",
@@ -518,6 +535,7 @@ async def test_database_timeout_error_handling_and_rollback(authenticated_studen
             payload = {
                 "content": "What is chemical combination?",
                 "explanation_mode": "teacher",
+                "client_message_id": "e2e-rag-timeout-3",
                 "app_mode": "student",
                 "board": "CBSE",
                 "class_grade": "10",

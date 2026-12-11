@@ -197,7 +197,12 @@ class RoadmapJobWorker:
     async def execute_job(self, job_id: str, use_ai: bool = True) -> None:
         factory = self._get_factory()
         async with factory() as db:
-            job = await db.get(RoadmapGenerationJob, job_id)
+            job_res = await db.execute(
+                select(RoadmapGenerationJob)
+                .where(RoadmapGenerationJob.id == job_id)
+                .execution_options(populate_existing=True)
+            )
+            job = job_res.scalar_one_or_none()
             if not job:
                 return
             if job.status == "COMPLETED" and job.roadmap_id:
@@ -263,6 +268,8 @@ class RoadmapJobWorker:
                 return
 
             user_id = str(snapshot.get("user_id") or job.user_id)
+            session_id = str(job.session_id)
+            initial_checkpoint_data = dict(job.checkpoint_data or {})
             domain = str(snapshot.get("domain") or "Python")
             goal = str(snapshot.get("goal") or f"Master {domain}")
             weekly_hours = float(snapshot.get("weekly_hours") or 6.0)
@@ -301,7 +308,7 @@ class RoadmapJobWorker:
                     run_type="chain",
                     inputs={
                         "job_id": job_id,
-                        "session_id": job.session_id,
+                        "session_id": session_id,
                         "domain": domain,
                         "goal": goal,
                         "use_ai": use_ai,
@@ -314,7 +321,7 @@ class RoadmapJobWorker:
                 ) as job_root:
                     await _checkpoint_cb(
                         "ANALYZING_CONTEXT",
-                        dict(job.checkpoint_data or {}),
+                        dict(initial_checkpoint_data),
                         10,
                         "Analyzing learner history and skill evidence...",
                     )
@@ -326,7 +333,7 @@ class RoadmapJobWorker:
                             "weekly_hours": weekly_hours,
                             "learner_context": learner_context,
                             "collected_profile": collected,
-                            "checkpoint_data": dict(job.checkpoint_data or {}),
+                            "checkpoint_data": dict(initial_checkpoint_data),
                             "use_ai": use_ai,
                         },
                         config=build_graph_config(
@@ -360,7 +367,7 @@ class RoadmapJobWorker:
 
                 await _checkpoint_cb(
                     "FINALIZING",
-                    dict(job.checkpoint_data or {}),
+                    dict(initial_checkpoint_data),
                     95,
                     "Persisting validated roadmap...",
                 )
@@ -587,6 +594,7 @@ class RoadmapJobWorker:
         )
         res = await db.execute(stmt)
         await db.commit()
+        db.expire_all()
         if (res.rowcount or 0) == 0:
             raise LeaseLostError(f"Worker {self.worker_id} lost lease on job {job_id}")
 
@@ -616,6 +624,7 @@ class RoadmapJobWorker:
         )
         res = await db.execute(stmt)
         await db.commit()
+        db.expire_all()
         if (res.rowcount or 0) == 0:
             raise LeaseLostError(f"Worker {self.worker_id} lost lease before _mark_completed on job {job_id}")
 
@@ -649,6 +658,7 @@ class RoadmapJobWorker:
         )
         res = await db.execute(stmt)
         await db.commit()
+        db.expire_all()
         if (res.rowcount or 0) == 0:
             logger.warning("Worker %s skipped _mark_failed on job %s: lease no longer owned", self.worker_id, job_id)
 

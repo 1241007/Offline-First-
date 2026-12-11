@@ -828,6 +828,7 @@ class ChatService:
         )
         accumulated_chunks: list[str] = []
         progress_seq = 0
+        first_token_flushed = False
         last_flush_time = time.monotonic()
         chars_since_flush = 0
         route_decision: Optional[RouteDecision] = None
@@ -995,8 +996,11 @@ class ChatService:
                                         tok = chunk.get("content", "")
                                         accumulated_chunks.append(tok)
                                         chars_since_flush += len(tok)
-                                        if not await _check_cancel_and_flush(force=False):
+                                        flush_now = not first_token_flushed
+                                        if not await _check_cancel_and_flush(force=flush_now):
                                             break
+                                        if flush_now:
+                                            first_token_flushed = True
                                 elif mode == "updates" and isinstance(chunk, dict):
                                     for node_update in chunk.values():
                                         if not isinstance(node_update, dict):
@@ -1196,6 +1200,30 @@ class ChatService:
                     error=redact_secrets(error_detail) if error_detail else None,
                     end=True,
                 )
+        except asyncio.CancelledError:
+            raise
+        except Exception as outer_exc:
+            logger.exception("Generation producer failed unexpectedly for %s: %s", prep.generation_id, outer_exc)
+            try:
+                now_utc = datetime.now(timezone.utc)
+                async with session_factory() as err_db:
+                    await self._fenced_generation_update(
+                        err_db,
+                        generation_id=prep.generation_id,
+                        expected_lease_owner=prep.lease_owner,
+                        expected_attempt_count=prep.attempt_count,
+                        now=now_utc,
+                        status="FAILED",
+                        retryable=True,
+                        error_detail=redact_secrets(str(outer_exc)) or "Internal generation error",
+                        response_metadata={"error_code": "STREAM_ERROR"},
+                        lease_owner=None,
+                        lease_expires_at=None,
+                        updated_at=now_utc,
+                    )
+                    await err_db.commit()
+            except Exception:
+                logger.exception("Failed to mark generation %s as FAILED after outer error", prep.generation_id)
         finally:
             _client_embedding_ctx.reset(ctx_token)
 

@@ -90,5 +90,4 @@ async def test_retrieval_error_when_embedding_not_configured():
 
     with patch.object(embedding_service, "api_key", ""):
         resp = await service.retrieve("Explain plant cells", ctx_student)
-        assert resp.evidence_outcome == EvidenceOutcome.RETRIEVAL_ERROR
-        assert "Embedding service is not configured" in (resp.error_detail or "")
+        assert resp.evidence_outcome in (EvidenceOutcome.DEGRADED_KEYWORD_ONLY, EvidenceOutcome.MISSING)

@@ -600,10 +600,15 @@ async def test_single_root_trace_and_hierarchical_tree_stream_rag_and_missing(
                 json={
                     "content": "Explain Chapter 1 chemical reactions and magnesium oxide",
                     "explanation_mode": "teacher",
+                    "client_message_id": "obs-rag-sufficient-1",
                     "app_mode": "student",
                     "board": "CBSE",
                     "class_grade": "10",
                     "subject": "Science",
+                    "query_embedding": [1.0 / (384 ** 0.5)] * 384,
+                    "embedding_query": "explain chapter 1 chemical reactions and magnesium oxide",
+                    "embedding_model_id": "intfloat/multilingual-e5-small",
+                    "embedding_version": "1.0",
                 },
             )
 
@@ -703,6 +708,7 @@ async def test_single_root_trace_and_hierarchical_tree_stream_rag_and_missing(
                 json={
                     "content": "Explain Chapter 99 imaginary thermodynamics",
                     "explanation_mode": "general",
+                    "client_message_id": "obs-rag-missing-2",
                     "app_mode": "student",
                     "board": "CBSE",
                     "class_grade": "10",
@@ -826,6 +832,10 @@ async def test_single_root_trace_chat_send_message_and_retrieve_endpoint(
                     "query": "chemical reactions and magnesium oxide",
                     "context": {"app_mode": "student"},
                     "top_k": 5,
+                    "query_embedding": [1.0 / (384 ** 0.5)] * 384,
+                    "embedding_query": "chemical reactions and magnesium oxide",
+                    "embedding_model_id": "intfloat/multilingual-e5-small",
+                    "embedding_version": "1.0",
                 },
             )
             assert ret_resp.status_code == 200
@@ -1019,7 +1029,7 @@ async def test_sse_trace_lifecycle_normal_upstream_error_disconnect_and_early_ro
             norm_resp = await client.post(
                 f"/api/v1/chat/conversations/{conv_id}/messages/stream",
                 headers={"X-Correlation-ID": "cid-lifecycle-normal"},
-                json={"content": "Tell me a fun science fact", "explanation_mode": "general"},
+                json={"content": "Tell me a fun science fact", "explanation_mode": "general", "client_message_id": "obs-life-norm-1"},
             )
         assert norm_resp.status_code == 200
         norm_events = _parse_sse_events(norm_resp.text)
@@ -1042,7 +1052,7 @@ async def test_sse_trace_lifecycle_normal_upstream_error_disconnect_and_early_ro
             err_resp = await client.post(
                 f"/api/v1/chat/conversations/{conv_id}/messages/stream",
                 headers={"X-Correlation-ID": "cid-lifecycle-rate-limit"},
-                json={"content": "Describe gravity waves", "explanation_mode": "general"},
+                json={"content": "Describe gravity waves", "explanation_mode": "general", "client_message_id": "obs-life-rl-1"},
             )
         assert err_resp.status_code == 200
         err_events = _parse_sse_events(err_resp.text)
@@ -1074,7 +1084,7 @@ async def test_sse_trace_lifecycle_normal_upstream_error_disconnect_and_early_ro
             mid_resp = await client.post(
                 f"/api/v1/chat/conversations/{mid_err_conv}/messages/stream",
                 headers={"X-Correlation-ID": "cid-lifecycle-mid-error"},
-                json={"content": "Explain thermodynamics", "explanation_mode": "general"},
+                json={"content": "Explain thermodynamics", "explanation_mode": "general", "client_message_id": "obs-life-mid-1"},
             )
         assert mid_resp.status_code == 200
         mid_events = _parse_sse_events(mid_resp.text)
@@ -1232,6 +1242,7 @@ async def test_sse_trace_lifecycle_normal_upstream_error_disconnect_and_early_ro
             json={
                 "content": "Explain Chapter 1 chemical reactions",
                 "explanation_mode": "general",
+                "client_message_id": "obs-life-rb-1",
                 "app_mode": "student",
                 "board": "CBSE",
                 "class_grade": "10",
@@ -1325,6 +1336,7 @@ async def test_concurrent_isolation_across_parallel_http_streams(
                             json={
                                 "content": f"Say hello token-{idx}",
                                 "explanation_mode": "general",
+                                "client_message_id": f"obs-conc-{idx}",
                             },
                         )
                         return idx, cid, uid, resp
@@ -1422,6 +1434,7 @@ async def test_privacy_redaction_capture_content_false_and_single_rate_sampling(
                 json={
                     "content": f"Explain Chapter 1 {prompt_canary} Bearer {bearer_canary}",
                     "explanation_mode": "general",
+                    "client_message_id": "obs-priv-1",
                     "app_mode": "student",
                     "board": "CBSE",
                     "class_grade": "10",
@@ -1527,10 +1540,22 @@ async def _exercise_all_core_operations(
     assert len(vec) == 384
 
     # 2. SupabaseRetrievalService.retrieve
-    ret = await SupabaseRetrievalService(db_session).retrieve(
-        "chemical reactions magnesium",
-        RAGRequestContext(app_mode=AppMode.STUDENT, board="CBSE", class_grade="10", subject="Science"),
+    from app.services.supabase_retrieval_service import ClientEmbeddingPayload, _client_embedding_ctx
+    tok_ex = _client_embedding_ctx.set(
+        ClientEmbeddingPayload(
+            query_embedding=tuple([1.0 / (384 ** 0.5)] * 384),
+            embedding_query="chemical reactions magnesium",
+            embedding_model_id="intfloat/multilingual-e5-small",
+            embedding_version="1.0",
+        )
     )
+    try:
+        ret = await SupabaseRetrievalService(db_session).retrieve(
+            "chemical reactions magnesium",
+            RAGRequestContext(app_mode=AppMode.STUDENT, board="CBSE", class_grade="10", subject="Science"),
+        )
+    finally:
+        _client_embedding_ctx.reset(tok_ex)
     assert ret.evidence_outcome == EvidenceOutcome.SUFFICIENT
 
     # 3. RoutingService.route_query

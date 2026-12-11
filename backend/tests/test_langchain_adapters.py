@@ -921,11 +921,26 @@ async def test_supabase_retriever_gating_and_sufficient_parity(
         class_grade="10",
         subject="Science",
     )
-    docs_ok, resp_ok = await retriever.retrieve_with_response(
-        "Explain magnesium oxide chemical reaction",
-        context=student_ctx,
-        top_k=5,
+    from app.services.supabase_retrieval_service import ClientEmbeddingPayload, _client_embedding_ctx
+    from app.core.query_normalizer import normalize_query
+    import math
+    unit_vec = tuple([1.0 / math.sqrt(384)] * 384)
+    tok = _client_embedding_ctx.set(
+        ClientEmbeddingPayload(
+            query_embedding=unit_vec,
+            embedding_query=normalize_query("Explain magnesium oxide chemical reaction"),
+            embedding_model_id="intfloat/multilingual-e5-small",
+            embedding_version="1.0",
+        )
     )
+    try:
+        docs_ok, resp_ok = await retriever.retrieve_with_response(
+            "Explain magnesium oxide chemical reaction",
+            context=student_ctx,
+            top_k=5,
+        )
+    finally:
+        _client_embedding_ctx.reset(tok)
     assert resp_ok.evidence_outcome == EvidenceOutcome.SUFFICIENT
     assert len(docs_ok) == 1
     doc = docs_ok[0]
@@ -1054,16 +1069,30 @@ async def test_tools_execution_and_user_isolation(
 
     # 3. retrieve_curriculum_chunks via configurable db
     _wrap_db_with_rag_rows(monkeypatch, db_session, [_make_authorized_chunk_row()])
-    rag_res = await retrieve_curriculum_chunks.ainvoke(
-        {
-            "query": "magnesium oxide reaction",
-            "app_mode": "student",
-            "board": "CBSE",
-            "class_grade": "10",
-            "subject": "Science",
-        },
-        config={"configurable": {"user_id": "auth-user-1", "db": db_session}},
+    from app.services.supabase_retrieval_service import ClientEmbeddingPayload, _client_embedding_ctx
+    from app.core.query_normalizer import normalize_query
+    import math
+    tok_tool = _client_embedding_ctx.set(
+        ClientEmbeddingPayload(
+            query_embedding=tuple([1.0 / math.sqrt(384)] * 384),
+            embedding_query=normalize_query("magnesium oxide reaction"),
+            embedding_model_id="intfloat/multilingual-e5-small",
+            embedding_version="1.0",
+        )
     )
+    try:
+        rag_res = await retrieve_curriculum_chunks.ainvoke(
+            {
+                "query": "magnesium oxide reaction",
+                "app_mode": "student",
+                "board": "CBSE",
+                "class_grade": "10",
+                "subject": "Science",
+            },
+            config={"configurable": {"user_id": "auth-user-1", "db": db_session}},
+        )
+    finally:
+        _client_embedding_ctx.reset(tok_tool)
     assert rag_res["evidence_outcome"] == EvidenceOutcome.SUFFICIENT.value
     assert len(rag_res["chunks"]) == 1
     assert rag_res["chunks"][0]["chunk_id"] == "chunk-cbse-10-sci-1"
@@ -1213,15 +1242,29 @@ async def test_langsmith_prevents_bare_auto_attach_deduplicates_spans_and_redact
             }
             return resp
 
-        with patch("httpx.AsyncClient.post", new=_canary_post):
-            async with safe_trace("EduNova AI Request", correlation_id="cid-lc-privacy-1"):
-                priv_docs = await retriever.ainvoke(f"Explain {prompt_canary}")
-                priv_reply = await (CHAT_PROMPT_TEMPLATE | EduNovaChatModel()).ainvoke(
-                    {
-                        "system_instruction": "Be concise.",
-                        "history": [HumanMessage(content=prompt_canary)],
-                    }
-                )
+        from app.services.supabase_retrieval_service import ClientEmbeddingPayload, _client_embedding_ctx
+        from app.core.query_normalizer import normalize_query
+        import math
+        tok_priv = _client_embedding_ctx.set(
+            ClientEmbeddingPayload(
+                query_embedding=tuple([1.0 / math.sqrt(384)] * 384),
+                embedding_query=normalize_query(f"Explain {prompt_canary}"),
+                embedding_model_id="intfloat/multilingual-e5-small",
+                embedding_version="1.0",
+            )
+        )
+        try:
+            with patch("httpx.AsyncClient.post", new=_canary_post):
+                async with safe_trace("EduNova AI Request", correlation_id="cid-lc-privacy-1"):
+                    priv_docs = await retriever.ainvoke(f"Explain {prompt_canary}")
+                    priv_reply = await (CHAT_PROMPT_TEMPLATE | EduNovaChatModel()).ainvoke(
+                        {
+                            "system_instruction": "Be concise.",
+                            "history": [HumanMessage(content=prompt_canary)],
+                        }
+                    )
+        finally:
+            _client_embedding_ctx.reset(tok_priv)
         assert len(priv_docs) == 1
         assert priv_reply.content == llm_canary
 
@@ -1612,6 +1655,7 @@ async def test_refactored_adaptive_assessment_engine_ai_and_fallback(
             target_level="Intermediate",
             weekly_hours=None,
             target_timeline=None,
+            use_ai=True,
         )
     assert ai_turn["dimension"] == "prerequisites"
     assert ai_turn["diagnostic_quiz"] is not None

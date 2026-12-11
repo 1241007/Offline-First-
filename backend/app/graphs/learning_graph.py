@@ -197,10 +197,13 @@ async def fallback_compose_node(
         or "general"
     ).lower()
     is_student_mode = edu_mode in ("student", "school")
-    verdict = composer.validator.evaluate_publishability(
-        roadmap,
-        enforce_coverage_gate=not is_student_mode,
-    )
+    if is_student_mode:
+        verdict = composer.validator.evaluate_publishability(
+            roadmap,
+            enforce_coverage_gate=False,
+        )
+    else:
+        verdict = composer.validator.evaluate_publishability(roadmap)
     return {
         "roadmap_struct": roadmap,
         "publishable": bool(verdict.get("publishable")),

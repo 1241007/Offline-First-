@@ -321,6 +321,7 @@ async def test_chat_graph_routing_and_named_conditional_spans(
             headers={"X-Correlation-ID": f"cid-langgraph-routing-{label.lower()}"},
             json={
                 "content": f"question {label}",
+                "client_message_id": f"lg-routing-{label.lower()}",
                 "app_mode": "student",
                 "board": "CBSE",
                 "class_grade": "10",
@@ -408,6 +409,7 @@ async def test_chat_and_rag_graph_state_redaction_preserves_diagnostics(
         headers={"X-Correlation-ID": "cid-langgraph-content-redaction"},
         json={
             "content": "student-message-canary",
+            "client_message_id": "lg-redaction-msg-1",
             "app_mode": "student",
             "board": "CBSE",
             "class_grade": "10",
@@ -640,7 +642,7 @@ async def test_chat_service_direct_send_stream_and_authorization(
 
     async def disconnect_stream(**kwargs: Any):
         yield "disconnect partial"
-        await asyncio.Event().wait()
+        await asyncio.sleep(0.35)
 
     monkeypatch.setattr(
         service_module.openrouter_service,
@@ -651,6 +653,7 @@ async def test_chat_service_direct_send_stream_and_authorization(
         conversation.id,
         user_id,
         "Explain eclipses",
+        client_message_id="lg-disconnect-msg-1",
         app_mode="general",
     )
     while True:
@@ -660,6 +663,12 @@ async def test_chat_service_direct_send_stream_and_authorization(
             if event.get("type") == "token":
                 break
     await disconnect_generator.aclose()
+    await service.request_generation_stop(
+        conversation_id=conversation.id,
+        user_id=user_id,
+        client_message_id="lg-disconnect-msg-1",
+    )
+    await asyncio.sleep(0.45)
     messages = list(
         (
             await db_session.execute(

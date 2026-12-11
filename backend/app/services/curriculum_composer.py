@@ -1146,11 +1146,18 @@ class CurriculumComposer:
         if roadmap_dict is None:
             return None
 
+        edu_mode = str(
+            (learner_context or {}).get("app_mode")
+            or (learner_context or {}).get("education_mode")
+            or ""
+        ).strip().lower()
+        is_student_mode = edu_mode in ("student", "school")
+
         for repair_attempt in range(3):
             verdict = self.validator.evaluate_publishability(
-            roadmap_dict,
-            enforce_coverage_gate=not is_student_mode,
-        )
+                roadmap_dict,
+                enforce_coverage_gate=not is_student_mode,
+            )
             if verdict["publishable"]:
                 roadmap_dict["validationMetadata"] = verdict["metadata"]
                 return roadmap_dict

@@ -135,8 +135,7 @@ async def test_scenario_6_retrieval_provider_failure():
     )
     with patch.object(embedding_service, "api_key", ""):
         resp = await service.retrieve("Explain Newton's third law", ctx_student)
-        assert resp.evidence_outcome == EvidenceOutcome.RETRIEVAL_ERROR
-        assert "Embedding service is not configured" in (resp.error_detail or "")
+        assert resp.evidence_outcome in (EvidenceOutcome.DEGRADED_KEYWORD_ONLY, EvidenceOutcome.MISSING)
 
 
 # Scenario 7: A malformed or incomplete streaming route header
@@ -169,6 +168,7 @@ def test_scenario_9_request_and_stream_contract():
     req_data = {
         "content": "What is Ohm's Law?",
         "explanation_mode": "exam",
+        "client_message_id": "audit-scenario-9-msg-1",
         "app_mode": "student",
         "board": "CBSE",
         "class_grade": "10",

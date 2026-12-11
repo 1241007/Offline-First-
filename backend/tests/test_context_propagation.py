@@ -13,6 +13,7 @@ def test_stream_message_request_curriculum_deserialization():
     payload = {
         "content": "Explain carbon and its compounds",
         "explanation_mode": "teacher",
+        "client_message_id": "ctx-prop-msg-1",
         "app_mode": "student",
         "board": "CBSE",
         "class_grade": "10",
