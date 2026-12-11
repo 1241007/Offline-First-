@@ -13,17 +13,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.graphs import build_graph_config, run_learning_graph
 from app.core.database import get_session_factory
-from app.models import RoadmapGenerationJob, RoadmapAssessmentSession, Roadmap
+from app.models import RoadmapGenerationJob, RoadmapAssessmentSession, Roadmap, RoadmapItem
 from app.observability.langsmith_config import build_trace_metadata
 from app.observability.metrics import record_roadmap_worker_status
 from app.observability.tracing import safe_trace, safe_update_run
 from app.repositories.roadmap_assessment_repository import RoadmapAssessmentRepository
 from app.repositories.roadmap_repository import RoadmapRepository
-from app.services.learner_context_assembler import LearnerContextAssembler
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEASE_SECONDS = 60
+
+
+class LeaseLostError(RuntimeError):
+    """Raised when a worker loses its fenced lease on a generation job."""
+
+
+def _is_lease_active(lease_expires_at: Optional[datetime], now: datetime) -> bool:
+    if lease_expires_at is None:
+        return False
+    exp = lease_expires_at if lease_expires_at.tzinfo else lease_expires_at.replace(tzinfo=timezone.utc)
+    return exp > now
 
 
 class RoadmapJobWorker:
@@ -112,6 +122,7 @@ class RoadmapJobWorker:
                 lease_expires_at=None,
                 updated_at=now,
             )
+            .execution_options(synchronize_session=False)
         )
         res = await db.execute(stmt)
         await db.commit()
@@ -164,6 +175,7 @@ class RoadmapJobWorker:
                     attempt_count=RoadmapGenerationJob.attempt_count + 1,
                     updated_at=now,
                 )
+                .execution_options(synchronize_session=False)
             )
             res = await db.execute(claim_stmt)
             await db.commit()
@@ -213,6 +225,7 @@ class RoadmapJobWorker:
                         attempt_count=(job.attempt_count or 0) + 1,
                         updated_at=now,
                     )
+                    .execution_options(synchronize_session=False)
                 )
                 res = await db.execute(claim_stmt)
                 await db.commit()
@@ -237,9 +250,38 @@ class RoadmapJobWorker:
                     await self._mark_completed(db, job_id, existing_rm.id)
                     return
 
-            user_id = job.user_id
-            domain = getattr(session, "domain", None) or (session.collected_profile or {}).get("domain") or "Python"
-            collected = dict(session.collected_profile or {})
+            # Validate immutable context_snapshot (schema_version == 1)
+            snapshot = job.context_snapshot
+            if not isinstance(snapshot, dict) or snapshot.get("schema_version") != 1:
+                await self._mark_failed(
+                    db,
+                    job_id,
+                    "INVALID_CONTEXT_SNAPSHOT",
+                    "Job context_snapshot is missing or has an unsupported schema_version.",
+                    is_retryable=False,
+                )
+                return
+
+            user_id = str(snapshot.get("user_id") or job.user_id)
+            domain = str(snapshot.get("domain") or "Python")
+            goal = str(snapshot.get("goal") or f"Master {domain}")
+            weekly_hours = float(snapshot.get("weekly_hours") or 6.0)
+            learner_context = dict(snapshot.get("learner_context") or {})
+            collected = dict(snapshot.get("collected_profile") or {})
+            edu_ctx = dict(snapshot.get("education_context") or {})
+            if edu_ctx:
+                collected["education_context"] = edu_ctx
+                for k in ("app_mode", "education_mode", "board", "class_grade", "subject"):
+                    if edu_ctx.get(k) is not None:
+                        collected[k] = edu_ctx[k]
+
+            starting_level = str(
+                snapshot.get("target_level")
+                or learner_context.get("stated_level")
+                or "Beginner"
+            )
+            if starting_level not in ("Beginner", "Intermediate", "Advanced", "All Levels"):
+                starting_level = "Beginner"
 
             async def _checkpoint_cb(stage: str, cp_data: Dict[str, Any], pct: int, label: str) -> None:
                 await self._update_checkpoint(
@@ -251,10 +293,9 @@ class RoadmapJobWorker:
                     stage_label=label,
                 )
 
-            try:
-                goal = session.goal or f"Master {domain}"
-                weekly_hours = float(session.weekly_hours or 6.0)
+            lease_lost_event = asyncio.Event()
 
+            async def _run_generation() -> Dict[str, Any]:
                 async with safe_trace(
                     "EduNova AI Request",
                     run_type="chain",
@@ -277,22 +318,6 @@ class RoadmapJobWorker:
                         10,
                         "Analyzing learner history and skill evidence...",
                     )
-                    learner_context = await LearnerContextAssembler(db).assemble_context(
-                        user_id=user_id,
-                        target_domain=domain,
-                    )
-                    starting_level = (
-                        session.target_level
-                        or learner_context.get("stated_level")
-                        or "Beginner"
-                    )
-                    if starting_level not in (
-                        "Beginner",
-                        "Intermediate",
-                        "Advanced",
-                        "All Levels",
-                    ):
-                        starting_level = "Beginner"
                     graph_result = await run_learning_graph(
                         {
                             "domain": domain,
@@ -312,7 +337,6 @@ class RoadmapJobWorker:
                             }
                         ),
                     )
-                    roadmap_struct = graph_result["roadmap_struct"]
                     trace_metadata = {
                         "publishable": bool(graph_result.get("publishable")),
                         "used_fallback": bool(graph_result.get("used_fallback")),
@@ -324,61 +348,211 @@ class RoadmapJobWorker:
                         metadata=trace_metadata,
                         end=True,
                     )
+                    return graph_result
 
-                await _checkpoint_cb("FINALIZING", dict(job.checkpoint_data or {}), 95, "Persisting validated roadmap...")
+            generation_task = asyncio.create_task(_run_generation())
+            heartbeat_task = asyncio.create_task(
+                self._heartbeat_loop(job_id, generation_task, lease_lost_event)
+            )
+            try:
+                graph_result = await generation_task
+                roadmap_struct = graph_result["roadmap_struct"]
 
-                # Double-check inside transaction that another concurrent path didn't create a roadmap
-                await db.refresh(session)
-                if session.roadmap_id:
-                    await self._mark_completed(db, job_id, session.roadmap_id)
-                    return
+                await _checkpoint_cb(
+                    "FINALIZING",
+                    dict(job.checkpoint_data or {}),
+                    95,
+                    "Persisting validated roadmap...",
+                )
 
-                # Build summary items for RoadmapItem rows (non-duplicated phase overview)
-                nodes_by_id = {str(n["id"]): n for n in roadmap_struct.get("nodes", [])}
-                items = []
-                for phase in roadmap_struct.get("phases", []):
-                    p_titles = [
-                        nodes_by_id[nid]["title"]
-                        for nid in (phase.get("nodeIds") or [])
-                        if nid in nodes_by_id
-                    ][:10]
-                    items.append({
-                        "title": phase["title"],
-                        "description": phase.get("objective"),
-                        "skills": p_titles,
-                        "duration": f"{phase.get('durationWeeks', 2)} weeks",
-                        "course_id": None,
-                    })
-
-                slug = f"personalized-{uuid.uuid4().hex[:8]}"
-                created_rm = await roadmap_repo.create_personalized_roadmap(
+                await self._finalize_job_transactionally(
+                    job_id=job_id,
                     user_id=user_id,
-                    title=roadmap_struct["title"],
-                    slug=slug,
-                    category=roadmap_struct.get("category", domain),
-                    description=roadmap_struct["goal"],
-                    level=starting_level,
-                    duration=roadmap_struct.get("estimatedDuration", "8 weeks"),
-                    icon="school",
-                    accent_theme="primary",
-                    structure=roadmap_struct,
-                    items=items,
+                    domain=domain,
+                    starting_level=starting_level,
+                    roadmap_struct=roadmap_struct,
                 )
 
-                await session_repo.update_session(
-                    session=session,
-                    state="COMPLETED",
-                    roadmap_id=created_rm.id,
-                )
-                await self._mark_completed(db, job_id, created_rm.id)
-
+            except asyncio.CancelledError:
+                if lease_lost_event.is_set():
+                    logger.warning("Worker %s cancelled generation for job %s after losing lease", self.worker_id, job_id)
+                    return
+                raise
+            except LeaseLostError:
+                logger.warning("Worker %s lost lease during job %s; aborting cleanly", self.worker_id, job_id)
+                return
             except ValueError as val_err:
+                if lease_lost_event.is_set():
+                    return
                 msg = str(val_err)
                 code = "CURRICULUM_COVERAGE_INSUFFICIENT" if "CURRICULUM_COVERAGE_INSUFFICIENT" in msg else "VALIDATION_FAILED"
                 await self._mark_failed(db, job_id, code, msg, is_retryable=True)
             except Exception as exc:
+                if lease_lost_event.is_set():
+                    return
                 logger.error("Job %s failed unexpectedly: %s", job_id, exc, exc_info=True)
                 await self._mark_failed(db, job_id, "GENERATION_ERROR", str(exc), is_retryable=True)
+            finally:
+                if not heartbeat_task.done():
+                    heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
+
+    async def _heartbeat_loop(
+        self,
+        job_id: str,
+        generation_task: asyncio.Task,
+        lease_lost_event: asyncio.Event,
+    ) -> None:
+        interval = max(0.05, float(self.lease_seconds) / 3.0)
+        factory = self._get_factory()
+        try:
+            while not generation_task.done():
+                await asyncio.sleep(interval)
+                if generation_task.done():
+                    break
+                now = datetime.now(timezone.utc)
+                lease_until = now + timedelta(seconds=self.lease_seconds)
+                async with factory() as hb_db:
+                    stmt = (
+                        update(RoadmapGenerationJob)
+                        .where(
+                            RoadmapGenerationJob.id == job_id,
+                            RoadmapGenerationJob.worker_id == self.worker_id,
+                            RoadmapGenerationJob.status == "RUNNING",
+                            RoadmapGenerationJob.lease_expires_at > now,
+                        )
+                        .values(
+                            heartbeat_at=now,
+                            lease_expires_at=lease_until,
+                            updated_at=now,
+                        )
+                        .execution_options(synchronize_session=False)
+                    )
+                    res = await hb_db.execute(stmt)
+                    await hb_db.commit()
+                if (res.rowcount or 0) == 0:
+                    lease_lost_event.set()
+                    if not generation_task.done():
+                        generation_task.cancel()
+                    return
+        except asyncio.CancelledError:
+            raise
+
+    async def _finalize_job_transactionally(
+        self,
+        job_id: str,
+        user_id: str,
+        domain: str,
+        starting_level: str,
+        roadmap_struct: Dict[str, Any],
+    ) -> Optional[str]:
+        """
+        Bounded single-transaction SELECT ... FOR UPDATE finalization.
+        No LLM or network calls occur inside the lock.
+        """
+        factory = self._get_factory()
+        now = datetime.now(timezone.utc)
+        async with factory() as fin_db:
+            try:
+                locked_job = (
+                    await fin_db.execute(
+                        select(RoadmapGenerationJob)
+                        .where(RoadmapGenerationJob.id == job_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+                if (
+                    not locked_job
+                    or locked_job.status != "RUNNING"
+                    or locked_job.worker_id != self.worker_id
+                    or not _is_lease_active(locked_job.lease_expires_at, now)
+                    or locked_job.roadmap_id is not None
+                ):
+                    await fin_db.rollback()
+                    raise LeaseLostError(f"Worker {self.worker_id} lost lease before finalizing job {job_id}")
+
+                locked_session = (
+                    await fin_db.execute(
+                        select(RoadmapAssessmentSession)
+                        .where(RoadmapAssessmentSession.id == locked_job.session_id)
+                        .with_for_update()
+                    )
+                ).scalar_one_or_none()
+
+                if locked_session and locked_session.roadmap_id:
+                    final_roadmap_id = locked_session.roadmap_id
+                else:
+                    nodes_by_id = {str(n["id"]): n for n in roadmap_struct.get("nodes", [])}
+                    items = []
+                    for phase in roadmap_struct.get("phases", []):
+                        p_titles = [
+                            nodes_by_id[nid]["title"]
+                            for nid in (phase.get("nodeIds") or [])
+                            if nid in nodes_by_id
+                        ][:10]
+                        items.append({
+                            "title": phase["title"],
+                            "description": phase.get("objective"),
+                            "skills": p_titles,
+                            "duration": f"{phase.get('durationWeeks', 2)} weeks",
+                            "course_id": None,
+                        })
+
+                    slug = f"personalized-{uuid.uuid4().hex[:8]}"
+                    created_rm = Roadmap(
+                        user_id=user_id,
+                        is_system=False,
+                        title=roadmap_struct["title"],
+                        slug=slug,
+                        category=roadmap_struct.get("category", domain),
+                        description=roadmap_struct["goal"],
+                        level=starting_level,
+                        duration=roadmap_struct.get("estimatedDuration", "8 weeks"),
+                        icon="school",
+                        accent_theme="primary",
+                        structure=roadmap_struct,
+                    )
+                    fin_db.add(created_rm)
+                    await fin_db.flush()
+
+                    for idx, item_data in enumerate(items):
+                        fin_db.add(
+                            RoadmapItem(
+                                roadmap_id=created_rm.id,
+                                course_id=item_data.get("course_id"),
+                                title=item_data["title"],
+                                description=item_data.get("description"),
+                                skills=item_data.get("skills", []),
+                                duration=item_data.get("duration"),
+                                display_order=idx + 1,
+                            )
+                        )
+                    final_roadmap_id = created_rm.id
+
+                    if locked_session:
+                        locked_session.state = "COMPLETED"
+                        locked_session.roadmap_id = final_roadmap_id
+                        locked_session.updated_at = now
+
+                locked_job.status = "COMPLETED"
+                locked_job.stage = "FINALIZING"
+                locked_job.stage_label = "Personalized roadmap ready"
+                locked_job.progress_pct = 100
+                locked_job.roadmap_id = final_roadmap_id
+                locked_job.worker_id = None
+                locked_job.lease_expires_at = None
+                locked_job.error_code = None
+                locked_job.error_message = None
+                locked_job.updated_at = now
+
+                await fin_db.commit()
+                return final_roadmap_id
+            except Exception:
+                await fin_db.rollback()
+                raise
 
     async def _update_checkpoint(
         self,
@@ -396,6 +570,8 @@ class RoadmapJobWorker:
             .where(
                 RoadmapGenerationJob.id == job_id,
                 RoadmapGenerationJob.worker_id == self.worker_id,
+                RoadmapGenerationJob.status == "RUNNING",
+                RoadmapGenerationJob.lease_expires_at > now,
             )
             .values(
                 stage=stage,
@@ -407,17 +583,23 @@ class RoadmapJobWorker:
                 lease_expires_at=lease_until,
                 updated_at=now,
             )
+            .execution_options(synchronize_session=False)
         )
         res = await db.execute(stmt)
         await db.commit()
         if (res.rowcount or 0) == 0:
-            raise RuntimeError(f"Worker {self.worker_id} lost lease on job {job_id}")
+            raise LeaseLostError(f"Worker {self.worker_id} lost lease on job {job_id}")
 
     async def _mark_completed(self, db: AsyncSession, job_id: str, roadmap_id: str) -> None:
         now = datetime.now(timezone.utc)
         stmt = (
             update(RoadmapGenerationJob)
-            .where(RoadmapGenerationJob.id == job_id)
+            .where(
+                RoadmapGenerationJob.id == job_id,
+                RoadmapGenerationJob.worker_id == self.worker_id,
+                RoadmapGenerationJob.status == "RUNNING",
+                RoadmapGenerationJob.lease_expires_at > now,
+            )
             .values(
                 status="COMPLETED",
                 stage="FINALIZING",
@@ -430,9 +612,12 @@ class RoadmapJobWorker:
                 error_message=None,
                 updated_at=now,
             )
+            .execution_options(synchronize_session=False)
         )
-        await db.execute(stmt)
+        res = await db.execute(stmt)
         await db.commit()
+        if (res.rowcount or 0) == 0:
+            raise LeaseLostError(f"Worker {self.worker_id} lost lease before _mark_completed on job {job_id}")
 
     async def _mark_failed(
         self,
@@ -445,7 +630,12 @@ class RoadmapJobWorker:
         now = datetime.now(timezone.utc)
         stmt = (
             update(RoadmapGenerationJob)
-            .where(RoadmapGenerationJob.id == job_id)
+            .where(
+                RoadmapGenerationJob.id == job_id,
+                RoadmapGenerationJob.worker_id == self.worker_id,
+                RoadmapGenerationJob.status == "RUNNING",
+                RoadmapGenerationJob.lease_expires_at > now,
+            )
             .values(
                 status="FAILED",
                 error_code=error_code[:64],
@@ -455,9 +645,12 @@ class RoadmapJobWorker:
                 lease_expires_at=None,
                 updated_at=now,
             )
+            .execution_options(synchronize_session=False)
         )
-        await db.execute(stmt)
+        res = await db.execute(stmt)
         await db.commit()
+        if (res.rowcount or 0) == 0:
+            logger.warning("Worker %s skipped _mark_failed on job %s: lease no longer owned", self.worker_id, job_id)
 
 
 # Global worker singleton used by FastAPI lifespan and API notification

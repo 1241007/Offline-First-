@@ -85,7 +85,18 @@ async def start_personalized_assessment(
     """
     target_domain = (payload.domain if payload and payload.domain else domain) or "Python"
     service = PersonalizedRoadmapService(db)
-    return await service.start_assessment_session(user_id=current_user_id, domain=target_domain)
+    return await service.start_assessment_session(
+        user_id=current_user_id,
+        domain=target_domain,
+        app_mode=payload.app_mode if payload else None,
+        education_mode=payload.education_mode if payload else None,
+        board=payload.board if payload else None,
+        class_grade=payload.class_grade if payload else None,
+        subject=payload.subject if payload else None,
+        goal=payload.goal if payload else None,
+        level=payload.level if payload else None,
+        weekly_hours=payload.weekly_hours if payload else None,
+    )
 
 
 @router.get(

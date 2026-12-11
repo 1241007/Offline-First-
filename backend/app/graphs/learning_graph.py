@@ -15,7 +15,7 @@ from app.graphs.state import (
     resolve_recursion_limit,
 )
 from app.observability.redaction import redact_secrets
-from app.services.curriculum_composer import CurriculumComposer
+from app.services.curriculum_composer import CurriculumComposer, normalize_curriculum_domain
 from app.services.learner_context_assembler import LearnerContextAssembler
 from app.services.openrouter_service import openrouter_service
 from app.services.roadmap_graph_validator import RoadmapGraphValidator
@@ -90,14 +90,15 @@ async def compose_roadmap_node(
 
     checkpoint_data = state.get("checkpoint_data") or {}
     on_checkpoint = cfg.get("on_checkpoint")
+    norm_domain = normalize_curriculum_domain(state.get("domain") or "Python")
     try:
         roadmap = await composer._compose_ai_candidate(
-            domain=state.get("domain") or "Python",
+            domain=norm_domain,
             goal=state.get("goal") or "",
             starting_level=state.get("starting_level") or "Beginner",
             weekly_hours=float(state.get("weekly_hours") or 6.0),
             scope=state.get("scope")
-            or classify_objective_scope(state.get("domain") or "Python", state.get("goal") or ""),
+            or classify_objective_scope(norm_domain, state.get("goal") or ""),
             learner_context=state.get("learner_context") or {},
             collected_profile=state.get("collected_profile") or {},
             mastered_skills=list(state.get("mastered_skills") or []),
@@ -174,8 +175,9 @@ async def fallback_compose_node(
             "Composing curriculum from verified domain modules...",
         )
 
+    norm_domain = normalize_curriculum_domain(state.get("domain") or "Python")
     roadmap = await composer.compose_context_aware_fallback(
-        domain=state.get("domain") or "Python",
+        domain=norm_domain,
         goal=state.get("goal") or "",
         starting_level=state.get("starting_level") or "Beginner",
         weekly_hours=float(state.get("weekly_hours") or 6.0),
@@ -184,7 +186,21 @@ async def fallback_compose_node(
         mastered_skills=list(state.get("mastered_skills") or []),
         weak_skills=list(state.get("weak_skills") or []),
     )
-    verdict = composer.validator.evaluate_publishability(roadmap)
+    collected_profile = state.get("collected_profile") or {}
+    edu_ctx = collected_profile.get("education_context") or {}
+    edu_mode = (
+        edu_ctx.get("app_mode")
+        or edu_ctx.get("education_mode")
+        or collected_profile.get("app_mode")
+        or collected_profile.get("education_mode")
+        or (state.get("learner_context") or {}).get("education_mode")
+        or "general"
+    ).lower()
+    is_student_mode = edu_mode in ("student", "school")
+    verdict = composer.validator.evaluate_publishability(
+        roadmap,
+        enforce_coverage_gate=not is_student_mode,
+    )
     return {
         "roadmap_struct": roadmap,
         "publishable": bool(verdict.get("publishable")),

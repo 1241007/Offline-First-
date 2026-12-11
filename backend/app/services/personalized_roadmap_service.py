@@ -1,5 +1,6 @@
 """Personalized Roadmap Assessment, Durable Job Orchestration & Learning Service for EduNova 2.0"""
 
+import copy
 import json
 import logging
 import os
@@ -67,11 +68,83 @@ def _strip_private_assessment_fields(value: Any) -> Any:
         return {
             key: _strip_private_assessment_fields(item)
             for key, item in value.items()
-            if key not in {"correct_index", "explanation"}
+            if key not in {"correct_index", "explanation", "learner_context_cache"}
         }
     if isinstance(value, list):
         return [_strip_private_assessment_fields(item) for item in value]
     return value
+
+
+def normalize_domain_name(domain: Optional[str]) -> str:
+    raw = (domain or "Python").strip()
+    if not raw:
+        return "Python"
+    if re.sub(r"[\s_-]+", "", raw.lower()) == "langraph":
+        return "LangGraph"
+    if re.sub(r"[\s_-]+", "", raw.lower()) == "langgraph":
+        return "LangGraph"
+    return raw
+
+
+def normalize_class_grade(raw_grade: Optional[str]) -> Optional[str]:
+    if not raw_grade:
+        return None
+    s = str(raw_grade).strip()
+    m = re.search(r"\b(9|10|11|12)\b", s)
+    if m:
+        return m.group(1)
+    # Return cleaned string so unsupported grades like "8" or "13" are preserved for explicit rejection
+    return s
+
+
+def resolve_authoritative_education_context(
+    learner_context: Dict[str, Any],
+    app_mode: Optional[str] = None,
+    education_mode: Optional[str] = None,
+    board: Optional[str] = None,
+    class_grade: Optional[str] = None,
+    subject: Optional[str] = None,
+    domain: Optional[str] = None,
+) -> Dict[str, Optional[str]]:
+    """
+    Derives authoritative (app_mode, education_mode, board, class_grade, subject)
+    from UserProfile (via learner_context) + validated assessment inputs.
+    """
+    raw_mode = (app_mode or education_mode or learner_context.get("education_mode") or "general").strip().lower()
+    if raw_mode in ("student", "school"):
+        resolved_app_mode = "student"
+        resolved_edu_mode = "school"
+    elif raw_mode == "general":
+        resolved_app_mode = "general"
+        resolved_edu_mode = "general"
+    else:
+        raise ValueError(f"Unsupported education/app mode: '{raw_mode}'. Expected 'student', 'school', or 'general'.")
+
+    if resolved_app_mode == "student":
+        resolved_board = (board or learner_context.get("board") or "CBSE").strip().upper()
+        resolved_grade = normalize_class_grade(class_grade or learner_context.get("class_grade"))
+        resolved_subject = (
+            subject
+            or learner_context.get("subject")
+            or (domain if domain and domain.strip().lower() not in ("python", "general") else None)
+        )
+        if resolved_subject:
+            resolved_subject = resolved_subject.strip()
+        return {
+            "app_mode": resolved_app_mode,
+            "education_mode": resolved_edu_mode,
+            "board": resolved_board,
+            "class_grade": resolved_grade,
+            "subject": resolved_subject,
+        }
+
+    return {
+        "app_mode": "general",
+        "education_mode": "general",
+        "board": None,
+        "class_grade": None,
+        "subject": subject.strip() if isinstance(subject, str) and subject.strip() else None,
+    }
 
 
 # State machine step identifiers (retained for backward compatibility)
@@ -418,10 +491,31 @@ class PersonalizedRoadmapService:
         return await run_learning_graph(initial_state, config=config)
 
     async def start_assessment_session(
-        self, user_id: str, domain: str = "Python"
+        self,
+        user_id: str,
+        domain: str = "Python",
+        app_mode: Optional[str] = None,
+        education_mode: Optional[str] = None,
+        board: Optional[str] = None,
+        class_grade: Optional[str] = None,
+        subject: Optional[str] = None,
+        goal: Optional[str] = None,
+        level: Optional[str] = None,
+        weekly_hours: Optional[float] = None,
     ) -> AssessmentSessionResponse:
-        target_domain = (domain or "Python").strip()
+        target_domain = normalize_domain_name(domain)
         context = await self.context_assembler.assemble_context(user_id=user_id, target_domain=target_domain)
+        edu_ctx = resolve_authoritative_education_context(
+            learner_context=context,
+            app_mode=app_mode,
+            education_mode=education_mode,
+            board=board,
+            class_grade=class_grade,
+            subject=subject,
+            domain=target_domain,
+        )
+        if edu_ctx["app_mode"] == "student" and edu_ctx["subject"] and target_domain.lower() == "python":
+            target_domain = edu_ctx["subject"]
 
         # Ensure user FK row exists for dev/test scenarios
         from app.models.user import User
@@ -439,6 +533,12 @@ class PersonalizedRoadmapService:
 
         initial_profile = {
             "domain": target_domain,
+            "app_mode": edu_ctx["app_mode"],
+            "education_mode": edu_ctx["education_mode"],
+            "board": edu_ctx["board"],
+            "class_grade": edu_ctx["class_grade"],
+            "subject": edu_ctx["subject"],
+            "learner_context_cache": copy.deepcopy(context),
             "verified_evidence": [r["description"] for r in context["verified_records"]],
             "self_reported_information": [],
             "self_reported_skills": context.get("self_reported_skills", []),
@@ -450,8 +550,7 @@ class PersonalizedRoadmapService:
             "skill_gaps": [],
             "verified_mastery": [],
             "skill_gap_breakdown": [],
-            "education_mode": context["education_mode"],
-            "stated_level": context["stated_level"],
+            "stated_level": level or context["stated_level"],
             "interests": context["interests"],
             "memories": context["memories"],
             "existing_languages": [],
@@ -485,11 +584,22 @@ class PersonalizedRoadmapService:
             user_id=user_id,
             state="COLLECTING_GOALS",
             domain=target_domain,
+            goal=goal,
             collected_profile=initial_profile,
             messages=initial_messages,
             pending_quiz=None,
         )
+        session.app_mode = edu_ctx["app_mode"]
+        session.education_mode = edu_ctx["education_mode"]
+        session.board = edu_ctx["board"]
+        session.class_grade = edu_ctx["class_grade"]
+        session.subject = edu_ctx["subject"]
+        if level:
+            session.target_level = level
+        if weekly_hours is not None:
+            session.weekly_hours = float(weekly_hours)
         await self.db.commit()
+        await self.db.refresh(session)
 
         return self._format_session_response(session, completeness=20)
 
@@ -541,8 +651,11 @@ class PersonalizedRoadmapService:
             ):
                 return self._format_session_response(session)
 
-        domain = getattr(session, "domain", None) or collected.get("domain") or "Python"
-        learner_context = await self.context_assembler.assemble_context(user_id=user_id, target_domain=domain)
+        domain = normalize_domain_name(getattr(session, "domain", None) or collected.get("domain") or "Python")
+        learner_context = collected.get("learner_context_cache")
+        if not isinstance(learner_context, dict) or not learner_context:
+            learner_context = await self.context_assembler.assemble_context(user_id=user_id, target_domain=domain)
+            collected["learner_context_cache"] = copy.deepcopy(learner_context)
 
         quiz_feedback_note = ""
         is_quiz_turn = False
@@ -685,7 +798,7 @@ class PersonalizedRoadmapService:
                         "readiness": readiness,
                         "learner_context": learner_context,
                         "quiz_feedback_note": combined_prefix,
-                        "use_ai": True,
+                        "use_ai": False,
                     },
                     config=build_graph_config(
                         {
@@ -1000,6 +1113,35 @@ class PersonalizedRoadmapService:
                 return await self.retry_generation_job(user_id=user_id, job_id=existing_job.id)
             return await self._format_job_response(existing_job, user_id)
 
+        domain = normalize_domain_name(getattr(session, "domain", None) or (session.collected_profile or {}).get("domain") or "Python")
+        collected_snap = copy.deepcopy(session.collected_profile or {})
+        cached_ctx = collected_snap.pop("learner_context_cache", None)
+        if not isinstance(cached_ctx, dict) or not cached_ctx:
+            cached_ctx = await self.context_assembler.assemble_context(user_id=user_id, target_domain=domain)
+        edu_ctx = resolve_authoritative_education_context(
+            learner_context=cached_ctx,
+            app_mode=getattr(session, "app_mode", None) or collected_snap.get("app_mode"),
+            education_mode=getattr(session, "education_mode", None) or collected_snap.get("education_mode"),
+            board=getattr(session, "board", None) or collected_snap.get("board"),
+            class_grade=getattr(session, "class_grade", None) or collected_snap.get("class_grade"),
+            subject=getattr(session, "subject", None) or collected_snap.get("subject"),
+            domain=domain,
+        )
+        context_snapshot = {
+            "schema_version": 1,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "user_id": user_id,
+            "session_id": session.id,
+            "domain": domain,
+            "goal": session.goal or f"Master {domain}",
+            "target_level": session.target_level or cached_ctx.get("stated_level") or "Beginner",
+            "target_timeline": session.target_timeline,
+            "weekly_hours": float(session.weekly_hours or 6.0),
+            "education_context": edu_ctx,
+            "collected_profile": collected_snap,
+            "learner_context": copy.deepcopy(cached_ctx),
+        }
+
         # If session already has a completed roadmap, create/return completed job idempotently
         if session.roadmap_id:
             completed_job = RoadmapGenerationJob(
@@ -1011,6 +1153,7 @@ class PersonalizedRoadmapService:
                 stage_label="Personalized roadmap ready",
                 progress_pct=100,
                 roadmap_id=session.roadmap_id,
+                context_snapshot=context_snapshot,
             )
             self.db.add(completed_job)
             try:
@@ -1028,6 +1171,7 @@ class PersonalizedRoadmapService:
             stage="ANALYZING_CONTEXT",
             stage_label="Queued for personalized roadmap generation",
             progress_pct=0,
+            context_snapshot=context_snapshot,
         )
         self.db.add(new_job)
         try:
@@ -1853,6 +1997,11 @@ class PersonalizedRoadmapService:
             id=session.id,
             state=session.state,
             domain=domain,
+            appMode=getattr(session, "app_mode", None) or collected.get("app_mode"),
+            educationMode=getattr(session, "education_mode", None) or collected.get("education_mode"),
+            board=getattr(session, "board", None) or collected.get("board"),
+            classGrade=getattr(session, "class_grade", None) or collected.get("class_grade"),
+            subject=getattr(session, "subject", None) or collected.get("subject"),
             current_step_id=collected.get("current_step_id", "goal"),
             completed_steps=collected.get("completed_step_ids", []),
             goal=session.goal,
@@ -1913,6 +2062,8 @@ class PersonalizedRoadmapService:
             ("fullstack", "Full Stack Developer", ["React + FastAPI Full Stack", "TypeScript + Node.js Full Stack", "Next.js & PostgreSQL"]),
             ("backend", "Backend Developer", ["Python & FastAPI Backend", "Java & Spring Boot Backend", "Distributed Systems & APIs"]),
             ("ai engineer", "AI Engineer", ["LLM Applications & RAG", "Agents & Evaluation", "Fine-Tuning & Inference"]),
+            ("langraph", "LangGraph", ["LangGraph StateGraph & Reducers", "Checkpointing & Persistence", "Multi-Agent & Subgraphs"]),
+            ("langgraph", "LangGraph", ["LangGraph StateGraph & Reducers", "Checkpointing & Persistence", "Multi-Agent & Subgraphs"]),
             ("data scien", "Data Scientist", ["Statistical Modeling & A/B Testing", "Pandas, SQL & ML", "Applied Forecasting"]),
             ("machine learning", "Machine Learning Engineer", ["Classical ML & Scikit-learn", "Deep Learning with PyTorch", "MLOps & Model Serving"]),
             ("ml", "Machine Learning Engineer", ["Classical ML & Scikit-learn", "Deep Learning with PyTorch", "MLOps & Model Serving"]),
