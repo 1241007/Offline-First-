@@ -2,6 +2,8 @@ import asyncio
 import logging
 import re
 import time
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
@@ -29,6 +31,49 @@ from app.core.curriculum_manifest import curriculum_manifest_registry, canonical
 from app.services.embedding_service import embedding_service, EmbeddingConfigurationError
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ClientEmbeddingPayload:
+    """Immutable request-scoped container for client-computed E5 query embeddings."""
+
+    query_embedding: Tuple[float, ...]
+    embedding_query: str
+    embedding_model_id: str
+    embedding_version: str
+
+    def __repr__(self) -> str:
+        return (
+            f"ClientEmbeddingPayload(dim={len(self.query_embedding)}, "
+            f"model_id={self.embedding_model_id!r}, version={self.embedding_version!r})"
+        )
+
+
+_client_embedding_ctx: ContextVar[Optional[ClientEmbeddingPayload]] = ContextVar(
+    "_client_embedding_ctx", default=None
+)
+
+
+def build_client_embedding_payload(
+    query_embedding: Optional[List[float]],
+    embedding_query: Optional[str],
+    embedding_model_id: Optional[str],
+    embedding_version: Optional[str],
+) -> Optional[ClientEmbeddingPayload]:
+    """Construct an immutable ClientEmbeddingPayload when all 4 paired fields are present."""
+    if (
+        query_embedding is None
+        or embedding_query is None
+        or embedding_model_id is None
+        or embedding_version is None
+    ):
+        return None
+    return ClientEmbeddingPayload(
+        query_embedding=tuple(float(v) for v in query_embedding),
+        embedding_query=embedding_query,
+        embedding_model_id=embedding_model_id,
+        embedding_version=embedding_version,
+    )
 
 # Constants for RRF and evidence assessment
 RRF_K = 60
@@ -277,24 +322,6 @@ class SupabaseRetrievalService:
                     context,
                 )
 
-        # Check embedding service credentials
-        if not embedding_service.is_configured:
-            err_msg = (
-                "Embedding service is not configured: Local E5 model is initializing or downloading weights. Please retry in a moment."
-                if embedding_service.provider in ["local_e5", "onnx", "local"]
-                else "Embedding service is not configured with authorized credentials. Online retrieval requires EMBEDDING_API_KEY."
-            )
-            return self._finalize_retrieve_response(
-                RetrieveResponse(
-                    chunks=[],
-                    evidence_outcome=EvidenceOutcome.RETRIEVAL_ERROR,
-                    query_used=query,
-                    search_time_ms=(time.perf_counter() - start_time) * 1000,
-                    error_detail=err_msg
-                ),
-                context,
-            )
-
         try:
             # Enforce overall retrieval deadline
             resp = await asyncio.wait_for(
@@ -344,15 +371,37 @@ class SupabaseRetrievalService:
         top_k: int,
         start_time: float
     ) -> RetrieveResponse:
-        """Internal retrieval worker querying embedding and database."""
-        # 1. Generate query embedding with consistent provider, fallback to degraded keyword if unavailable
-        query_embedding = None
-        is_degraded_keyword = False
-        try:
-            query_embedding = await embedding_service.embed_query(query)
-        except Exception as emb_exc:
-            logger.warning(f"Embedding generation failed: {emb_exc}. Degrading to keyword-only retrieval.")
-            is_degraded_keyword = True
+        """Internal retrieval worker reading request-scoped client embedding from ContextVar."""
+        client_payload = _client_embedding_ctx.get()
+        query_embedding: Optional[List[float]] = None
+        is_degraded_keyword = True
+        embedding_meta: Dict[str, Any] = {"embedding_source": "none"}
+
+        if (
+            context.app_mode == AppMode.STUDENT
+            and client_payload is not None
+            and client_payload.embedding_query == query
+        ):
+            query_embedding = list(client_payload.query_embedding)
+            is_degraded_keyword = False
+            embedding_meta = {
+                "embedding_source": "client",
+                "embedding_model_id": client_payload.embedding_model_id,
+                "embedding_version": client_payload.embedding_version,
+                "embedding_dim": len(query_embedding),
+            }
+        elif client_payload is not None:
+            logger.info(
+                "Client embedding bypassed (query_mismatch=%s, app_mode=%s); using keyword-only retrieval.",
+                client_payload.embedding_query != query,
+                context.app_mode.value,
+            )
+            embedding_meta = {
+                "embedding_source": "bypassed_query_mismatch",
+                "embedding_model_id": client_payload.embedding_model_id,
+                "embedding_version": client_payload.embedding_version,
+                "embedding_dim": len(client_payload.query_embedding),
+            }
 
         if not self.db:
             return RetrieveResponse(
@@ -488,6 +537,7 @@ class SupabaseRetrievalService:
                 "board": norm_board,
                 "class_grade": norm_class,
                 "subject": norm_subject,
+                **embedding_meta,
             },
         ) as sql_run:
             result = await self.db.execute(text(sql), params)

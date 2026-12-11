@@ -186,7 +186,7 @@ async def stream_message(
         raise HTTPException(status_code=400, detail="Invalid explanation_mode")
 
     service = ChatService(db)
-    stream_generator = service.stream_message(
+    prep = await service.prepare_stream_generation(
         conversation_id=conversation_id,
         user_id=user_id,
         content=request.content.strip(),
@@ -199,7 +199,12 @@ async def stream_message(
         subject=request.subject,
         language=request.language,
         selected_chapter=request.selected_chapter,
+        query_embedding=request.query_embedding,
+        embedding_query=request.embedding_query,
+        embedding_model_id=request.embedding_model_id,
+        embedding_version=request.embedding_version,
     )
+    stream_generator = service.stream_prepared_generation(prep)
 
     return StreamingResponse(
         stream_generator,
@@ -209,6 +214,22 @@ async def stream_message(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.post("/conversations/{conversation_id}/generations/{client_message_id}/stop", response_model=dict)
+async def stop_generation(
+    conversation_id: str,
+    client_message_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Durably request cancellation of an active SSE generation across any instance."""
+    service = ChatService(db)
+    return await service.request_generation_stop(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        client_message_id=client_message_id,
     )
 
 

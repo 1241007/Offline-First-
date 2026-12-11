@@ -9,7 +9,11 @@ from app.observability.langsmith_config import build_trace_metadata
 from app.observability.tracing import safe_trace, safe_update_run
 from app.repositories.profile_repository import ProfileRepository
 from app.schemas.rag import RetrieveRequest, RetrieveResponse
-from app.services.supabase_retrieval_service import SupabaseRetrievalService
+from app.services.supabase_retrieval_service import (
+    SupabaseRetrievalService,
+    _client_embedding_ctx,
+    build_client_embedding_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +80,21 @@ async def retrieve_chunks(
                 request.context.language = profile.preferred_language
 
         service = SupabaseRetrievalService(db)
-        resp = await service.retrieve(
-            query=cleaned_query,
-            context=request.context,
-            top_k=request.top_k,
+        embedding_payload = build_client_embedding_payload(
+            request.query_embedding,
+            request.embedding_query,
+            request.embedding_model_id,
+            request.embedding_version,
         )
+        token = _client_embedding_ctx.set(embedding_payload)
+        try:
+            resp = await service.retrieve(
+                query=cleaned_query,
+                context=request.context,
+                top_k=request.top_k,
+            )
+        finally:
+            _client_embedding_ctx.reset(token)
         safe_update_run(
             root_run,
             outputs=resp,

@@ -1,5 +1,6 @@
 from .conversation import Conversation
 from .message import Message
+from .chat_generation_request import ChatGenerationRequest
 from .course import CourseCategory, Course, CourseModule, Lesson, UserSavedCourse
 from .roadmap import Roadmap, RoadmapItem, UserSavedRoadmap
 from .roadmap_assessment import RoadmapAssessmentSession
@@ -13,6 +14,7 @@ from .syllabus import SyllabusDocument, SyllabusChunk
 __all__ = [
     "Conversation",
     "Message",
+    "ChatGenerationRequest",
     "CourseCategory",
     "Course",
     "CourseModule",

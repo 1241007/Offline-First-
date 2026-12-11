@@ -1,6 +1,8 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from datetime import datetime
 from typing import Optional, List
+
+from app.schemas.rag import validate_client_embedding_fields
 
 
 class ConversationCreateResponse(BaseModel):
@@ -76,7 +78,7 @@ class SendMessageResponse(BaseModel):
 class StreamMessageRequest(BaseModel):
     content: str
     explanation_mode: str = "general"
-    client_message_id: Optional[str] = None
+    client_message_id: str = Field(..., min_length=1, max_length=128)
     parent_id: Optional[str] = None
     app_mode: Optional[str] = None
     board: Optional[str] = None
@@ -84,6 +86,28 @@ class StreamMessageRequest(BaseModel):
     subject: Optional[str] = None
     language: Optional[str] = "en"
     selected_chapter: Optional[str] = None
+    query_embedding: Optional[List[float]] = None
+    embedding_query: Optional[str] = None
+    embedding_model_id: Optional[str] = None
+    embedding_version: Optional[str] = None
+
+    @field_validator("client_message_id")
+    @classmethod
+    def _validate_client_message_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("client_message_id cannot be blank.")
+        return stripped
+
+    @model_validator(mode="after")
+    def _validate_embeddings(self) -> "StreamMessageRequest":
+        validate_client_embedding_fields(
+            self.query_embedding,
+            self.embedding_query,
+            self.embedding_model_id,
+            self.embedding_version,
+        )
+        return self
 
 
 class UpdateConversationRequest(BaseModel):

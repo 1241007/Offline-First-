@@ -1,9 +1,69 @@
 """RAG schemas for EduNova."""
 
+import math
 from datetime import datetime
 from enum import Enum
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+
+EXPECTED_EMBEDDING_DIM = 384
+EXPECTED_EMBEDDING_MODEL_ID = "intfloat/multilingual-e5-small"
+EXPECTED_EMBEDDING_VERSION = "1.0"
+EMBEDDING_MIN_L2_NORM = 0.9
+EMBEDDING_MAX_L2_NORM = 1.1
+
+
+def validate_client_embedding_fields(
+    query_embedding: Optional[List[float]],
+    embedding_query: Optional[str],
+    embedding_model_id: Optional[str],
+    embedding_version: Optional[str],
+) -> None:
+    """
+    Validate paired client-side embedding fields (all-or-none).
+    Never includes raw vector floats or norms in raised error messages.
+    """
+    fields = (query_embedding, embedding_query, embedding_model_id, embedding_version)
+    present_count = sum(1 for item in fields if item is not None)
+    if present_count == 0:
+        return
+    if present_count != 4:
+        raise ValueError(
+            "query_embedding, embedding_query, embedding_model_id, and embedding_version "
+            "must all be provided together or all omitted."
+        )
+
+    if not isinstance(embedding_query, str) or not embedding_query.strip():
+        raise ValueError("embedding_query must be a non-empty string.")
+    if embedding_model_id != EXPECTED_EMBEDDING_MODEL_ID:
+        raise ValueError(
+            f"embedding_model_id must be '{EXPECTED_EMBEDDING_MODEL_ID}'."
+        )
+    if embedding_version != EXPECTED_EMBEDDING_VERSION:
+        raise ValueError(
+            f"embedding_version must be '{EXPECTED_EMBEDDING_VERSION}'."
+        )
+
+    if not isinstance(query_embedding, list) or len(query_embedding) != EXPECTED_EMBEDDING_DIM:
+        raise ValueError(
+            f"query_embedding must be a list of exactly {EXPECTED_EMBEDDING_DIM} finite floats."
+        )
+
+    sq_sum = 0.0
+    for val in query_embedding:
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+            raise ValueError(
+                "query_embedding must contain only finite floating-point numbers."
+            )
+        fval = float(val)
+        sq_sum += fval * fval
+
+    l2_norm = math.sqrt(sq_sum)
+    if not (EMBEDDING_MIN_L2_NORM <= l2_norm <= EMBEDDING_MAX_L2_NORM):
+        raise ValueError(
+            f"query_embedding L2 norm must be within [{EMBEDDING_MIN_L2_NORM}, {EMBEDDING_MAX_L2_NORM}]."
+        )
 
 
 class RouteDecision(str, Enum):
@@ -53,6 +113,20 @@ class RetrieveRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=1000)
     context: RAGRequestContext = Field(default_factory=RAGRequestContext)
     top_k: int = Field(default=5, ge=1, le=20)
+    query_embedding: Optional[List[float]] = None
+    embedding_query: Optional[str] = None
+    embedding_model_id: Optional[str] = None
+    embedding_version: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _validate_embeddings(self) -> "RetrieveRequest":
+        validate_client_embedding_fields(
+            self.query_embedding,
+            self.embedding_query,
+            self.embedding_model_id,
+            self.embedding_version,
+        )
+        return self
 
 
 class ChunkResult(BaseModel):
