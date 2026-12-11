@@ -59,6 +59,9 @@ class CurriculumCoverageEvaluator:
         nodes: List[Dict[str, Any]] = list(roadmap_dict.get("nodes") or [])
         edges: List[Dict[str, Any]] = list(roadmap_dict.get("edges") or [])
         scope = classify_objective_scope(domain, goal)
+        combined_text = f"{domain} {goal}".lower()
+        if roadmap_dict.get("scope") == "focused_skill" and not any(k in combined_text for k in BROAD_CAREER_KEYWORDS):
+            scope = "focused_skill"
 
         counts = {
             "topic": 0,

@@ -645,3 +645,30 @@ async def test_cross_instance_stop_and_cancellation_aware_reclaim(
     ).scalar_one()
     assert refreshed.status == "CANCELLED"
     assert refreshed.attempt_count == 1
+
+
+@pytest.mark.asyncio
+async def test_class_12_science_expands_to_physics_chemistry_biology():
+    captured_sql: list[str] = []
+    mock_db = AsyncMock()
+
+    async def _fake_execute(stmt, params=None):
+        sql_str = str(stmt)
+        captured_sql.append(sql_str)
+        res = MagicMock()
+        if "SELECT 1 FROM syllabus_chunks" in sql_str:
+            res.fetchall.return_value = [(1,)]
+        else:
+            res.fetchall.return_value = []
+        return res
+
+    mock_db.execute.side_effect = _fake_execute
+    svc = SupabaseRetrievalService(db=mock_db)
+    ctx = RAGRequestContext(
+        app_mode=AppMode.STUDENT,
+        board="CBSE",
+        class_grade="12",
+        subject="Science",
+    )
+    await svc.retrieve("tell me about entropy", ctx, top_k=5)
+    assert any("IN ('Physics', 'Chemistry', 'Biology')" in s for s in captured_sql)

@@ -451,3 +451,36 @@ async def test_worker_a_vs_worker_b_fencing_creates_exactly_one_roadmap(isolated
         assert final_sess.state == "COMPLETED"
         assert final_sess.roadmap_id == final_job.roadmap_id
         assert roadmap_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "domain,goal,expected_keywords",
+    [
+        ("Fast Api", "Job-ready Fast Api developer", ["Pydantic v2", "Async SQLAlchemy"]),
+        ("Go Language", "Prepare for Go Language technical interviews", ["Goroutines", "net/http"]),
+    ],
+)
+async def test_focused_domain_blueprints_are_personalized_and_publishable(domain: str, goal: str, expected_keywords: list[str]):
+    composer = CurriculumComposer()
+    with patch.object(
+        composer.resource_service,
+        "verify_url_live",
+        new=AsyncMock(return_value={"verification_status": "cached_verified", "is_live_verified": False, "verified_at": None, "relevance_score": 0.9}),
+    ):
+        roadmap = await composer.compose_context_aware_fallback(
+            domain=domain,
+            goal=goal,
+            starting_level="Beginner",
+            weekly_hours=5.0,
+            learner_context={"education_mode": "general"},
+            collected_profile={},
+            mastered_skills=[],
+            weak_skills=[],
+        )
+    titles = [n["title"] for n in roadmap["nodes"]]
+    assert not any("Core Concepts & Mental Model" in t for t in titles)
+    for kw in expected_keywords:
+        assert any(kw in t for t in titles), f"Expected {kw!r} in {titles}"
+    verdict = composer.validator.evaluate_publishability(roadmap)
+    assert verdict["publishable"] is True, verdict["errors"]

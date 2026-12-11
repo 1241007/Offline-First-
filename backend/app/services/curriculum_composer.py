@@ -952,9 +952,187 @@ def _build_focused_skill_blueprint(domain: str, goal: str) -> Optional[Dict[str,
     if "langgraph" in combined or "langraph" in combined:
         return _build_langgraph_blueprint(goal)
 
+    # Rich domain-specific branching DAG blueprints instead of generic placeholder blocks
+    domain_specs: Optional[Tuple[str, str, str, str, List[Tuple[str, str, str, str, str, str, str, float, Optional[str]]]]] = None
+    # Each spec: (id, title, phase_id, domain_tag, desc, ntype, diff, hours, parent_id)
+    if any(k in combined for k in ("fastapi", "fast api")):
+        domain_specs = (
+            "1. FastAPI Foundations, Routing & Type Validation",
+            "2. Async Persistence, Auth & DI",
+            "3. Streaming, Testing & Production",
+            f"Build, test, and deploy a production async FastAPI service for '{goal or domain}'.",
+            [
+                ("fa_pydantic", "Python Type Hints & Pydantic v2 Schemas", "p1", "Validation", "Define strict request/response models, custom validators, and serialization in Pydantic v2.", "topic", "beginner", 3.0, None),
+                ("fa_routing", "APIRouter Architecture, Path/Query Params & Status Codes", "p1", "Routing", "Structure modular routers, OpenAPI metadata, and HTTPException error contracts.", "topic", "beginner", 3.0, None),
+                ("fa_di", "Depends() Dependency Injection & Lifespan Hooks", "p2", "Architecture", "Compose request-scoped DB/auth dependencies and startup/shutdown lifespan resources.", "topic", "intermediate", 3.5, None),
+                ("fa_db", "Async SQLAlchemy 2.0, asyncpg & Alembic Migrations", "p2", "Persistence", "Build non-blocking repository layers with session management and schema migrations.", "topic", "intermediate", 4.5, None),
+                ("fa_auth", "OAuth2/JWT Authentication & Role-Based Access Control", "p2", "Security", "Implement bearer token verification, password hashing, and route-level authorization.", "topic", "intermediate", 4.0, None),
+                ("fa_sse", "Background Tasks, SSE Streaming & Rate Limiting", "p3", "Streaming", "Stream real-time Server-Sent Events cleanly without blocking the ASGI event loop.", "topic", "advanced", 4.0, None),
+                ("fa_test", "Async Integration Testing with pytest & httpx.AsyncClient", "p3", "Testing", "Test FastAPI endpoints with dependency overrides, fixtures, and database rollback isolation.", "topic", "intermediate", 3.5, None),
+            ],
+        )
+    elif any(k in combined for k in ("golang", "go language", " go ", "go ")) and ("google" not in combined and "django" not in combined and "mongo" not in combined):
+        domain_specs = (
+            "1. Go Language Core & Memory Model",
+            "2. Idiomatic Concurrency & Networking",
+            "3. Testing, Profiling & Production Go",
+            f"Design, benchmark, and test a concurrent Go service for '{goal or domain}'.",
+            [
+                ("go_types", "Go Types, Slices, Maps, Structs & Value Semantics", "p1", "Foundations", "Understand slice backing arrays, map internals, pointers vs. values, and memory layout.", "topic", "beginner", 3.5, None),
+                ("go_iface", "Interfaces, Method Sets, Embedding & Error Wrapping", "p1", "Abstractions", "Design small implicit interfaces and handle errors cleanly with errors.Is and errors.As.", "topic", "beginner", 3.5, None),
+                ("go_goroutines", "Goroutines, Buffered/Unbuffered Channels & select", "p2", "Concurrency", "Coordinate concurrent workers, fan-out/fan-in pipelines, and timeouts with select.", "topic", "intermediate", 4.5, None),
+                ("go_sync", "sync.Mutex, WaitGroup, errgroup & Race Detector", "p2", "Concurrency", "Prevent data races, deadlocks, and goroutine leaks using context cancellation and -race.", "topic", "intermediate", 4.0, None),
+                ("go_http", "net/http Servers, Middleware, context.Context & JSON", "p2", "Web & APIs", "Build production HTTP handlers with graceful shutdown, request timeouts, and structured JSON.", "topic", "intermediate", 4.0, None),
+                ("go_test", "Table-Driven Tests, httptest, Fuzzing & pprof Benchmarks", "p3", "Testing", "Write idiomatic Go table tests, micro-benchmarks, and CPU/heap profiles with pprof.", "topic", "advanced", 3.5, None),
+            ],
+        )
+    elif any(k in combined for k in ("react", "typescript", "javascript", "next.js", "nextjs")):
+        domain_specs = (
+            "1. Type-Safe UI & Component Foundations",
+            "2. State Management, Routing & Data Fetching",
+            "3. Performance, Testing & Production Build",
+            f"Build and test a responsive, type-safe frontend application for '{goal or domain}'.",
+            [
+                ("fe_ts", "TypeScript Strict Types, Generics & Discriminated Unions", "p1", "Language", "Model props, API responses, and state machines safely with TypeScript.", "topic", "beginner", 3.5, None),
+                ("fe_comp", "React Component Composition, Hooks & Lifecycle", "p1", "UI Core", "Build reusable accessible components using useState, useEffect, and custom hooks.", "topic", "beginner", 4.0, None),
+                ("fe_state", "Server Cache (TanStack Query) vs. Client State", "p2", "State", "Separate server-cached async state from local UI state with optimistic updates.", "topic", "intermediate", 4.0, None),
+                ("fe_forms", "Form Validation, Routing & Protected Views", "p2", "App Flow", "Implement schema-validated forms, nested routes, and auth-guarded navigation.", "topic", "intermediate", 3.5, None),
+                ("fe_perf", "Memoization, Code Splitting & Core Web Vitals", "p3", "Performance", "Eliminate unnecessary re-renders, lazy-load routes, and optimize bundle size.", "topic", "advanced", 3.5, None),
+                ("fe_test", "Component & E2E Testing with Vitest & Playwright", "p3", "Testing", "Verify user flows with Testing Library assertions and Playwright browser tests.", "topic", "intermediate", 3.5, None),
+            ],
+        )
+    elif any(k in combined for k in ("docker", "kubernetes", "k8s")):
+        domain_specs = (
+            "1. Container Foundations, Images & Multi-Stage Builds",
+            "2. Orchestration, Networking & Storage",
+            "3. Observability, Security & Production Rollouts",
+            f"Containerize, orchestrate, and monitor a multi-service workload for '{goal or domain}'.",
+            [
+                ("dk_img", "Linux Namespaces, Dockerfiles & Multi-Stage Builds", "p1", "Containers", "Author minimal deterministic container images with layer caching and non-root users.", "topic", "beginner", 3.5, None),
+                ("dk_net", "Docker Compose, Bridge Networks & Persistent Volumes", "p1", "Local Stack", "Wire multi-container services with healthchecks, env isolation, and volume mounts.", "topic", "beginner", 3.5, None),
+                ("k8s_core", "Pods, Deployments, ReplicaSets & Rolling Updates", "p2", "Orchestration", "Manage stateless workloads with readiness/liveness probes and resource requests/limits.", "topic", "intermediate", 4.5, None),
+                ("k8s_svc", "Services, Ingress, ConfigMaps & Secrets", "p2", "Networking", "Expose services securely via Ingress and separate configuration from container images.", "topic", "intermediate", 4.0, None),
+                ("k8s_obs", "Structured Logs, Prometheus Metrics & Pod Troubleshooting", "p3", "Observability", "Diagnose CrashLoopBackOff, OOMKilled, and DNS issues using kubectl and metrics.", "topic", "advanced", 4.0, None),
+            ],
+        )
+    elif any(k in combined for k in ("sql", "postgres", "mysql", "database", "indexing", "window function")):
+        domain_specs = (
+            "1. Relational Foundations, Modeling & Core SQL",
+            "2. Joins, Window Functions & Query Plans",
+            "3. Indexing, Transactions & Performance Tuning",
+            f"Design, index, and benchmark relational queries for '{goal or domain}'.",
+            [
+                ("db_model", "Normalization, Constraints & Relational Schema Design", "p1", "Modeling", "Design 3NF schemas with foreign keys, unique constraints, and check invariants.", "topic", "beginner", 3.5, None),
+                ("db_agg", "Multi-Table Joins, Subqueries & CTEs", "p1", "Querying", "Write readable INNER/LEFT joins, GROUP BY aggregations, and composable CTEs.", "topic", "beginner", 3.5, None),
+                ("db_win", "Window Functions: ROW_NUMBER, RANK, LAG & Partitioning", "p2", "Analytics", "Solve top-N per group, running totals, and cohort analytics using OVER() clauses.", "topic", "intermediate", 4.0, None),
+                ("db_idx", "B-Tree, GIN, Composite Indexes & EXPLAIN ANALYZE", "p2", "Indexing", "Read execution plans, eliminate sequential scans, and design covering indexes.", "topic", "intermediate", 4.5, None),
+                ("db_tx", "ACID Isolation Levels, Row Locking & Deadlock Prevention", "p3", "Concurrency", "Use SELECT ... FOR UPDATE, optimistic versioning, and short transactions safely.", "topic", "advanced", 4.0, None),
+            ],
+        )
+    elif any(k in combined for k in ("rag", "llm")):
+        domain_specs = (
+            "1. Retrieval Foundations, Embeddings & Chunking",
+            "2. Hybrid Retrieval, Reranking & Grounding",
+            "3. Evaluation, Guardrails & Production Latency",
+            f"Build and evaluate a grounded RAG pipeline for '{goal or domain}'.",
+            [
+                ("rag_chunk", "Document Parsing, Semantic Chunking & Metadata", "p1", "Ingestion", "Split documents with overlap and preserve structural metadata for citation accuracy.", "topic", "beginner", 3.5, None),
+                ("rag_emb", "Dense Embeddings, Cosine Similarity & pgvector/FAISS", "p1", "Vector Search", "Generate normalized embeddings and index vectors with IVFFlat/HNSW.", "topic", "beginner", 4.0, None),
+                ("rag_hyb", "Hybrid Dense + BM25/FTS Search & RRF Fusion", "p2", "Retrieval", "Combine lexical keyword matching with vector search via Reciprocal Rank Fusion.", "topic", "intermediate", 4.5, None),
+                ("rag_ground", "Evidence Gating, Citations & Hallucination Abstention", "p2", "Reliability", "Enforce similarity/corroboration thresholds and abstain cleanly on missing evidence.", "topic", "intermediate", 4.0, None),
+                ("rag_eval", "Retrieval Recall@K, Faithfulness & Latency Benchmarking", "p3", "Evaluation", "Measure p50/p95 retrieval latency and groundedness regressions with eval datasets.", "topic", "advanced", 4.0, None),
+            ],
+        )
+    elif any(k in combined for k in ("dsa", "algorithm")):
+        domain_specs = (
+            "1. Complexity Foundations & Linear Structures",
+            "2. Trees, Graphs & Recursion Patterns",
+            "3. Dynamic Programming & Interview Mastery",
+            f"Solve and analyze timed algorithmic problems for '{goal or domain}'.",
+            [
+                ("dsa_arr", "Big-O Analysis, Two Pointers & Sliding Window", "p1", "Linear", "Master O(n) array/string patterns and space-time trade-offs.", "topic", "beginner", 4.0, None),
+                ("dsa_hash", "Hash Maps, Stacks, Monotonic Queues & Heaps", "p1", "Structures", "Choose optimal lookup and priority-queue structures for streaming problems.", "topic", "beginner", 4.0, None),
+                ("dsa_tree", "Binary Trees, BSTs, Tries & DFS/BFS Traversals", "p2", "Trees", "Implement recursive and iterative tree traversals and LCA/serialization patterns.", "topic", "intermediate", 4.5, None),
+                ("dsa_graph", "Graph Shortest Paths (Dijkstra), Topological Sort & Union-Find", "p2", "Graphs", "Model dependency DAGs, cycle detection, and connected components.", "topic", "intermediate", 5.0, None),
+                ("dsa_dp", "Memoization, Tabulation & State-Transition DP", "p3", "Optimization", "Identify overlapping subproblems across 1D, 2D, and knapsack DP families.", "topic", "advanced", 5.5, None),
+            ],
+        )
+    elif any(k in combined for k in ("kotlin", "android", "compose")):
+        domain_specs = (
+            "1. Kotlin Coroutines, Flow & Architecture Foundations",
+            "2. Jetpack Compose UI & State Hoisting",
+            "3. Offline Storage, Networking & Testing",
+            f"Build and test an offline-first Android feature in Kotlin & Compose for '{goal or domain}'.",
+            [
+                ("an_coro", "Kotlin Coroutines, Dispatchers & StateFlow", "p1", "Async", "Manage structured concurrency in viewModelScope without blocking the main thread.", "topic", "beginner", 3.5, None),
+                ("an_comp", "Jetpack Compose Layouts, State Hoisting & Recomposition", "p1", "UI", "Build responsive Material 3 screens with unidirectional data flow.", "topic", "beginner", 4.0, None),
+                ("an_db", "SQLite/Room Persistence & Offline-First Repositories", "p2", "Storage", "Cache domain state locally and synchronize cleanly with remote APIs.", "topic", "intermediate", 4.5, None),
+                ("an_net", "OkHttp Streaming/SSE & Resilient Error Handling", "p2", "Networking", "Consume SSE streams and handle retries, timeouts, and offline fallback.", "topic", "intermediate", 4.0, None),
+                ("an_test", "JUnit4 ViewModel/Repository Tests & Compose UI Checks", "p3", "Testing", "Verify coroutine state transitions and offline fallback logic deterministically.", "topic", "intermediate", 3.5, None),
+            ],
+        )
+
+    if domain_specs is not None:
+        p1_t, p2_t, p3_t, proj_desc, specs = domain_specs
+        phase_titles = {"p1": p1_t, "p2": p2_t, "p3": p3_t}
+        nodes = []
+        p_node_ids: Dict[str, List[str]] = {"p1": [], "p2": [], "p3": []}
+        order = 1
+        for nid, title, pid, dtag, desc, ntype, diff, hrs, parent_id in specs:
+            nodes.append(
+                _node(
+                    nid, title, pid, phase_titles[pid], dtag, desc,
+                    f"Core building block toward: {goal or domain}.",
+                    ntype, diff, "mandatory", hrs, parent_topic_id=parent_id, order=order,
+                )
+            )
+            p_node_ids[pid].append(nid)
+            order += 1
+
+        # Add branching/parallel edges between phase 1 -> phase 2 -> phase 3
+        edges: List[Dict[str, str]] = []
+        if len(p_node_ids["p1"]) >= 2:
+            edges.append({"fromNodeId": p_node_ids["p1"][0], "toNodeId": p_node_ids["p1"][1], "relationshipType": "prerequisite"})
+            for p2_nid in p_node_ids["p2"]:
+                edges.append({"fromNodeId": p_node_ids["p1"][-1], "toNodeId": p2_nid, "relationshipType": "prerequisite"})
+        else:
+            for p2_nid in p_node_ids["p2"]:
+                edges.append({"fromNodeId": p_node_ids["p1"][0], "toNodeId": p2_nid, "relationshipType": "prerequisite"})
+
+        for p2_nid in p_node_ids["p2"]:
+            edges.append({"fromNodeId": p2_nid, "toNodeId": p_node_ids["p3"][0], "relationshipType": "prerequisite"})
+        for idx in range(len(p_node_ids["p3"]) - 1):
+            edges.append({"fromNodeId": p_node_ids["p3"][idx], "toNodeId": p_node_ids["p3"][idx + 1], "relationshipType": "prerequisite"})
+
+        label = goal.strip() or domain.strip()
+        proj_id = f"{specs[0][0].split('_')[0]}_proj"
+        chk_id = f"{specs[0][0].split('_')[0]}_chk"
+        nodes.append(
+            _node(proj_id, f"Applied Project: {label}", "p3", p3_t, "Project", proj_desc,
+                  f"Proves end-to-end engineering fluency in {label}.", "project", "advanced", "mandatory", 6.0,
+                  deliverables=[f"Working tested codebase for {label}", "Architecture & verification notes"], order=order)
+        )
+        nodes.append(
+            _node(chk_id, f"Mastery Checkpoint: {label}", "p3", p3_t, "Assessment",
+                  f"Verify production readiness in {label} through scenario debugging and code review.",
+                  "Confirms readiness to apply skills independently.", "checkpoint", "advanced", "mandatory", 2.0,
+                  assessment_criteria="Score >= 80% on scenario checks and project rubric", order=order + 1)
+        )
+        p_node_ids["p3"].extend([proj_id, chk_id])
+        edges.append({"fromNodeId": p_node_ids["p3"][-3], "toNodeId": proj_id, "relationshipType": "prerequisite"})
+        edges.append({"fromNodeId": p_node_ids["p3"][-3], "toNodeId": proj_id, "relationshipType": "project_milestone"})
+        edges.append({"fromNodeId": proj_id, "toNodeId": chk_id, "relationshipType": "prerequisite"})
+
+        phases = [
+            {"id": "p1", "title": p1_t, "objective": f"Build strong foundations for {label}", "durationWeeks": 1, "nodeIds": p_node_ids["p1"]},
+            {"id": "p2", "title": p2_t, "objective": f"Master core implementation patterns for {label}", "durationWeeks": 2, "nodeIds": p_node_ids["p2"]},
+            {"id": "p3", "title": p3_t, "objective": f"Test, ship, and verify {label}", "durationWeeks": 2, "nodeIds": p_node_ids["p3"]},
+        ]
+        return {"phases": phases, "nodes": nodes, "edges": edges}
+
     supported_signals = (
         "sql", "postgres", "mysql", "database", "indexing", "window function",
-        "fastapi", "django", "python", "java", "spring", "go", "golang",
+        "fastapi", "fast api", "django", "python", "java", "spring", "go", "golang",
         "kotlin", "android", "compose", "react", "typescript", "javascript",
         "docker", "kubernetes", "redis", "kafka", "testing", "pytest",
         "pytorch", "scikit", "pandas", "rag", "llm", "langgraph", "langraph",
@@ -1570,6 +1748,7 @@ class CurriculumComposer:
 
         return {
             "schemaVersion": "2.0",
+            "scope": scope,
             "isFallback": is_fallback,
             "generationMode": generation_mode,
             "title": title,

@@ -442,8 +442,11 @@ class SupabaseRetrievalService:
             filter_clauses.append("AND sc.class_grade = :class_grade")
             base_params["class_grade"] = norm_class
         if norm_subject:
-            filter_clauses.append("AND sc.subject = :subject")
-            base_params["subject"] = norm_subject
+            if norm_class in ("11", "12") and norm_subject == "Science":
+                filter_clauses.append("AND sc.subject IN ('Physics', 'Chemistry', 'Biology')")
+            else:
+                filter_clauses.append("AND sc.subject = :subject")
+                base_params["subject"] = norm_subject
         dynamic_filters = "\n                      ".join(filter_clauses)
 
         if not is_degraded_keyword and query_embedding is not None:
@@ -732,11 +735,15 @@ class SupabaseRetrievalService:
         norm_board = context.board.strip().upper()
         norm_class = context.class_grade.strip() if context.class_grade else ""
         norm_subject = canonical_subject_name(context.subject) if context.subject else None
-        exclude_clause = (
-            "AND NOT (sc.class_grade = :class_grade AND sc.subject = :subject)"
-            if norm_subject
-            else "AND NOT (sc.class_grade = :class_grade)"
-        )
+        if norm_subject and norm_class in ("11", "12") and norm_subject == "Science":
+            exclude_clause = "AND NOT (sc.class_grade = :class_grade AND sc.subject IN ('Physics', 'Chemistry', 'Biology'))"
+            norm_subject_param = None
+        elif norm_subject:
+            exclude_clause = "AND NOT (sc.class_grade = :class_grade AND sc.subject = :subject)"
+            norm_subject_param = norm_subject
+        else:
+            exclude_clause = "AND NOT (sc.class_grade = :class_grade)"
+            norm_subject_param = None
 
         try:
             if query_embedding is not None:
@@ -806,8 +813,8 @@ class SupabaseRetrievalService:
                     "board": norm_board,
                     "class_grade": norm_class,
                 }
-                if norm_subject:
-                    cross_params["subject"] = norm_subject
+                if norm_subject_param:
+                    cross_params["subject"] = norm_subject_param
             else:
                 cross_sql = f"""
                     SELECT sc.id, sc.content, sc.board, sc.class_grade, sc.subject, sc.chapter, sc.section,
@@ -834,8 +841,8 @@ class SupabaseRetrievalService:
                     "board": norm_board,
                     "class_grade": norm_class,
                 }
-                if norm_subject:
-                    cross_params["subject"] = norm_subject
+                if norm_subject_param:
+                    cross_params["subject"] = norm_subject_param
 
             res = await self.db.execute(text(cross_sql), cross_params)
             rows = res.fetchall()
