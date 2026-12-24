@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import String, Text, Integer, Boolean, DateTime, ForeignKey, CheckConstraint, Index
+from sqlalchemy import String, Text, Integer, Boolean, DateTime, ForeignKey, CheckConstraint, Index, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import JSONB
 from app.core.database import Base
@@ -72,7 +72,7 @@ class Course(Base):
     duration_hours: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     accent_color: Mapped[str] = mapped_column(String(50), nullable=False, default="primary")
     prerequisites: Mapped[list[str]] = mapped_column(
-        JSONB,
+        JSONB().with_variant(JSON, "sqlite"),
         nullable=False,
         default=list
     )

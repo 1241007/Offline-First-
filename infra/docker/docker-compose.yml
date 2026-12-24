@@ -1,0 +1,82 @@
+# Local isolated 4-database PostgreSQL stack for EduNova Phase 1+ verification.
+# Each domain owns an independent PostgreSQL instance, migrator owner role,
+# and non-superuser / NOBYPASSRLS runtime role.
+
+services:
+  auth-db:
+    image: postgres:16-alpine
+    container_name: edunova-auth-db
+    environment:
+      POSTGRES_DB: edunova_auth
+      POSTGRES_USER: edunova_auth_migrator
+      POSTGRES_PASSWORD: ${AUTH_DB_MIGRATOR_PASSWORD:-edunova_auth_migrator_dev}
+    ports:
+      - "5433:5432"
+    volumes:
+      - auth_db_data:/var/lib/postgresql/data
+      - ./init/01_auth.sql:/docker-entrypoint-initdb.d/01_auth.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edunova_auth_migrator -d edunova_auth"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  learning-db:
+    image: postgres:16-alpine
+    container_name: edunova-learning-db
+    environment:
+      POSTGRES_DB: edunova_learning
+      POSTGRES_USER: edunova_learning_migrator
+      POSTGRES_PASSWORD: ${LEARNING_DB_MIGRATOR_PASSWORD:-edunova_learning_migrator_dev}
+    ports:
+      - "5434:5432"
+    volumes:
+      - learning_db_data:/var/lib/postgresql/data
+      - ./init/02_learning.sql:/docker-entrypoint-initdb.d/02_learning.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edunova_learning_migrator -d edunova_learning"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  ai-db:
+    image: pgvector/pgvector:pg16
+    container_name: edunova-ai-db
+    environment:
+      POSTGRES_DB: edunova_ai
+      POSTGRES_USER: edunova_ai_migrator
+      POSTGRES_PASSWORD: ${AI_DB_MIGRATOR_PASSWORD:-edunova_ai_migrator_dev}
+    ports:
+      - "5435:5432"
+    volumes:
+      - ai_db_data:/var/lib/postgresql/data
+      - ./init/03_ai.sql:/docker-entrypoint-initdb.d/03_ai.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edunova_ai_migrator -d edunova_ai"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  roadmap-db:
+    image: postgres:16-alpine
+    container_name: edunova-roadmap-db
+    environment:
+      POSTGRES_DB: edunova_roadmap
+      POSTGRES_USER: edunova_roadmap_migrator
+      POSTGRES_PASSWORD: ${ROADMAP_DB_MIGRATOR_PASSWORD:-edunova_roadmap_migrator_dev}
+    ports:
+      - "5436:5432"
+    volumes:
+      - roadmap_db_data:/var/lib/postgresql/data
+      - ./init/04_roadmap.sql:/docker-entrypoint-initdb.d/04_roadmap.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edunova_roadmap_migrator -d edunova_roadmap"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  auth_db_data:
+  learning_db_data:
+  ai_db_data:
+  roadmap_db_data:

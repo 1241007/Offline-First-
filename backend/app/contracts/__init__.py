@@ -1,0 +1,64 @@
+"""Framework-neutral transport DTOs, event envelopes, and pure utilities shared across domain boundaries.
+
+MUST NOT import SQLAlchemy, FastAPI, httpx, or any domain repository/service/model.
+"""
+
+from .events import (
+    AIGenerationCompletedPayload,
+    AIGenerationFailedPayload,
+    DomainEventEnvelope,
+    EventType,
+    IdentityUserCreatedPayload,
+    IdentityUserDeletedPayload,
+    IdentityUserDisabledPayload,
+    LearnerProfileUpdatedPayload,
+    LearningProgressUpdatedPayload,
+    RoadmapGenerationCompletedPayload,
+)
+from .internal_ai import (
+    AIGenerationAcceptedResponse,
+    AIGenerationRequest,
+    AIGenerationStatus,
+    AIGenerationStatusResponse,
+    MemorySummaryResponse,
+    ResourceDiscoveryRequest,
+    ResourceDiscoveryResponse,
+    TutorTurnRequest,
+    TutorTurnResponse,
+)
+from .internal_learning import (
+    CourseDetailInternalResponse,
+    LearnerContextResponse,
+    LearnerCurriculumContextResponse,
+    LearnerProgressSummaryResponse,
+    ProfileProvisioningPendingResponse,
+)
+from .url_safety import validate_and_pin_public_url
+
+__all__ = [
+    "EventType",
+    "DomainEventEnvelope",
+    "IdentityUserCreatedPayload",
+    "IdentityUserDisabledPayload",
+    "IdentityUserDeletedPayload",
+    "LearnerProfileUpdatedPayload",
+    "LearningProgressUpdatedPayload",
+    "AIGenerationCompletedPayload",
+    "AIGenerationFailedPayload",
+    "RoadmapGenerationCompletedPayload",
+    "ProfileProvisioningPendingResponse",
+    "LearnerCurriculumContextResponse",
+    "LearnerContextResponse",
+    "LearnerProgressSummaryResponse",
+    "CourseDetailInternalResponse",
+    "AIGenerationStatus",
+    "AIGenerationRequest",
+    "AIGenerationAcceptedResponse",
+    "AIGenerationStatusResponse",
+    "TutorTurnRequest",
+    "TutorTurnResponse",
+    "ResourceDiscoveryRequest",
+    "ResourceDiscoveryResponse",
+    "MemorySummaryResponse",
+    "validate_and_pin_public_url",
+]

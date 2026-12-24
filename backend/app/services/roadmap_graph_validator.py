@@ -8,7 +8,7 @@ from typing import Dict, Any, List, Tuple, Set
 
 from app.schemas.personalized_roadmap import PersonalizedRoadmapSchema
 from app.services.curriculum_coverage_evaluator import CurriculumCoverageEvaluator
-from app.services.resource_retrieval_service import validate_and_pin_public_url
+from app.contracts.url_safety import validate_and_pin_public_url
 
 logger = logging.getLogger(__name__)
 

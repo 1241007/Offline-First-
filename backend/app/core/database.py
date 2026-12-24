@@ -23,6 +23,8 @@ class Base(DeclarativeBase):
 
 _engine = None
 _AsyncSessionLocal = None
+_domain_engines: dict[str, object] = {}
+_domain_session_factories: dict[str, async_sessionmaker] = {}
 
 
 def _before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
@@ -78,24 +80,34 @@ def update_database_pool_metrics() -> None:
         logger.debug("Database pool utilization metrics are unsupported", exc_info=True)
 
 
+def build_async_engine(url: str):
+    """Create an AsyncEngine configured for SQLite or PgBouncer/Neon transaction pooling."""
+    if "sqlite" in url:
+        engine = create_async_engine(
+            url,
+            connect_args={"check_same_thread": False},
+        )
+    else:
+        connect_args = {}
+        if settings.db_statement_cache_size >= 0:
+            connect_args["statement_cache_size"] = settings.db_statement_cache_size
+        engine = create_async_engine(
+            url,
+            pool_pre_ping=True,
+            pool_size=settings.db_pool_size,
+            max_overflow=settings.db_max_overflow,
+            connect_args=connect_args,
+        )
+    instrument_database_engine(engine)
+    return engine
+
+
 def get_engine():
     global _engine
     if _engine is None:
-        url = settings.async_database_url
-        if "sqlite" in url:
-            _engine = create_async_engine(
-                url,
-                connect_args={"check_same_thread": False}
-            )
-        else:
-            _engine = create_async_engine(
-                url,
-                pool_pre_ping=True,
-                pool_size=settings.db_pool_size,
-                max_overflow=settings.db_max_overflow,
-            )
-        instrument_database_engine(_engine)
+        _engine = build_async_engine(settings.async_database_url)
     return _engine
+
 
 def get_session_factory():
     global _AsyncSessionLocal
@@ -103,6 +115,42 @@ def get_session_factory():
         _AsyncSessionLocal = async_sessionmaker(get_engine(), expire_on_commit=False)
     return _AsyncSessionLocal
 
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with get_session_factory()() as session:
         yield session
+
+
+def get_domain_engine(domain: str):
+    norm_domain = (domain or "").strip().lower()
+    if norm_domain not in _domain_engines:
+        url = settings.get_domain_database_url(norm_domain)
+        _domain_engines[norm_domain] = build_async_engine(url)
+    return _domain_engines[norm_domain]
+
+
+def get_domain_session_factory(domain: str):
+    norm_domain = (domain or "").strip().lower()
+    if norm_domain not in _domain_session_factories:
+        _domain_session_factories[norm_domain] = async_sessionmaker(
+            get_domain_engine(norm_domain),
+            expire_on_commit=False,
+        )
+    return _domain_session_factories[norm_domain]
+
+
+async def get_domain_db(domain: str) -> AsyncGenerator[AsyncSession, None]:
+    async with get_domain_session_factory(domain)() as session:
+        yield session
+
+
+async def dispose_all_domain_engines() -> None:
+    global _engine, _AsyncSessionLocal
+    for engine in list(_domain_engines.values()):
+        await engine.dispose()
+    _domain_engines.clear()
+    _domain_session_factories.clear()
+    if _engine is not None:
+        await _engine.dispose()
+        _engine = None
+        _AsyncSessionLocal = None

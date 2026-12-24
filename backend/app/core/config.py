@@ -42,8 +42,19 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash"
     chat_context_messages: int = 12
     gemini_max_output_tokens: int = 2048
-    db_pool_size: int = 5
-    db_max_overflow: int = 10
+    db_pool_size: int = 2
+    db_max_overflow: int = 1
+    db_statement_cache_size: int = 0
+    auth_database_url: Optional[str] = None
+    learning_database_url: Optional[str] = None
+    ai_database_url: Optional[str] = None
+    roadmap_database_url: Optional[str] = None
+    direct_database_url: Optional[str] = None
+    auth_direct_database_url: Optional[str] = None
+    learning_direct_database_url: Optional[str] = None
+    ai_direct_database_url: Optional[str] = None
+    roadmap_direct_database_url: Optional[str] = None
+    service_domain: Optional[str] = None
     allow_dev_user_id: bool = False  # DEVELOPMENT ONLY: Allow user_id query parameter
     jwt_secret_key: str  # No default — must be set via environment
     jwt_algorithm: str = "HS256"
@@ -160,9 +171,8 @@ class Settings(BaseSettings):
             )
         return self
 
-    @property
-    def async_database_url(self) -> str:
-        raw_url = self.database_url
+    @staticmethod
+    def _normalize_async_database_url(raw_url: str) -> str:
         if raw_url.startswith("sqlite://") or raw_url.startswith("sqlite+aiosqlite://"):
             if not raw_url.startswith("sqlite+aiosqlite://"):
                 return raw_url.replace("sqlite://", "sqlite+aiosqlite://", 1)
@@ -188,6 +198,39 @@ class Settings(BaseSettings):
             netloc = f"{encoded_userpass}@{hostport}"
 
         return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+    @property
+    def async_database_url(self) -> str:
+        return self._normalize_async_database_url(self.database_url)
+
+    def get_domain_database_url(self, domain: str, *, direct: bool = False) -> str:
+        """Resolve the async database URL for a domain, falling back to database_url."""
+        norm_domain = (domain or "").strip().lower()
+        if direct:
+            direct_map = {
+                "auth": self.auth_direct_database_url,
+                "learning": self.learning_direct_database_url,
+                "ai": self.ai_direct_database_url,
+                "roadmap": self.roadmap_direct_database_url,
+            }
+            candidate = direct_map.get(norm_domain)
+            if candidate and candidate.strip():
+                return self._normalize_async_database_url(candidate.strip())
+
+        pooled_map = {
+            "auth": self.auth_database_url,
+            "learning": self.learning_database_url,
+            "ai": self.ai_database_url,
+            "roadmap": self.roadmap_database_url,
+        }
+        candidate = pooled_map.get(norm_domain)
+        if candidate and candidate.strip():
+            return self._normalize_async_database_url(candidate.strip())
+
+        if direct and self.direct_database_url and self.direct_database_url.strip():
+            return self._normalize_async_database_url(self.direct_database_url.strip())
+
+        return self.async_database_url
 
 
 settings = Settings()
