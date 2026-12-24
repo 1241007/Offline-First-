@@ -21,6 +21,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.core.outbox import make_outbox_inbox_models
+
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 DEFAULT_EMBEDDING_VERSION = "1.0"
 
@@ -268,3 +270,6 @@ class SyllabusChunk(AIBase):
     document: Mapped[Optional["SyllabusDocument"]] = relationship(
         "SyllabusDocument", back_populates="chunks"
     )
+
+
+AIOutboxEvent, AIInboxEvent = make_outbox_inbox_models(AIBase)

@@ -55,7 +55,7 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
 
     # 2. Verify zero cross-domain foreign keys and strict table isolation
     expected_tables = {
-        "auth": {"users", "refresh_tokens", "password_reset_tokens", "alembic_version_auth"},
+        "auth": {"users", "refresh_tokens", "password_reset_tokens", "outbox_events", "inbox_events", "alembic_version_auth"},
         "learning": {
             "user_profiles",
             "course_categories",
@@ -66,6 +66,8 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             "user_course_progress",
             "user_lesson_progress",
             "user_revision_items",
+            "outbox_events",
+            "inbox_events",
             "alembic_version_learning",
         },
         "ai": {
@@ -80,6 +82,8 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             "syllabus_chunks_class_11",
             "syllabus_chunks_class_12",
             "syllabus_chunk_id_registry",
+            "outbox_events",
+            "inbox_events",
             "alembic_version_ai",
         },
         "roadmap": {
@@ -88,10 +92,13 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             "user_saved_roadmaps",
             "roadmap_assessment_sessions",
             "roadmap_generation_jobs",
+            "outbox_events",
+            "inbox_events",
             "alembic_version_roadmap",
         },
     }
 
+    shared_infra_tables = {"outbox_events", "inbox_events"}
     for domain, direct_url in DEFAULT_DOCKER_DIRECT_URLS.items():
         eng = create_async_engine(direct_url, connect_args={"statement_cache_size": 0})
         async with eng.connect() as conn:
@@ -100,8 +107,8 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             )
             actual_tables = {r[0] for r in tbl_rows.fetchall()}
             assert expected_tables[domain].issubset(actual_tables)
-            # Confirm no foreign table from other domains leaked into this DB
-            other_tables = set().union(*(v for k, v in expected_tables.items() if k != domain))
+            # Confirm no foreign business table from other domains leaked into this DB
+            other_tables = set().union(*(v - shared_infra_tables for k, v in expected_tables.items() if k != domain))
             assert actual_tables.isdisjoint(other_tables)
         await eng.dispose()
 
@@ -172,4 +179,67 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             r_ai = await ai_c.get("/api/v1/health/ready")
             assert r_ai.status_code == 200
             assert r_ai.json()["checks"]["db:ai"]["ok"] is True
+
+        # 6. Phase 2: Split-DB Auth -> Learning outbox/inbox provisioning across separate PostgreSQL instances
+        from app.core.outbox import sweep_pending_outbox_events
+        from app.core.database import get_domain_session_factory
+        from app.services.auth_service import AuthService
+        from app.services.profile_service import ProfileService
+        from app.schemas.auth import RegisterRequest
+        import app.api.routes.profile  # noqa: F401 - ensures learning inbox handler is registered
+
+        auth_factory = get_domain_session_factory("auth")
+        learning_factory = get_domain_session_factory("learning")
+        probe_email = f"phase2_split_{uuid.uuid4().hex[:8]}@example.com"
+        probe_user_id = None
+        with patch.object(settings, "outbox_inline_dispatch", False):
+            async with auth_factory() as auth_sess:
+                reg = await AuthService(auth_sess).register(
+                    RegisterRequest(
+                        fullName="Split PG Learner",
+                        email=probe_email,
+                        password="Password123!",
+                    )
+                )
+                probe_user_id = reg.user.id
+
+            # Before outbox sweep, Learning DB has no profile -> get_profile returns None (202 pending)
+            async with learning_factory() as learn_sess:
+                assert await ProfileService(learn_sess).get_profile(probe_user_id) is None
+
+            # Sweep Auth outbox -> delivers IDENTITY_USER_CREATED to Learning PostgreSQL DB
+            async with auth_factory() as auth_sess:
+                sweep = await sweep_pending_outbox_events(auth_sess, domain="auth", limit=20)
+                assert sweep.published >= 1
+
+            async with learning_factory() as learn_sess:
+                prof = await ProfileService(learn_sess).get_profile(probe_user_id)
+                assert prof is not None
+                assert prof.full_name == "Split PG Learner"
+                # Cleanup test rows across both isolated Postgres DBs
+                await learn_sess.execute(
+                    text("DELETE FROM user_profiles WHERE user_id = :uid"),
+                    {"uid": probe_user_id},
+                )
+                await learn_sess.execute(
+                    text("DELETE FROM outbox_events WHERE aggregate_id = :uid"),
+                    {"uid": probe_user_id},
+                )
+                await learn_sess.execute(
+                    text("DELETE FROM inbox_events WHERE aggregate_id = :uid"),
+                    {"uid": probe_user_id},
+                )
+                await learn_sess.commit()
+
+            async with auth_factory() as auth_sess:
+                await auth_sess.execute(
+                    text("DELETE FROM outbox_events WHERE aggregate_id = :uid"),
+                    {"uid": probe_user_id},
+                )
+                await auth_sess.execute(
+                    text("DELETE FROM users WHERE id = :uid"),
+                    {"uid": probe_user_id},
+                )
+                await auth_sess.commit()
+
     await dispose_all_domain_engines()

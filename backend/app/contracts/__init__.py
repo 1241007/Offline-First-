@@ -34,6 +34,16 @@ from .internal_learning import (
     ProfileProvisioningPendingResponse,
 )
 from .url_safety import validate_and_pin_public_url
+from .outbox import (
+    EVENT_TARGET_DOMAINS,
+    EventDeliveryRequest,
+    EventDeliveryResponse,
+    InboxStatus,
+    OutboxMessageRecord,
+    OutboxStatus,
+    OutboxSweepRequest,
+    OutboxSweepResponse,
+)
 
 __all__ = [
     "EventType",
@@ -61,4 +71,12 @@ __all__ = [
     "ResourceDiscoveryResponse",
     "MemorySummaryResponse",
     "validate_and_pin_public_url",
+    "EVENT_TARGET_DOMAINS",
+    "OutboxStatus",
+    "InboxStatus",
+    "OutboxMessageRecord",
+    "EventDeliveryRequest",
+    "EventDeliveryResponse",
+    "OutboxSweepRequest",
+    "OutboxSweepResponse",
 ]

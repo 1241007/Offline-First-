@@ -1,14 +1,14 @@
 """FastAPI dependencies for authentication and database sessions"""
 
 from typing import Optional
-from fastapi import Query, HTTPException, Depends, status
+from fastapi import Depends, Header, HTTPException, Query, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, verify_internal_service_token
 from app.models.user import User
 
 security_scheme = HTTPBearer(auto_error=False)
@@ -105,3 +105,18 @@ async def get_dev_user_id(
             detail="user_id required in development mode"
         )
     return user_id
+
+
+async def require_internal_service_auth(
+    request: Request,
+    x_internal_service_token: Optional[str] = Header(
+        None, alias="X-Internal-Service-Token"
+    ),
+) -> str:
+    """Fail-closed service authentication for /internal/v1/* endpoints."""
+    if verify_internal_service_token(x_internal_service_token):
+        return "internal-service"
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Forbidden: valid internal service credentials are required",
+    )

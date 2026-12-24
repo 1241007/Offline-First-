@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 DOMAIN_TABLES: Dict[str, tuple[str, ...]] = {
-    "auth": ("users", "refresh_tokens", "password_reset_tokens"),
+    "auth": ("users", "refresh_tokens", "password_reset_tokens", "outbox_events", "inbox_events"),
     "learning": (
         "user_profiles",
         "course_categories",
@@ -23,6 +23,8 @@ DOMAIN_TABLES: Dict[str, tuple[str, ...]] = {
         "user_course_progress",
         "user_lesson_progress",
         "user_revision_items",
+        "outbox_events",
+        "inbox_events",
     ),
     "ai": (
         "conversations",
@@ -32,6 +34,8 @@ DOMAIN_TABLES: Dict[str, tuple[str, ...]] = {
         "syllabus_documents",
         "syllabus_chunks",
         "syllabus_chunk_id_registry",
+        "outbox_events",
+        "inbox_events",
     ),
     "roadmap": (
         "roadmaps",
@@ -39,6 +43,8 @@ DOMAIN_TABLES: Dict[str, tuple[str, ...]] = {
         "user_saved_roadmaps",
         "roadmap_assessment_sessions",
         "roadmap_generation_jobs",
+        "outbox_events",
+        "inbox_events",
     ),
 }
 

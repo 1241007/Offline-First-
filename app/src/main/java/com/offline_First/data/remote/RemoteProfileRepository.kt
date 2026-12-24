@@ -6,8 +6,10 @@ import com.offline_First.data.repository.ProfileRepository
 import com.offline_First.domain.model.EducationMode
 import com.offline_First.domain.model.UserProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -19,7 +21,11 @@ import java.io.IOException
 class RemoteProfileRepository(
     context: Context? = null,
     private val authenticatedApiClient: AuthenticatedApiClient,
-    private val baseUrl: String = ChatApiConfig.BASE_URL
+    private val baseUrl: String = ChatApiConfig.BASE_URL,
+    private val maxProvisioningAttempts: Int = DEFAULT_MAX_PROVISIONING_ATTEMPTS,
+    private val maxProvisioningElapsedMs: Long = DEFAULT_MAX_PROVISIONING_ELAPSED_MS,
+    private val sleepFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+    private val elapsedTimeProvider: () -> Long = { System.currentTimeMillis() }
 ) : ProfileRepository {
 
     private val prefs: SharedPreferences? = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -27,6 +33,11 @@ class RemoteProfileRepository(
 
     private val _profileState = MutableStateFlow<UserProfile?>(loadCachedProfile())
     override val currentProfile: UserProfile? get() = _profileState.value
+
+    private val _provisioningState = MutableStateFlow<ProfileFetchState?>(
+        _profileState.value?.let { ProfileFetchState.Ready(it) }
+    )
+    val provisioningState: StateFlow<ProfileFetchState?> = _provisioningState.asStateFlow()
 
     override fun observeUserProfile(): Flow<UserProfile?> = _profileState.asStateFlow()
 
@@ -82,10 +93,26 @@ class RemoteProfileRepository(
     fun clearCachedProfile() {
         prefs?.edit()?.clear()?.apply()
         _profileState.value = null
+        _provisioningState.value = null
+    }
+
+    private sealed class FetchAttemptOutcome {
+        data class Success(val profile: UserProfile) : FetchAttemptOutcome()
+        data class Pending(val retryAfterSeconds: Long, val message: String) : FetchAttemptOutcome()
+    }
+
+    private fun parsePendingInfo(retryHeader: String?, body: String): Pair<Long, String> {
+        val dto = body.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { json.decodeFromString(ProfileProvisioningDto.serializer(), raw) }.getOrNull()
+        }
+        val rawDelay = retryHeader?.trim()?.toLongOrNull() ?: dto?.retryAfterSeconds ?: 1L
+        val clampedDelay = rawDelay.coerceIn(1L, MAX_RETRY_DELAY_SECONDS)
+        val message = dto?.message?.takeIf { it.isNotBlank() }
+            ?: "Learner profile provisioning in progress."
+        return clampedDelay to message
     }
 
     override suspend fun getUserProfile(): Result<UserProfile?> = withContext(Dispatchers.IO) {
-        // If there's a pending offline profile update and we're online, sync it first
         if (isPendingSync()) {
             val pendingProfile = _profileState.value ?: loadCachedProfile()
             if (pendingProfile != null) {
@@ -93,42 +120,97 @@ class RemoteProfileRepository(
             }
         }
 
+        val startedAtMs = elapsedTimeProvider()
+        val attemptsBudget = maxProvisioningAttempts.coerceAtLeast(1)
+
         runCatching {
-            val request = Request.Builder()
-                .url("$baseUrl/api/v1/profile")
-                .get()
-                .build()
+            var attempt = 1
+            while (true) {
+                val request = Request.Builder()
+                    .url("$baseUrl/api/v1/profile")
+                    .get()
+                    .build()
 
-            authenticatedApiClient.okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("HTTP ${response.code}: Failed to fetch user profile")
-                }
-                val body = response.body?.string() ?: throw IOException("Empty profile response body")
-                val dto = json.decodeFromString(ProfileResponseDto.serializer(), body)
-
-                val domainProfile = UserProfile(
-                    fullName = dto.fullName,
-                    email = dto.email,
-                    mobile = dto.mobile.orEmpty(),
-                    interests = dto.interests.orEmpty(),
-                    level = dto.level,
-                    educationMode = if (dto.educationMode.equals("school", ignoreCase = true)) {
-                        EducationMode.SCHOOL
+                val outcome = authenticatedApiClient.okHttpClient.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    // Explicit 202 branch MUST precede response.isSuccessful (202 is 2xx in OkHttp)
+                    if (response.code == HTTP_ACCEPTED) {
+                        val (retrySec, msg) = parsePendingInfo(response.header("Retry-After"), rawBody)
+                        FetchAttemptOutcome.Pending(retrySec, msg)
+                    } else if (!response.isSuccessful) {
+                        throw ProfileHttpException(
+                            statusCode = response.code,
+                            message = "HTTP ${response.code}: Failed to fetch user profile"
+                        )
                     } else {
-                        EducationMode.GENERAL
-                    },
-                    board = dto.board,
-                    classGrade = dto.classGrade,
-                    subject = dto.subject,
-                    preferredLanguage = dto.preferredLanguage ?: "en"
-                )
+                        if (rawBody.isBlank()) {
+                            throw IOException("Empty profile response body")
+                        }
+                        val dto = json.decodeFromString(ProfileResponseDto.serializer(), rawBody)
+                        val domainProfile = UserProfile(
+                            fullName = dto.fullName,
+                            email = dto.email,
+                            mobile = dto.mobile.orEmpty(),
+                            interests = dto.interests.orEmpty(),
+                            level = dto.level,
+                            educationMode = if (dto.educationMode.equals("school", ignoreCase = true)) {
+                                EducationMode.SCHOOL
+                            } else {
+                                EducationMode.GENERAL
+                            },
+                            board = dto.board,
+                            classGrade = dto.classGrade,
+                            subject = dto.subject,
+                            preferredLanguage = dto.preferredLanguage ?: "en"
+                        )
+                        FetchAttemptOutcome.Success(domainProfile)
+                    }
+                }
 
-                saveCachedProfile(domainProfile)
-                markPendingSync(false)
-                _profileState.value = domainProfile
-                domainProfile
+                when (outcome) {
+                    is FetchAttemptOutcome.Success -> {
+                        saveCachedProfile(outcome.profile)
+                        markPendingSync(false)
+                        _profileState.value = outcome.profile
+                        _provisioningState.value = ProfileFetchState.Ready(outcome.profile)
+                        return@runCatching outcome.profile
+                    }
+                    is FetchAttemptOutcome.Pending -> {
+                        _provisioningState.value = ProfileFetchState.Provisioning(
+                            retryAfterSeconds = outcome.retryAfterSeconds,
+                            message = outcome.message
+                        )
+                        if (attempt >= attemptsBudget) {
+                            throw ProfileProvisioningPendingException(
+                                retryAfterSeconds = outcome.retryAfterSeconds,
+                                message = outcome.message
+                            )
+                        }
+                        val backoffSec = (outcome.retryAfterSeconds * (1L shl (attempt - 1).coerceAtMost(3)))
+                            .coerceAtMost(MAX_RETRY_DELAY_SECONDS)
+                        val delayMs = backoffSec * 1000L
+                        val elapsedMs = elapsedTimeProvider() - startedAtMs
+                        if (elapsedMs + delayMs > maxProvisioningElapsedMs) {
+                            throw ProfileProvisioningPendingException(
+                                retryAfterSeconds = outcome.retryAfterSeconds,
+                                message = outcome.message
+                            )
+                        }
+                        sleepFn(delayMs)
+                        attempt += 1
+                    }
+                }
             }
+            @Suppress("UNREACHABLE_CODE")
+            throw IllegalStateException("Unreachable profile fetch state")
         }.recoverCatching { error ->
+            // Do not mask pending provisioning or explicit HTTP auth rejections with stale cache
+            if (error is ProfileProvisioningPendingException) {
+                throw error
+            }
+            if (error is ProfileHttpException && (error.statusCode == 401 || error.statusCode == 403)) {
+                throw error
+            }
             val cached = _profileState.value ?: loadCachedProfile()
             if (cached != null) {
                 cached
@@ -185,12 +267,12 @@ class RemoteProfileRepository(
             saveCachedProfile(updatedProfile)
             markPendingSync(false)
             _profileState.value = updatedProfile
+            _provisioningState.value = ProfileFetchState.Ready(updatedProfile)
             updatedProfile
         }
     }
 
     override suspend fun updateUserProfile(profile: UserProfile): Result<Unit> = withContext(Dispatchers.IO) {
-        // Optimistically update local cache and state immediately (offline-first)
         saveCachedProfile(profile)
         _profileState.value = profile
 
@@ -199,7 +281,6 @@ class RemoteProfileRepository(
             Unit
         }.recoverCatching { error ->
             if (error is IOException) {
-                // Preserved in local SQLite/prefs; mark pending sync for network reconnection
                 markPendingSync(true)
                 Unit
             } else {
@@ -216,6 +297,10 @@ class RemoteProfileRepository(
     }
 
     companion object {
+        private const val HTTP_ACCEPTED = 202
+        const val DEFAULT_MAX_PROVISIONING_ATTEMPTS = 4
+        const val DEFAULT_MAX_PROVISIONING_ELAPSED_MS = 12_000L
+        const val MAX_RETRY_DELAY_SECONDS = 5L
         private const val PREFS_NAME = "edunova_user_profile_cache"
         private const val KEY_FULL_NAME = "profile_full_name"
         private const val KEY_EMAIL = "profile_email"

@@ -1,39 +1,63 @@
-"""User profile service for business logic"""
+"""User profile service for Core Learning business logic (zero Auth DB coupling)."""
 
+import uuid
 from typing import Optional
+
+from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.contracts.events import (
+    DomainEventEnvelope,
+    EventType,
+    LearnerProfileUpdatedPayload,
+)
+from app.core.errors import ACCOUNT_DISABLED, AuthException
+from app.core.outbox import (
+    dispatch_after_commit,
+    enqueue_outbox_event,
+    has_inbox_event_for_aggregate,
+)
+from app.middleware.correlation import correlation_id_var
 from app.repositories.profile_repository import ProfileRepository
 from app.schemas.profile import ProfileResponse, ProfileUpdateRequest
 
+_LANGUAGE_ISO_MAP = {
+    "english": "en",
+    "hindi": "hi",
+    "spanish": "es",
+    "french": "fr",
+    "german": "de",
+    "marathi": "mr",
+    "tamil": "ta",
+    "telugu": "te",
+    "bengali": "bn",
+    "kannada": "kn",
+}
+
+
+def normalize_iso_language(raw_language: Optional[str]) -> str:
+    """Normalize display language labels into compact ISO codes (e.g. 'en')."""
+    if not raw_language or not raw_language.strip():
+        return "en"
+    cleaned = raw_language.strip().lower()
+    if cleaned in _LANGUAGE_ISO_MAP:
+        return _LANGUAGE_ISO_MAP[cleaned]
+    if "-" in cleaned:
+        cleaned = cleaned.split("-", 1)[0]
+    if len(cleaned) <= 5 and cleaned.isalpha():
+        return cleaned
+    return "en"
+
 
 class ProfileService:
-    """Service for user profile business logic"""
-    
+    """Service for Core Learning profile management and context events."""
+
     def __init__(self, db: AsyncSession):
         self.db = db
         self.repo = ProfileRepository(db)
-    
-    async def get_profile(self, user_id: str) -> Optional[ProfileResponse]:
-        """Get user profile, auto-creating a default one if needed for an active user."""
-        profile = await self.repo.get_by_user_id(user_id)
-        
-        if not profile:
-            from app.models.user import User
-            from sqlalchemy import select
-            user = await self.db.scalar(select(User).where(User.id == user_id))
-            if not user:
-                return None
-            profile = await self.repo.create_profile(
-                user_id=user_id,
-                full_name=user.email.split("@")[0],
-                email=user.email,
-                mobile=user.mobile,
-                interests=None,
-                level="Beginner",
-                education_mode="general"
-            )
-            await self.db.commit()
-        
+
+    @staticmethod
+    def _to_response(profile) -> ProfileResponse:
         return ProfileResponse(
             full_name=profile.full_name,
             email=profile.email,
@@ -44,17 +68,60 @@ class ProfileService:
             board=profile.board,
             class_grade=profile.class_grade,
             subject=profile.subject,
-            preferred_language=profile.preferred_language or "en"
+            preferred_language=profile.preferred_language or "en",
         )
-    
+
+    async def get_profile(self, user_id: str) -> Optional[ProfileResponse]:
+        """Get user profile if provisioned; return None while eventually-consistent provisioning is pending."""
+        profile = await self.repo.get_by_user_id(user_id)
+
+        if profile:
+            if getattr(profile, "account_status", "active") != "active":
+                raise AuthException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    code=ACCOUNT_DISABLED,
+                    message="User account is inactive",
+                )
+            return self._to_response(profile)
+
+        # Distinguish deleted or disabled accounts from fresh pending provisioning
+        if await has_inbox_event_for_aggregate(
+            self.db,
+            aggregate_id=user_id,
+            event_type=EventType.IDENTITY_USER_DELETED.value,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Profile not found",
+            )
+        if await has_inbox_event_for_aggregate(
+            self.db,
+            aggregate_id=user_id,
+            event_type=EventType.IDENTITY_USER_DISABLED.value,
+        ):
+            raise AuthException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code=ACCOUNT_DISABLED,
+                message="User account is inactive",
+            )
+
+        return None
+
     async def update_profile(
         self,
         user_id: str,
-        data: ProfileUpdateRequest
+        data: ProfileUpdateRequest,
     ) -> ProfileResponse:
-        """Update or create user profile and synchronize user contact info"""
+        """Update or create user profile in Learning DB and emit LEARNER_PROFILE_UPDATED."""
         existing = await self.repo.get_by_user_id(user_id)
-        
+        if existing and getattr(existing, "account_status", "active") != "active":
+            raise AuthException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code=ACCOUNT_DISABLED,
+                message="User account is inactive",
+            )
+
+        iso_lang = normalize_iso_language(data.preferred_language)
         if existing:
             profile = await self.repo.update_profile(
                 user_id=user_id,
@@ -67,9 +134,20 @@ class ProfileService:
                 board=data.board,
                 class_grade=data.class_grade,
                 subject=data.subject,
-                preferred_language=data.preferred_language
+                preferred_language=iso_lang,
+                increment_version=True,
             )
         else:
+            if await has_inbox_event_for_aggregate(
+                self.db,
+                aggregate_id=user_id,
+                event_type=EventType.IDENTITY_USER_DISABLED.value,
+            ):
+                raise AuthException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    code=ACCOUNT_DISABLED,
+                    message="User account is inactive",
+                )
             profile = await self.repo.create_profile(
                 user_id=user_id,
                 full_name=data.full_name,
@@ -81,26 +159,30 @@ class ProfileService:
                 board=data.board,
                 class_grade=data.class_grade,
                 subject=data.subject,
-                preferred_language=data.preferred_language
+                preferred_language=iso_lang,
+                context_version=1,
             )
-        
-        # Keep user mobile in sync if changed
-        from app.models.user import User
-        from sqlalchemy import update
-        await self.db.execute(
-            update(User).where(User.id == user_id).values(mobile=data.mobile)
+
+        cid = correlation_id_var.get() or str(uuid.uuid4())
+        version = int(getattr(profile, "context_version", 1) or 1)
+        envelope = DomainEventEnvelope(
+            event_type=EventType.LEARNER_PROFILE_UPDATED,
+            schema_version=1,
+            aggregate_id=user_id,
+            correlation_id=cid,
+            idempotency_key=f"profile-updated:{user_id}:{version}",
+            payload=LearnerProfileUpdatedPayload(
+                user_id=user_id,
+                context_version=version,
+                education_mode=profile.education_mode,
+                board=profile.board,
+                class_grade=profile.class_grade,
+                subject=profile.subject,
+                preferred_language=iso_lang,
+            ),
         )
+        outbox_row = await enqueue_outbox_event(self.db, envelope)
         await self.db.commit()
-        
-        return ProfileResponse(
-            full_name=profile.full_name,
-            email=profile.email,
-            mobile=profile.mobile,
-            interests=profile.interests,
-            level=profile.level,
-            education_mode=profile.education_mode,
-            board=profile.board,
-            class_grade=profile.class_grade,
-            subject=profile.subject,
-            preferred_language=profile.preferred_language or "en"
-        )
+        await dispatch_after_commit(self.db, [outbox_row], monolith_db=self.db)
+
+        return self._to_response(profile)

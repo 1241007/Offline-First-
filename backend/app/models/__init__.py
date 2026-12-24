@@ -10,6 +10,7 @@ from .profile import UserProfile
 from .user import User, RefreshToken, PasswordResetToken
 from .memory import UserMemory
 from .syllabus import SyllabusDocument, SyllabusChunk
+from .outbox import OutboxEvent, InboxEvent
 
 __all__ = [
     "Conversation",
@@ -35,6 +36,8 @@ __all__ = [
     "UserMemory",
     "SyllabusDocument",
     "SyllabusChunk",
+    "OutboxEvent",
+    "InboxEvent",
 ]
 
 

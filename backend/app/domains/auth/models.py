@@ -9,6 +9,8 @@ from typing import Optional
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.core.outbox import make_outbox_inbox_models
+
 
 class AuthBase(DeclarativeBase):
     pass
@@ -26,6 +28,9 @@ class User(AuthBase):
     )
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     mobile: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True)
+    display_name: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", server_default=""
+    )
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -111,3 +116,6 @@ class PasswordResetToken(AuthBase):
     )
 
     user: Mapped["User"] = relationship("User", back_populates="password_reset_tokens")
+
+
+AuthOutboxEvent, AuthInboxEvent = make_outbox_inbox_models(AuthBase)

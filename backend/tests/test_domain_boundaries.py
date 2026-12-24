@@ -29,8 +29,10 @@ MODULE_DOMAIN: Dict[str, str] = {
     "app.api.routes.courses": "learning",
     "app.api.routes.learning": "learning",
     "app.api.routes.profile": "learning",
+    "app.api.routes.internal_learning": "learning",
     "app.services.course_service": "learning",
     "app.services.learning_service": "learning",
+    "app.services.learning_event_consumer": "learning",
     "app.services.profile_service": "learning",
     "app.repositories.course_repository": "learning",
     "app.repositories.learning_repository": "learning",
@@ -93,9 +95,6 @@ MODULE_DOMAIN: Dict[str, str] = {
 # Explicit Phase 0 baseline of known cross-domain imports in monolith files.
 # Every entry here must be removed as Phases 2-4 complete; NO NEW entries may be added.
 BASELINE_CROSS_DOMAIN_IMPORTS: Set[Tuple[str, str]] = {
-    # Phase 2 removals (Auth <-> Learning)
-    ("app.services.auth_service", "app.models.profile"),
-    ("app.services.profile_service", "app.models.user"),
     # Phase 3 removals (AI -> Learning)
     ("app.api.routes.syllabus_sync", "app.repositories.profile_repository"),
     ("app.api.routes.retrieve", "app.repositories.profile_repository"),

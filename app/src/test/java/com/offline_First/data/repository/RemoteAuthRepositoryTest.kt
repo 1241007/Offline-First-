@@ -334,4 +334,76 @@ class RemoteAuthRepositoryTest {
         assertEquals("user_fast_offline", state.userId)
         assertTrue(state.isOffline)
     }
+
+    @Test
+    fun signIn_and_restoreSession_hydrate_profile_via_profile_endpoint_with_identity_only_me() = runTest {
+        val fakeProfileRepo = com.offline_First.data.remote.RemoteProfileRepository(
+            context = null,
+            authenticatedApiClient = authenticatedApiClient,
+            baseUrl = server.url("").toString().removeSuffix("/"),
+            sleepFn = {}
+        )
+        val repoWithProfile = RemoteAuthRepository(
+            authApiClient = authApiClient,
+            authenticatedApiClient = authenticatedApiClient,
+            sessionManager = sessionManager,
+            tokenStorage = tokenStorage,
+            baseUrl = server.url("").toString().removeSuffix("/"),
+            profileRepositoryProvider = { fakeProfileRepo }
+        )
+
+        val loginBody = """
+            {
+                "accessToken": "acc_1",
+                "refreshToken": "ref_1",
+                "tokenType": "Bearer",
+                "expiresIn": 1800,
+                "user": {
+                    "id": "u_hyd",
+                    "email": "hyd@example.com",
+                    "mobile": "+919000111222",
+                    "fullName": "Hydrated User"
+                }
+            }
+        """.trimIndent()
+        val profileBody = """
+            {
+                "fullName": "Hydrated User",
+                "email": "hyd@example.com",
+                "mobile": "+919000111222",
+                "level": "Class 10",
+                "educationMode": "school",
+                "board": "CBSE",
+                "classGrade": "10",
+                "subject": "Science",
+                "preferredLanguage": "en"
+            }
+        """.trimIndent()
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(loginBody))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(profileBody))
+
+        val signInRes = repoWithProfile.signIn("hyd@example.com", "Password123!")
+        assertTrue(signInRes.isSuccess)
+        assertEquals(com.offline_First.domain.model.EducationMode.SCHOOL, fakeProfileRepo.currentProfile?.educationMode)
+        assertEquals("CBSE", fakeProfileRepo.currentProfile?.board)
+
+        val meIdentityOnly = """
+            {
+                "id": "u_hyd",
+                "email": "hyd@example.com",
+                "mobile": "+919000111222",
+                "fullName": "Hydrated User",
+                "isActive": true
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(loginBody))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(meIdentityOnly))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(profileBody))
+
+        val restoreRes = repoWithProfile.restoreSession()
+        assertTrue(restoreRes.isSuccess)
+        assertTrue(restoreRes.getOrNull() == true)
+        assertEquals("Science", fakeProfileRepo.currentProfile?.subject)
+    }
 }

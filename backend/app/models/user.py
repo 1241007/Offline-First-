@@ -20,6 +20,9 @@ class User(Base):
     )
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     mobile: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True)
+    display_name: Mapped[str] = mapped_column(
+        String(255), nullable=False, default="", server_default=""
+    )
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

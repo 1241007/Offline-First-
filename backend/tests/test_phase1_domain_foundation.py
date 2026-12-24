@@ -24,7 +24,7 @@ from scripts.verify_cross_db_integrity import check_monolith_integrity
 
 
 EXPECTED_DOMAIN_TABLES = {
-    "auth": {"users", "refresh_tokens", "password_reset_tokens"},
+    "auth": {"users", "refresh_tokens", "password_reset_tokens", "outbox_events", "inbox_events"},
     "learning": {
         "user_profiles",
         "course_categories",
@@ -35,6 +35,8 @@ EXPECTED_DOMAIN_TABLES = {
         "user_course_progress",
         "user_lesson_progress",
         "user_revision_items",
+        "outbox_events",
+        "inbox_events",
     },
     "ai": {
         "conversations",
@@ -43,6 +45,8 @@ EXPECTED_DOMAIN_TABLES = {
         "chat_generation_requests",
         "syllabus_documents",
         "syllabus_chunks",
+        "outbox_events",
+        "inbox_events",
     },
     "roadmap": {
         "roadmaps",
@@ -50,6 +54,8 @@ EXPECTED_DOMAIN_TABLES = {
         "user_saved_roadmaps",
         "roadmap_assessment_sessions",
         "roadmap_generation_jobs",
+        "outbox_events",
+        "inbox_events",
     },
 }
 
@@ -61,12 +67,16 @@ def test_domain_bases_are_disjoint_and_have_zero_cross_domain_fks():
         "ai": AIBase,
         "roadmap": RoadmapBase,
     }
-    seen_tables: set[str] = set()
+    seen_business_tables: set[str] = set()
+    shared_infra_tables = {"outbox_events", "inbox_events"}
     for domain, base in bases.items():
         tables = set(base.metadata.tables.keys())
         assert tables == EXPECTED_DOMAIN_TABLES[domain]
-        assert seen_tables.isdisjoint(tables), f"Overlapping tables in {domain}: {seen_tables & tables}"
-        seen_tables |= tables
+        business_tables = tables - shared_infra_tables
+        assert seen_business_tables.isdisjoint(business_tables), (
+            f"Overlapping business tables in {domain}: {seen_business_tables & business_tables}"
+        )
+        seen_business_tables |= business_tables
 
         for table in base.metadata.tables.values():
             for fk in table.foreign_keys:
@@ -148,12 +158,15 @@ def test_service_entrypoint_route_isolation():
     ai_paths = {route.path for route in ai_app.routes}
 
     assert "/api/v1/auth/login" in core_paths
+    assert "/.well-known/jwks.json" in core_paths
+    assert "/internal/v1/learners/{user_id}/curriculum-context" in core_paths
     assert "/api/v1/profile" in core_paths
     assert "/api/v1/courses" in core_paths
     assert "/api/v1/roadmaps" in core_paths
     assert not any(p.startswith(("/api/v1/chat", "/api/v1/retrieve", "/api/v1/memory", "/api/v1/syllabus")) for p in core_paths)
 
     assert "/api/v1/chat/conversations" in ai_paths
+    assert "/.well-known/jwks.json" not in ai_paths
     assert "/api/v1/retrieve" in ai_paths
     assert "/api/v1/memory" in ai_paths
     assert "/api/v1/syllabus/packs" in ai_paths

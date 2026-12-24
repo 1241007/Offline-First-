@@ -3,6 +3,7 @@ package com.offline_First.ui.screens
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offline_First.data.AppContainer
+import com.offline_First.data.remote.ProfileProvisioningPendingException
 import com.offline_First.data.repository.ProfileRepository
 import com.offline_First.domain.model.UserProfile
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 data class ProfileUiState(
     val profile: UserProfile? = null,
     val isLoading: Boolean = true,
+    val isProvisioning: Boolean = false,
     val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val saveSuccess: Boolean = false
@@ -77,19 +79,22 @@ class ProfileViewModel(
 
     private fun loadProfile() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
+            _uiState.value = _uiState.value.copy(isLoading = true, isProvisioning = false, errorMessage = null)
             repository.getUserProfile().fold(
                 onSuccess = { profile ->
-                    _uiState.value = ProfileUiState(profile = profile, isLoading = false)
+                    _uiState.value = ProfileUiState(profile = profile, isLoading = false, isProvisioning = false)
                 },
                 onFailure = { error ->
-                    val userMsg = when (error) {
-                        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException ->
+                    val isProvisioning = error is ProfileProvisioningPendingException
+                    val userMsg = when {
+                        isProvisioning -> "Your learner profile is still being set up. Please retry in a moment."
+                        error is java.net.UnknownHostException || error is java.net.ConnectException || error is java.net.SocketTimeoutException ->
                             "Unable to connect to server. Please check your internet connection."
                         else -> error.localizedMessage?.takeIf { !it.contains("Exception") } ?: "Unable to load profile."
                     }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
+                        isProvisioning = isProvisioning,
                         errorMessage = userMsg
                     )
                 }

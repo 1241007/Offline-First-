@@ -28,7 +28,14 @@ class RemoteAuthRepository(
     private val sessionManager: SessionManager,
     private val tokenStorage: TokenStorage,
     private val baseUrl: String = ChatApiConfig.BASE_URL,
-    private val isOnlineProvider: () -> Boolean = { true }
+    private val isOnlineProvider: () -> Boolean = { true },
+    private val profileRepositoryProvider: () -> ProfileRepository? = {
+        try {
+            com.offline_First.data.AppContainer.profileRepository
+        } catch (_: Throwable) {
+            null
+        }
+    }
 ) : AuthRepository {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -71,7 +78,7 @@ class RemoteAuthRepository(
                         fullName = dto.user.fullName
                     )
                     try {
-                        com.offline_First.data.AppContainer.profileRepository.getUserProfile()
+                        profileRepositoryProvider()?.getUserProfile()
                     } catch (_: Exception) {}
                     Result.success(Unit)
                 },
@@ -116,7 +123,7 @@ class RemoteAuthRepository(
                         fullName = dto.user.fullName
                     )
                     try {
-                        com.offline_First.data.AppContainer.profileRepository.getUserProfile()
+                        profileRepositoryProvider()?.getUserProfile()
                     } catch (_: Exception) {}
                     Result.success(Unit)
                 },
@@ -140,7 +147,7 @@ class RemoteAuthRepository(
                 // Ignore network errors on logout
             }
             try {
-                (com.offline_First.data.AppContainer.profileRepository as? com.offline_First.data.remote.RemoteProfileRepository)?.clearCachedProfile()
+                (profileRepositoryProvider() as? com.offline_First.data.remote.RemoteProfileRepository)?.clearCachedProfile()
             } catch (_: Exception) {}
             sessionManager.logout(refreshToken)
             Result.success(Unit)

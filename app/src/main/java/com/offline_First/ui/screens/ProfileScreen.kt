@@ -148,7 +148,7 @@ fun ProfileScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         uiState.errorMessage ?: "Unable to load profile.",
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (uiState.isProvisioning) primaryColor else MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium
                     )

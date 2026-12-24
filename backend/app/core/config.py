@@ -1,3 +1,4 @@
+import hashlib
 import math
 import os
 from typing import Optional
@@ -58,6 +59,26 @@ class Settings(BaseSettings):
     allow_dev_user_id: bool = False  # DEVELOPMENT ONLY: Allow user_id query parameter
     jwt_secret_key: str  # No default — must be set via environment
     jwt_algorithm: str = "HS256"
+    jwt_signing_algorithm: str = "RS256"  # RS256 | ES256 | HS256 (transitional)
+    jwt_key_id: str = "edunova-key-1"
+    jwt_private_key_pem: Optional[str] = None
+    jwt_public_key_pem: Optional[str] = None
+    jwt_additional_public_keys_json: Optional[str] = None
+    jwt_jwks_url: Optional[str] = None
+    jwt_issuer: str = "edunova-auth"
+    jwt_audience: str = "edunova-api"
+    jwt_accept_legacy_hs256: bool = True
+    internal_service_token: Optional[str] = None
+    internal_oidc_audience: Optional[str] = None
+    outbox_dispatch_mode: str = "inprocess"  # inprocess | http | cloud_tasks
+    outbox_inline_dispatch: bool = True
+    outbox_sweep_interval_minutes: int = Field(default=15, ge=5, le=120)
+    outbox_max_attempts: int = Field(default=5, ge=1, le=50)
+    learning_service_internal_url: Optional[str] = None
+    ai_service_internal_url: Optional[str] = None
+    roadmap_service_internal_url: Optional[str] = None
+    cloud_tasks_enabled: bool = False
+    cloud_tasks_queue_path: Optional[str] = None
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 30
     reset_token_expire_minutes: int = 15
@@ -231,6 +252,17 @@ class Settings(BaseSettings):
             return self._normalize_async_database_url(self.direct_database_url.strip())
 
         return self.async_database_url
+
+    def get_internal_service_token(self) -> Optional[str]:
+        """Return explicit internal service token, or deterministic dev-only token."""
+        if self.internal_service_token and self.internal_service_token.strip():
+            return self.internal_service_token.strip()
+        if self.environment == "development":
+            digest = hashlib.sha256(
+                f"edunova-internal:{self.jwt_secret_key}".encode("utf-8")
+            ).hexdigest()[:32]
+            return f"dev-internal-{digest}"
+        return None
 
 
 settings = Settings()

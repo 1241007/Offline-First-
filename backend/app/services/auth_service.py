@@ -10,6 +10,13 @@ from fastapi import status
 from sqlalchemy import select, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.contracts.events import (
+    DomainEventEnvelope,
+    EventType,
+    IdentityUserCreatedPayload,
+    IdentityUserDeletedPayload,
+    IdentityUserDisabledPayload,
+)
 from app.core.config import settings
 from app.core.errors import (
     AuthException,
@@ -21,6 +28,7 @@ from app.core.errors import (
     SESSION_REVOKED,
     PASSWORD_RESET_INVALID,
 )
+from app.core.outbox import dispatch_after_commit, enqueue_outbox_event
 from app.core.security import (
     get_password_hash,
     verify_password,
@@ -29,8 +37,8 @@ from app.core.security import (
     create_reset_token,
     hash_token,
 )
+from app.middleware.correlation import correlation_id_var
 from app.models.user import User, RefreshToken, PasswordResetToken
-from app.models.profile import UserProfile
 from app.schemas.auth import (
     RegisterRequest,
     LoginRequest,
@@ -54,10 +62,15 @@ class AuthService:
         self.db = db
         self.delivery_service = delivery_service
 
+    @staticmethod
+    def _resolve_display_name(user: User) -> str:
+        return (getattr(user, "display_name", None) or "").strip() or user.email.split("@")[0]
+
     async def register(self, data: RegisterRequest) -> AuthTokensResponse:
-        """Register a new user and create their initial user profile."""
+        """Register a new user and emit IDENTITY_USER_CREATED into the transactional outbox."""
         email = data.email.strip().lower()
         mobile = data.mobile.strip() if data.mobile else None
+        display_name = data.full_name.strip()
 
         # Check existing email
         existing_email = await self.db.scalar(
@@ -86,23 +99,13 @@ class AuthService:
         new_user = User(
             email=email,
             mobile=mobile,
+            display_name=display_name,
             hashed_password=hashed_password,
             is_active=True,
             is_verified=False,
         )
         self.db.add(new_user)
         await self.db.flush()
-
-        # Create linked profile
-        new_profile = UserProfile(
-            user_id=new_user.id,
-            full_name=data.full_name.strip(),
-            email=email,
-            mobile=mobile,
-            level="Beginner",
-            education_mode="general",
-        )
-        self.db.add(new_profile)
 
         # Issue access & refresh tokens with a new session family
         access_token = create_access_token(user_id=new_user.id, email=email)
@@ -119,7 +122,24 @@ class AuthService:
             revoked=False,
         )
         self.db.add(refresh_entry)
+
+        cid = correlation_id_var.get() or str(uuid.uuid4())
+        envelope = DomainEventEnvelope(
+            event_type=EventType.IDENTITY_USER_CREATED,
+            schema_version=1,
+            aggregate_id=new_user.id,
+            correlation_id=cid,
+            idempotency_key=f"identity-created:{new_user.id}",
+            payload=IdentityUserCreatedPayload(
+                user_id=new_user.id,
+                email=email,
+                mobile=mobile,
+                display_name=display_name,
+            ),
+        )
+        outbox_row = await enqueue_outbox_event(self.db, envelope)
         await self.db.commit()
+        await dispatch_after_commit(self.db, [outbox_row], monolith_db=self.db)
 
         logger.info(f"User registered: id={new_user.id} email={email}")
 
@@ -132,7 +152,7 @@ class AuthService:
                 id=new_user.id,
                 email=new_user.email,
                 mobile=new_user.mobile,
-                fullName=new_profile.full_name,
+                fullName=self._resolve_display_name(new_user),
             ),
         )
 
@@ -160,10 +180,7 @@ class AuthService:
                 message="User account is inactive",
             )
 
-        profile = await self.db.scalar(
-            select(UserProfile).where(UserProfile.user_id == user.id)
-        )
-        full_name = profile.full_name if profile else user.email.split("@")[0]
+        full_name = self._resolve_display_name(user)
 
         access_token = create_access_token(user_id=user.id, email=user.email)
         session_family_id = str(uuid.uuid4())
@@ -272,10 +289,7 @@ class AuthService:
         self.db.add(new_entry)
         await self.db.commit()
 
-        profile = await self.db.scalar(
-            select(UserProfile).where(UserProfile.user_id == user.id)
-        )
-        full_name = profile.full_name if profile else user.email.split("@")[0]
+        full_name = self._resolve_display_name(user)
 
         return AuthTokensResponse(
             accessToken=access_token,
@@ -395,22 +409,60 @@ class AuthService:
         logger.info(f"Password reset successful for user_id={user.id}")
 
     async def get_me(self, user: User) -> UserMeResponse:
-        """Get profile and account details for the authenticated user."""
-        profile = await self.db.scalar(
-            select(UserProfile).where(UserProfile.user_id == user.id)
-        )
-
+        """Get identity details for the authenticated user (no profile DB lookup)."""
         return UserMeResponse(
             id=user.id,
             email=user.email,
             mobile=user.mobile,
-            fullName=profile.full_name if profile else user.email.split("@")[0],
-            interests=profile.interests if profile else None,
-            level=profile.level if profile else "Beginner",
-            educationMode=profile.education_mode if profile else "general",
-            board=profile.board if profile else None,
-            classGrade=profile.class_grade if profile else None,
-            subject=profile.subject if profile else None,
-            preferredLanguage=profile.preferred_language if profile else "en",
+            fullName=self._resolve_display_name(user),
             isActive=user.is_active,
         )
+
+    async def disable_user(self, user_id: str, reason: Optional[str] = None) -> bool:
+        """Disable an account, revoke all sessions, and emit IDENTITY_USER_DISABLED."""
+        user = await self.db.scalar(select(User).where(User.id == user_id))
+        if not user:
+            return False
+
+        user.is_active = False
+        await self.db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
+            .values(revoked=True)
+        )
+        cid = correlation_id_var.get() or str(uuid.uuid4())
+        envelope = DomainEventEnvelope(
+            event_type=EventType.IDENTITY_USER_DISABLED,
+            schema_version=1,
+            aggregate_id=user_id,
+            correlation_id=cid,
+            idempotency_key=f"identity-disabled:{user_id}:{uuid.uuid4().hex}",
+            payload=IdentityUserDisabledPayload(user_id=user_id, reason=reason),
+        )
+        outbox_row = await enqueue_outbox_event(self.db, envelope)
+        await self.db.commit()
+        await dispatch_after_commit(self.db, [outbox_row], monolith_db=self.db)
+        logger.info("User disabled: user_id=%s", user_id)
+        return True
+
+    async def delete_user(self, user_id: str) -> bool:
+        """Delete an account and emit IDENTITY_USER_DELETED for downstream domain cleanup."""
+        user = await self.db.scalar(select(User).where(User.id == user_id))
+        if not user:
+            return False
+
+        await self.db.delete(user)
+        cid = correlation_id_var.get() or str(uuid.uuid4())
+        envelope = DomainEventEnvelope(
+            event_type=EventType.IDENTITY_USER_DELETED,
+            schema_version=1,
+            aggregate_id=user_id,
+            correlation_id=cid,
+            idempotency_key=f"identity-deleted:{user_id}",
+            payload=IdentityUserDeletedPayload(user_id=user_id),
+        )
+        outbox_row = await enqueue_outbox_event(self.db, envelope)
+        await self.db.commit()
+        await dispatch_after_commit(self.db, [outbox_row], monolith_db=self.db)
+        logger.info("User deleted: user_id=%s", user_id)
+        return True

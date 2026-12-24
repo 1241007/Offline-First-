@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import String, Text, DateTime, CheckConstraint
+from sqlalchemy import String, Text, DateTime, CheckConstraint, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -34,6 +34,12 @@ class UserProfile(Base):
     subject: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     preferred_language: Mapped[Optional[str]] = mapped_column(
         String(20), nullable=True, default="en"
+    )
+    context_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    account_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="active", server_default="active"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

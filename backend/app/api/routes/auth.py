@@ -1,11 +1,14 @@
 """Authentication API route handlers"""
 
 from fastapi import APIRouter, Depends, Request, status
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.rate_limit import limiter
+from app.core.security import get_jwks_document
 from app.models.user import User
 from app.schemas.auth import (
     RegisterRequest,
@@ -22,6 +25,16 @@ from app.schemas.auth import (
 from app.services.auth_service import AuthService
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+jwks_router = APIRouter(tags=["auth"])
+
+
+@jwks_router.get("/.well-known/jwks.json", status_code=status.HTTP_200_OK)
+async def get_jwks():
+    """Publish active and rotated public verification keys in RFC 7517 JWKS format."""
+    return JSONResponse(
+        content=get_jwks_document(),
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.post("/register", response_model=AuthTokensResponse, status_code=status.HTTP_201_CREATED)
@@ -65,7 +78,7 @@ async def get_me(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retrieve profile and authentication details for the currently logged-in user."""
+    """Retrieve identity details for the currently logged-in user."""
     service = AuthService(db)
     return await service.get_me(current_user)
 
@@ -82,7 +95,6 @@ async def logout(
     return AuthMessageResponse(message="Successfully logged out")
 
 
-from fastapi.responses import HTMLResponse
 from app.core.config import settings
 
 @router.post("/forgot-password", response_model=ForgotPasswordResponse, status_code=status.HTTP_200_OK)

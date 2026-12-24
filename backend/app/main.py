@@ -7,9 +7,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.api.routes.auth import router as auth_router
+from app.api.routes.auth import jwks_router, router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.courses import router as courses_router
+from app.api.routes.internal_events import router as internal_events_router
+from app.api.routes.internal_learning import router as internal_learning_router
 from app.api.routes.roadmaps import router as roadmaps_router
 from app.api.routes.learning import router as learning_router
 from app.api.routes.profile import router as profile_router
@@ -204,6 +206,7 @@ async def health():
 # ── Routers ───────────────────────────────────────────────────────────────────
 
 app.include_router(auth_router)
+app.include_router(jwks_router)
 app.include_router(chat_router)
 app.include_router(courses_router)
 app.include_router(roadmaps_router)
@@ -212,6 +215,8 @@ app.include_router(profile_router)
 app.include_router(memory_router)
 app.include_router(retrieve_router)
 app.include_router(syllabus_sync_router)
+app.include_router(internal_learning_router)
+app.include_router(internal_events_router)
 
 configure_metrics(app)
 

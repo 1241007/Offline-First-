@@ -1,7 +1,9 @@
 """Transitional Core API entrypoint (Phase 1-6: Auth + Learning + Roadmap API)."""
 
-from app.api.routes.auth import router as auth_router
+from app.api.routes.auth import jwks_router, router as auth_router
 from app.api.routes.courses import router as courses_router
+from app.api.routes.internal_events import router as internal_events_router
+from app.api.routes.internal_learning import router as internal_learning_router
 from app.api.routes.learning import router as learning_router
 from app.api.routes.profile import router as profile_router
 from app.api.routes.roadmaps import router as roadmaps_router
@@ -13,10 +15,13 @@ app = create_service_app(
     description="Transitional Core API hosting Auth, Learning, and Roadmap routes.",
     routers=[
         auth_router,
+        jwks_router,
         profile_router,
         courses_router,
         learning_router,
         roadmaps_router,
+        internal_learning_router,
+        internal_events_router,
     ],
     db_domains=("auth", "learning", "roadmap"),
 )

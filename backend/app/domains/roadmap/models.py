@@ -22,6 +22,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.core.outbox import make_outbox_inbox_models
+
 
 class RoadmapBase(DeclarativeBase):
     pass
@@ -286,3 +288,6 @@ class RoadmapGenerationJob(RoadmapBase):
     )
 
     roadmap: Mapped[Optional["Roadmap"]] = relationship("Roadmap")
+
+
+RoadmapOutboxEvent, RoadmapInboxEvent = make_outbox_inbox_models(RoadmapBase)

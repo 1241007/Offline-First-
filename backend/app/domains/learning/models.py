@@ -22,6 +22,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.core.outbox import make_outbox_inbox_models
+
 
 class LearningBase(DeclarativeBase):
     pass
@@ -54,6 +56,12 @@ class UserProfile(LearningBase):
     subject: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     preferred_language: Mapped[Optional[str]] = mapped_column(
         String(20), nullable=True, default="en"
+    )
+    context_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    account_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="active", server_default="active"
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -393,3 +401,6 @@ class UserRevisionItem(LearningBase):
 
     course: Mapped["Course"] = relationship("Course")
     lesson: Mapped["Lesson"] = relationship("Lesson")
+
+
+LearningOutboxEvent, LearningInboxEvent = make_outbox_inbox_models(LearningBase)
