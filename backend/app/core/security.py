@@ -7,7 +7,7 @@ import hmac
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import bcrypt
 import jwt
@@ -18,14 +18,28 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 from app.core.config import settings
 
 SUPPORTED_ASYMMETRIC_ALGS = ("RS256", "ES256")
+_NON_AUTH_DOMAINS = frozenset({"learning", "ai", "roadmap", "roadmap-worker", "roadmap_worker", "worker"})
 _EPHEMERAL_DEV_KEYS: Dict[Tuple[str, str], Any] = {}
 _JWKS_CLIENTS: Dict[str, jwt.PyJWKClient] = {}
+_OIDC_TOKEN_VERIFIER: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None
 
 
 def clear_jwt_caches() -> None:
     """Reset ephemeral keypair and JWKS client caches (useful in rotation tests)."""
     _EPHEMERAL_DEV_KEYS.clear()
     _JWKS_CLIENTS.clear()
+
+
+def register_oidc_token_verifier(
+    verifier: Optional[Callable[[str], Optional[Dict[str, Any]]]],
+) -> None:
+    """Register a custom OIDC ID-token verifier callback (useful for offline tests)."""
+    global _OIDC_TOKEN_VERIFIER
+    _OIDC_TOKEN_VERIFIER = verifier
+
+
+def get_oidc_token_verifier() -> Optional[Callable[[str], Optional[Dict[str, Any]]]]:
+    return _OIDC_TOKEN_VERIFIER
 
 
 def _normalize_pem(raw: Optional[str]) -> Optional[str]:
@@ -76,6 +90,12 @@ def _resolve_signing_material(
 
     if alg not in SUPPORTED_ASYMMETRIC_ALGS:
         raise ValueError(f"Unsupported jwt_signing_algorithm: {alg!r}")
+
+    domain_norm = (settings.service_domain or "").strip().lower()
+    if settings.environment != "development" and domain_norm in _NON_AUTH_DOMAINS:
+        raise RuntimeError(
+            f"SERVICE_DOMAIN={domain_norm!r} cannot sign access tokens in {settings.environment!r}"
+        )
 
     priv_pem = _normalize_pem(settings.jwt_private_key_pem)
     if priv_pem:
@@ -155,17 +175,29 @@ def _collect_verification_entries() -> List[Tuple[str, str, Any, Dict[str, Any]]
 
 
 def validate_jwt_configuration(*, require_signing_key: bool = True) -> None:
-    """Fail closed at startup if non-development deployments lack explicit JWT/JWKS keys."""
+    """Fail closed at startup if non-development deployments violate JWT/JWKS domain rules."""
+    alg = (settings.jwt_signing_algorithm or "RS256").strip().upper()
+    if alg == "HS256" and not settings.jwt_accept_legacy_hs256:
+        raise RuntimeError(
+            "jwt_accept_legacy_hs256 cannot be False when jwt_signing_algorithm is HS256"
+        )
+
     if settings.environment == "development":
         return
 
-    alg = (settings.jwt_signing_algorithm or "RS256").strip().upper()
     if alg == "HS256":
         return
     if alg not in SUPPORTED_ASYMMETRIC_ALGS:
         raise RuntimeError(f"Unsupported jwt_signing_algorithm: {alg!r}")
 
     priv_pem = _normalize_pem(settings.jwt_private_key_pem)
+    domain_norm = (settings.service_domain or "").strip().lower()
+    if (not require_signing_key or domain_norm in _NON_AUTH_DOMAINS) and priv_pem:
+        raise RuntimeError(
+            f"Non-auth service ({domain_norm or 'verify-only'}) must not hold "
+            f"JWT_PRIVATE_KEY_PEM in {settings.environment!r}"
+        )
+
     if require_signing_key:
         if not priv_pem:
             raise RuntimeError(
@@ -179,6 +211,54 @@ def validate_jwt_configuration(*, require_signing_key: bool = True) -> None:
         raise RuntimeError(
             f"Explicit public keys or JWT_JWKS_URL must be configured in {settings.environment!r} environment"
         )
+
+
+def verify_cloud_run_oidc_token(bearer_token: str) -> Optional[Dict[str, Any]]:
+    """
+    Validate a Google-signed Cloud Run OIDC ID token supplied in `X-Serverless-Authorization`.
+    """
+    if not bearer_token or not isinstance(bearer_token, str):
+        return None
+    if _OIDC_TOKEN_VERIFIER is not None:
+        return _OIDC_TOKEN_VERIFIER(bearer_token)
+
+    expected_aud = (
+        settings.cloud_run_oidc_audience or settings.internal_oidc_audience or ""
+    ).strip()
+    if not expected_aud:
+        return None
+
+    jwks_url = (settings.cloud_run_oidc_jwks_url or "").strip()
+    if not jwks_url:
+        return None
+    if jwks_url not in _JWKS_CLIENTS:
+        _JWKS_CLIENTS[jwks_url] = jwt.PyJWKClient(jwks_url, cache_keys=True)
+
+    try:
+        signing_key = _JWKS_CLIENTS[jwks_url].get_signing_key_from_jwt(bearer_token)
+        claims = jwt.decode(
+            bearer_token,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=expected_aud,
+            options={"require": ["exp", "iss", "aud"]},
+        )
+    except Exception:
+        return None
+
+    allowed_issuers = {i.strip() for i in (settings.cloud_run_oidc_issuers or []) if i.strip()}
+    if allowed_issuers and claims.get("iss") not in allowed_issuers:
+        return None
+
+    allowed_emails = {
+        e.strip().lower() for e in (settings.cloud_run_oidc_allowed_emails or []) if e.strip()
+    }
+    if allowed_emails:
+        token_email = str(claims.get("email") or "").strip().lower()
+        if not token_email or token_email not in allowed_emails:
+            return None
+
+    return claims
 
 
 def get_jwks_document() -> Dict[str, Any]:
@@ -268,7 +348,12 @@ def _decode_asymmetric(token: str, alg: str, kid: Optional[str]) -> Optional[dic
     if settings.jwt_jwks_url and settings.jwt_jwks_url.strip():
         jwks_url = settings.jwt_jwks_url.strip()
         if jwks_url not in _JWKS_CLIENTS:
-            _JWKS_CLIENTS[jwks_url] = jwt.PyJWKClient(jwks_url, cache_keys=True)
+            _JWKS_CLIENTS[jwks_url] = jwt.PyJWKClient(
+                jwks_url,
+                cache_keys=True,
+                cooldown_duration=float(settings.jwt_jwks_cooldown_seconds),
+                timeout=max(5, int(settings.internal_http_timeout_seconds)),
+            )
         try:
             signing_key = _JWKS_CLIENTS[jwks_url].get_signing_key_from_jwt(token)
             return jwt.decode(

@@ -1,0 +1,22 @@
+# Cloudflare Workers API Gateway (Stack B)
+# Deploy via: wrangler deploy (from infra/cloudflare-gateway)
+# Required Cloudflare Worker secrets (set with `wrangler secret put`):
+#   - ORIGIN_VERIFY_SECRET      (shared gateway -> Render origin header secret)
+#   - INTERNAL_SERVICE_TOKEN    (used only by Cron Trigger sweeps to /internal/v1/*)
+
+name = "edunova-api-gateway"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+
+[vars]
+AUTH_ORIGIN = "https://edunova-auth-api.onrender.com"
+LEARNING_ORIGIN = "https://edunova-learning-api.onrender.com"
+AI_ORIGIN = "https://edunova-ai-api.onrender.com"
+ROADMAP_ORIGIN = "https://edunova-roadmap-api.onrender.com"
+ROADMAP_WORKER_ORIGIN = "https://edunova-roadmap-worker.onrender.com"
+OUTBOX_SWEEP_LIMIT = "50"
+WORKER_SWEEP_LIMIT = "10"
+WORKER_STALE_WAITING_SECONDS = "45"
+
+[triggers]
+crons = ["*/20 * * * *"]

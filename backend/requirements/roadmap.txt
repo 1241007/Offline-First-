@@ -1,0 +1,4 @@
+-r common.txt
+langchain-core>=1.6.6,<2.0.0
+langgraph>=1.1.2,<2.0.0
+langgraph-checkpoint>=4.0.1,<5.0.0

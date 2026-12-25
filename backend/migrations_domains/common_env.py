@@ -34,12 +34,10 @@ def _resolve_domain_url(config, domain: str) -> str:
     if not url.strip():
         from app.core.config import settings
 
-        url = settings.get_domain_database_url(domain, direct=True)
-    if url.startswith("sqlite://") and "+aiosqlite" not in url:
-        url = url.replace("sqlite://", "sqlite+aiosqlite://", 1)
-    elif url.startswith("postgresql://") and "+asyncpg" not in url:
-        url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    return url
+        return settings.get_domain_database_url(domain, direct=True)
+    from app.core.config import Settings
+
+    return Settings._normalize_async_database_url(url)
 
 
 def run_domain_env(domain: str, target_metadata: MetaData) -> None:

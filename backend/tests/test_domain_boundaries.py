@@ -344,3 +344,60 @@ def test_extracted_api_and_metrics_modules_do_not_import_roadmap_job_worker():
             if imp == "app.services.roadmap_job_worker" or imp.startswith("app.services.roadmap_job_worker."):
                 offenders.append((_file_to_module(py_file), imp))
     assert not offenders, f"Removed Phase 6 worker/notify coupling re-introduced in: {offenders}"
+
+
+def test_extracted_five_service_entrypoints_have_zero_monolith_or_core_coupling():
+    """Phase 7: extracted 5 service entrypoints must never import main or core_api, and get_current_user_id must not bind get_db."""
+    extracted = {
+        "auth_api": {"app.api.routes.auth", "app.api.routes.internal_events"},
+        "learning_api": {
+            "app.api.routes.courses",
+            "app.api.routes.learning",
+            "app.api.routes.profile",
+            "app.api.routes.internal_learning",
+            "app.api.routes.internal_events",
+            "app.services.learning_event_consumer",
+        },
+        "ai_api": {
+            "app.api.routes.chat",
+            "app.api.routes.retrieve",
+            "app.api.routes.memory",
+            "app.api.routes.syllabus_sync",
+            "app.api.routes.internal_ai",
+            "app.api.routes.internal_events",
+            "app.services.ai_event_consumer",
+            "app.services.local_e5_service",
+            "app.services.openrouter_service",
+        },
+        "roadmap_api": {
+            "app.api.routes.roadmaps",
+            "app.api.routes.internal_events",
+            "app.services.roadmap_event_consumer",
+        },
+        "roadmap_worker_api": {
+            "app.api.routes.internal_roadmap_worker",
+            "app.api.routes.internal_events",
+            "app.services.roadmap_event_consumer",
+        },
+    }
+    entrypoints_dir = BACKEND_APP_DIR / "services_entrypoints"
+    for fname, allowed_app_imports in extracted.items():
+        py_file = entrypoints_dir / f"{fname}.py"
+        assert py_file.exists(), f"Missing extracted entrypoint {py_file}"
+        imports = _extract_imported_modules(py_file)
+        assert not any(
+            imp == "app.main" or imp.startswith("app.main.") or imp == "app.services_entrypoints.core_api"
+            for imp in imports
+        ), f"{fname}.py must not depend on monolith app.main or core_api: {imports}"
+        for imp in imports:
+            if imp.startswith(("app.api.", "app.services.", "app.repositories.", "app.models.", "app.graphs.", "app.ai.")):
+                assert any(imp == a or imp.startswith(f"{a}.") for a in allowed_app_imports), (
+                    f"Unexpected cross-service import {imp!r} inside {fname}.py"
+                )
+
+    deps_source = (BACKEND_APP_DIR / "core" / "deps.py").read_text(encoding="utf-8")
+    deps_tree = ast.parse(deps_source)
+    for node in ast.walk(deps_tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "get_current_user_id":
+            arg_names = [a.arg for a in node.args.args]
+            assert "db" not in arg_names, "get_current_user_id must not inject unused monolith get_db session"

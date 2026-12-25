@@ -368,3 +368,4 @@ otel_traces*.json
 *.otlp
 *-venv/
 backend/*-venv/
+.neon

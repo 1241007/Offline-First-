@@ -36,6 +36,7 @@ from app.contracts.outbox import (
     OutboxStatus,
     OutboxSweepResponse,
 )
+from app.core.cloud_tasks import enqueue_cloud_tasks_http_task
 from app.core.config import settings
 from app.middleware.correlation import correlation_id_var
 
@@ -285,9 +286,23 @@ async def _deliver_to_single_domain(
     *,
     monolith_db: Optional[AsyncSession] = None,
 ) -> bool:
-    """Deliver one committed envelope to one target domain via registered handler or HTTP."""
+    """Deliver one committed envelope to one target domain via registered handler, HTTP, or Cloud Tasks."""
+    base_url = _resolve_target_url(target_domain)
+    prefer_remote = bool(
+        base_url
+        and (
+            settings.outbox_dispatch_mode == "cloud_tasks"
+            or (
+                settings.outbox_dispatch_mode == "http"
+                and (
+                    (settings.service_domain or "").strip().lower() != target_domain
+                    or monolith_db is None
+                )
+            )
+        )
+    )
     handler = _DOMAIN_HANDLERS.get(target_domain)
-    if handler is not None:
+    if handler is not None and not prefer_remote:
         target_url = str(getattr(settings, f"{target_domain}_database_url", None) or "").strip()
         has_split_db = bool(target_url)
         monolith_dialect = (
@@ -310,7 +325,6 @@ async def _deliver_to_single_domain(
             await handler(target_session, envelope_dict)
         return True
 
-    base_url = _resolve_target_url(target_domain)
     if not base_url:
         if settings.outbox_dispatch_mode in ("http", "cloud_tasks"):
             raise RuntimeError(
@@ -328,14 +342,41 @@ async def _deliver_to_single_domain(
         raise RuntimeError(
             "Internal service token not configured for cross-service outbox HTTP delivery"
         )
-    async with httpx.AsyncClient(timeout=5.0) as client:
+
+    delivery_headers = {
+        "X-Internal-Service-Token": token,
+        "X-Correlation-ID": str(envelope_dict.get("correlation_id") or ""),
+    }
+    delivery_payload = {
+        "target_domain": target_domain,
+        "envelope": envelope_dict,
+    }
+    delivery_url = f"{base_url}/internal/v1/events/deliver"
+
+    if settings.outbox_dispatch_mode == "cloud_tasks" or (
+        settings.cloud_tasks_enabled and settings.cloud_tasks_queue_path
+    ):
+        queue_path = (settings.cloud_tasks_queue_path or "").strip()
+        if not queue_path:
+            raise RuntimeError(
+                "cloud_tasks_queue_path must be configured when outbox_dispatch_mode='cloud_tasks'"
+            )
+        async with httpx.AsyncClient(timeout=settings.cloud_tasks_timeout_seconds) as client:
+            await enqueue_cloud_tasks_http_task(
+                queue_path=queue_path,
+                target_url=delivery_url,
+                payload=delivery_payload,
+                headers=delivery_headers,
+                task_id=f"outbox-{target_domain}-{envelope_dict.get('event_id')}",
+                http_client=client,
+            )
+        return True
+
+    async with httpx.AsyncClient(timeout=settings.internal_http_timeout_seconds) as client:
         resp = await client.post(
-            f"{base_url}/internal/v1/events/deliver",
-            json={"target_domain": target_domain, "envelope": envelope_dict},
-            headers={
-                "X-Internal-Service-Token": token,
-                "X-Correlation-ID": str(envelope_dict.get("correlation_id") or ""),
-            },
+            delivery_url,
+            json=delivery_payload,
+            headers=delivery_headers,
         )
         resp.raise_for_status()
     return True

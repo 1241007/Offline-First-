@@ -261,9 +261,8 @@ async def test_extracted_worker_execute_duplicate_and_delayed_delivery_idempoten
         register_roadmap_job_notifier(_forbid_notify)
         monkeypatch.setattr(settings, "internal_service_token", "phase6-worker-secret")
         monkeypatch.setattr(settings, "roadmap_worker_internal_url", "http://worker-internal.local")
-        monkeypatch.setattr(settings, "outbox_dispatch_mode", "cloud_tasks")
-        monkeypatch.setattr(settings, "cloud_tasks_enabled", True)
-        monkeypatch.setattr(settings, "cloud_tasks_queue_path", "projects/p/locations/us/queues/roadmap-jobs")
+        monkeypatch.setattr(settings, "outbox_dispatch_mode", "http")
+        monkeypatch.setattr(settings, "cloud_tasks_enabled", False)
         monkeypatch.setattr(settings, "ai_service_internal_url", None)
         monkeypatch.setattr(settings, "roadmap_database_url", None)
         monkeypatch.setattr(settings, "service_domain", "core")
@@ -297,8 +296,6 @@ async def test_extracted_worker_execute_duplicate_and_delayed_delivery_idempoten
                 "app.services.personalized_roadmap_service.fetch_ai_memories_summary",
                 AsyncMock(return_value=None),
             ),
-            patch("app.services.curriculum_composer.CurriculumComposer._generate_blueprint", AsyncMock(return_value=blueprint)),
-            patch("app.services.curriculum_composer.CurriculumComposer._enrich_nodes_via_llm", AsyncMock(return_value=None)),
         ):
             async with rm_factory() as s:
                 svc = PersonalizedRoadmapService(s)
@@ -313,7 +310,7 @@ async def test_extracted_worker_execute_duplicate_and_delayed_delivery_idempoten
 
             # Inspect completed job + persisted roadmap
             async with rm_factory() as check_db:
-                completed_job = await check_db.get(RoadmapGenerationJob, job_resp.jobId)
+                completed_job = await check_db.get(RoadmapGenerationJob, job_resp.job_id)
                 assert completed_job is not None
                 assert completed_job.status == "COMPLETED"
                 assert completed_job.roadmap_id is not None
@@ -328,7 +325,7 @@ async def test_extracted_worker_execute_duplicate_and_delayed_delivery_idempoten
             ) as wc:
                 dup_done = await wc.post(
                     "/internal/v1/worker/roadmap-jobs/execute",
-                    json={"job_id": job_resp.jobId},
+                    json={"job_id": job_resp.job_id},
                     headers={"X-Internal-Service-Token": "phase6-worker-secret"},
                 )
                 assert dup_done.status_code == 200
@@ -429,13 +426,14 @@ async def test_worker_crash_recovery_sweep_transient_dispatch_failure_and_snapsh
         sess_missed = str(uuid.uuid4())
         sess_crashed = str(uuid.uuid4())
         sess_bad_snap = str(uuid.uuid4())
+        sess_exhausted = str(uuid.uuid4())
         crashed_job_id = str(uuid.uuid4())
         exhausted_job_id = str(uuid.uuid4())
         bad_snap_job_id = str(uuid.uuid4())
 
         now = datetime.now(timezone.utc)
         async with rm_factory() as s:
-            for sid in (sess_missed, sess_crashed, sess_bad_snap):
+            for sid in (sess_missed, sess_crashed, sess_bad_snap, sess_exhausted):
                 s.add(
                     RoadmapAssessmentSession(
                         id=sid,
@@ -507,7 +505,7 @@ async def test_worker_crash_recovery_sweep_transient_dispatch_failure_and_snapsh
                 RoadmapGenerationJob(
                     id=exhausted_job_id,
                     user_id=user_id,
-                    session_id=sess_crashed,
+                    session_id=sess_exhausted,
                     idempotency_key="exhausted-worker-1",
                     status="RUNNING",
                     attempt_count=3,
@@ -519,34 +517,30 @@ async def test_worker_crash_recovery_sweep_transient_dispatch_failure_and_snapsh
             )
             await s.commit()
 
-        with (
-            patch("app.services.curriculum_composer.CurriculumComposer._generate_blueprint", AsyncMock(return_value=blueprint)),
-            patch("app.services.curriculum_composer.CurriculumComposer._enrich_nodes_via_llm", AsyncMock(return_value=None)),
-        ):
-            async with httpx.AsyncClient(
-                transport=ASGITransport(app=roadmap_worker_app),
-                base_url="http://worker",
-            ) as wc:
-                sweep_resp = await wc.post(
-                    "/internal/v1/worker/roadmap-jobs/sweep",
-                    json={"limit": 10},
-                    headers={"X-Internal-Service-Token": "phase6-worker-secret"},
-                )
-                assert sweep_resp.status_code == 200
-                body = sweep_resp.json()
-                assert body["failed_exhausted"] == 1
-                assert set(body["triggered_job_ids"]) == {
-                    bad_snap_job_id,
-                    missed_resp.jobId,
-                    crashed_job_id,
-                }
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=roadmap_worker_app),
+            base_url="http://worker",
+        ) as wc:
+            sweep_resp = await wc.post(
+                "/internal/v1/worker/roadmap-jobs/sweep",
+                json={"limit": 10},
+                headers={"X-Internal-Service-Token": "phase6-worker-secret"},
+            )
+            assert sweep_resp.status_code == 200
+            body = sweep_resp.json()
+            assert body["failed_exhausted"] == 1
+            assert set(body["triggered_job_ids"]) == {
+                bad_snap_job_id,
+                missed_resp.job_id,
+                crashed_job_id,
+            }
 
         async with rm_factory() as verify_db:
             bad_row = await verify_db.get(RoadmapGenerationJob, bad_snap_job_id)
             assert bad_row is not None and bad_row.status == "FAILED"
             assert bad_row.error_code == "INVALID_CONTEXT_SNAPSHOT"
 
-            missed_row = await verify_db.get(RoadmapGenerationJob, missed_resp.jobId)
+            missed_row = await verify_db.get(RoadmapGenerationJob, missed_resp.job_id)
             assert missed_row is not None and missed_row.status == "COMPLETED"
             assert missed_row.roadmap_id is not None
 
@@ -558,6 +552,45 @@ async def test_worker_crash_recovery_sweep_transient_dispatch_failure_and_snapsh
             exhausted_row = await verify_db.get(RoadmapGenerationJob, exhausted_job_id)
             assert exhausted_row is not None and exhausted_row.status == "FAILED"
             assert exhausted_row.error_code == "WORKER_LEASE_EXPIRED"
+
+        # Manual retry transitions FAILED -> QUEUED and triggers worker /execute
+        retry_calls: list[str] = []
+        real_client = httpx.AsyncClient
+
+        class _RetryRoutingClient:
+            def __init__(self, *args, **kwargs):
+                self._timeout = kwargs.get("timeout", 5.0)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url: str, **kwargs):
+                retry_calls.append(url)
+                if url.startswith("http://worker-internal.local"):
+                    async with real_client(
+                        transport=ASGITransport(app=roadmap_worker_app),
+                        base_url="http://worker-internal.local",
+                        timeout=self._timeout,
+                    ) as wc:
+                        return await wc.post(url[len("http://worker-internal.local") :], **kwargs)
+                raise AssertionError(f"Unexpected HTTP call: {url}")
+
+        with patch(
+            "app.services.roadmap_worker_dispatcher.httpx.AsyncClient",
+            _RetryRoutingClient,
+        ):
+            async with rm_factory() as retry_db:
+                svc = PersonalizedRoadmapService(retry_db)
+                retried = await svc.retry_generation_job(user_id, exhausted_job_id)
+        assert retried.status in ("QUEUED", "COMPLETED")
+        assert retry_calls == ["http://worker-internal.local/internal/v1/worker/roadmap-jobs/execute"]
+        async with rm_factory() as verify_retry_db:
+            exhausted_after = await verify_retry_db.get(RoadmapGenerationJob, exhausted_job_id)
+            assert exhausted_after is not None and exhausted_after.status == "COMPLETED"
+            assert exhausted_after.roadmap_id is not None
     finally:
         roadmap_worker_app.dependency_overrides.clear()
         await rm_eng.dispose()
@@ -596,6 +629,10 @@ async def test_waiting_for_ai_resume_via_worker_trigger_without_notify(tmp_path,
                         "idempotent_replay": False,
                     },
                 )
+                resp._request = httpx.Request("POST", url)
+                return resp
+            if url == "http://ai-internal.local/internal/v1/resources/discover":
+                resp = httpx.Response(200, json={"resources": []})
                 resp._request = httpx.Request("POST", url)
                 return resp
             if url.startswith("http://worker-internal.local"):
@@ -670,13 +707,11 @@ async def test_waiting_for_ai_resume_via_worker_trigger_without_notify(tmp_path,
                 correlation_id="cid-phase6-resume",
                 payload=AIGenerationCompletedPayload(
                     generation_id="ai-gen-phase6-1",
-                    requester_service="roadmap",
-                    requester_user_id=user_id,
                     roadmap_job_id=job_id,
                     capability_id="curriculum_full_compose",
                     result={"blueprint": blueprint, "enriched": True},
                     usage_metadata={"model_used": "fake-llm"},
-                ).model_dump(mode="json"),
+                ),
             ).model_dump(mode="json")
 
             ev_resp = await wc.post(

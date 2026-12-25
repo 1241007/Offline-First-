@@ -1,0 +1,145 @@
+# Extracted 5-service runtime topology backed by the 4 isolated PostgreSQL databases.
+# Usage (from infra/docker):
+#   docker compose -f docker-compose.yml -f docker-compose.services.yml up -d
+
+services:
+  auth-api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: auth-api
+    container_name: edunova-auth-api
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SERVICE_DOMAIN: auth
+      DATABASE_URL: postgresql://edunova_auth_runtime:edunova_auth_runtime_dev@auth-db:5432/edunova_auth
+      AUTH_DATABASE_URL: postgresql://edunova_auth_runtime:edunova_auth_runtime_dev@auth-db:5432/edunova_auth
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "1"
+      DB_STATEMENT_CACHE_SIZE: "0"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-edunova-dev-secret-key-32bytes-long-change-in-production!}
+      JWT_SIGNING_ALGORITHM: RS256
+      JWT_ACCEPT_LEGACY_HS256: ${JWT_ACCEPT_LEGACY_HS256:-true}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-compose-secret-32bytes}
+      OUTBOX_DISPATCH_MODE: http
+      OUTBOX_SWEEP_INTERVAL_MINUTES: "15"
+      LEARNING_SERVICE_INTERNAL_URL: http://learning-api:8080
+      AI_SERVICE_INTERNAL_URL: http://ai-api:8080
+      ROADMAP_SERVICE_INTERNAL_URL: http://roadmap-api:8080
+    ports:
+      - "8081:8080"
+    depends_on:
+      auth-db:
+        condition: service_healthy
+
+  learning-api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: learning-api
+    container_name: edunova-learning-api
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SERVICE_DOMAIN: learning
+      DATABASE_URL: postgresql://edunova_learning_runtime:edunova_learning_runtime_dev@learning-db:5432/edunova_learning
+      LEARNING_DATABASE_URL: postgresql://edunova_learning_runtime:edunova_learning_runtime_dev@learning-db:5432/edunova_learning
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "1"
+      DB_STATEMENT_CACHE_SIZE: "0"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-edunova-dev-secret-key-32bytes-long-change-in-production!}
+      JWT_SIGNING_ALGORITHM: RS256
+      JWT_JWKS_URL: http://auth-api:8080/.well-known/jwks.json
+      JWT_ACCEPT_LEGACY_HS256: ${JWT_ACCEPT_LEGACY_HS256:-true}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-compose-secret-32bytes}
+      OUTBOX_DISPATCH_MODE: http
+      OUTBOX_SWEEP_INTERVAL_MINUTES: "15"
+      AI_SERVICE_INTERNAL_URL: http://ai-api:8080
+    ports:
+      - "8082:8080"
+    depends_on:
+      learning-db:
+        condition: service_healthy
+
+  ai-api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: ai-api
+    container_name: edunova-ai-api
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SERVICE_DOMAIN: ai
+      DATABASE_URL: postgresql://edunova_ai_runtime:edunova_ai_runtime_dev@ai-db:5432/edunova_ai
+      AI_DATABASE_URL: postgresql://edunova_ai_runtime:edunova_ai_runtime_dev@ai-db:5432/edunova_ai
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "1"
+      DB_STATEMENT_CACHE_SIZE: "0"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-edunova-dev-secret-key-32bytes-long-change-in-production!}
+      JWT_SIGNING_ALGORITHM: RS256
+      JWT_JWKS_URL: http://auth-api:8080/.well-known/jwks.json
+      JWT_ACCEPT_LEGACY_HS256: ${JWT_ACCEPT_LEGACY_HS256:-true}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-compose-secret-32bytes}
+      OUTBOX_DISPATCH_MODE: http
+      OUTBOX_SWEEP_INTERVAL_MINUTES: "15"
+      LEARNING_SERVICE_INTERNAL_URL: http://learning-api:8080
+      ROADMAP_SERVICE_INTERNAL_URL: http://roadmap-api:8080
+    ports:
+      - "8083:8080"
+    depends_on:
+      ai-db:
+        condition: service_healthy
+
+  roadmap-api:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: roadmap-api
+    container_name: edunova-roadmap-api
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SERVICE_DOMAIN: roadmap
+      DATABASE_URL: postgresql://edunova_roadmap_runtime:edunova_roadmap_runtime_dev@roadmap-db:5432/edunova_roadmap
+      ROADMAP_DATABASE_URL: postgresql://edunova_roadmap_runtime:edunova_roadmap_runtime_dev@roadmap-db:5432/edunova_roadmap
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "1"
+      DB_STATEMENT_CACHE_SIZE: "0"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-edunova-dev-secret-key-32bytes-long-change-in-production!}
+      JWT_SIGNING_ALGORITHM: RS256
+      JWT_JWKS_URL: http://auth-api:8080/.well-known/jwks.json
+      JWT_ACCEPT_LEGACY_HS256: ${JWT_ACCEPT_LEGACY_HS256:-true}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-compose-secret-32bytes}
+      OUTBOX_DISPATCH_MODE: http
+      OUTBOX_SWEEP_INTERVAL_MINUTES: "15"
+      LEARNING_SERVICE_INTERNAL_URL: http://learning-api:8080
+      AI_SERVICE_INTERNAL_URL: http://ai-api:8080
+      ROADMAP_WORKER_INTERNAL_URL: http://roadmap-worker:8080
+    ports:
+      - "8084:8080"
+    depends_on:
+      roadmap-db:
+        condition: service_healthy
+
+  roadmap-worker:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+      target: roadmap-worker
+    container_name: edunova-roadmap-worker
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      SERVICE_DOMAIN: roadmap-worker
+      DATABASE_URL: postgresql://edunova_roadmap_runtime:edunova_roadmap_runtime_dev@roadmap-db:5432/edunova_roadmap
+      ROADMAP_DATABASE_URL: postgresql://edunova_roadmap_runtime:edunova_roadmap_runtime_dev@roadmap-db:5432/edunova_roadmap
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "1"
+      DB_STATEMENT_CACHE_SIZE: "0"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-edunova-dev-secret-key-32bytes-long-change-in-production!}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev-internal-compose-secret-32bytes}
+      OUTBOX_DISPATCH_MODE: http
+      OUTBOX_SWEEP_INTERVAL_MINUTES: "15"
+      AI_SERVICE_INTERNAL_URL: http://ai-api:8080
+    ports:
+      - "8085:8080"
+    depends_on:
+      roadmap-db:
+        condition: service_healthy

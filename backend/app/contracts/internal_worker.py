@@ -22,6 +22,7 @@ class RoadmapJobExecuteResponse(BaseModel):
 class RoadmapJobSweepRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=100)
     stale_waiting_seconds: float = Field(default=45.0, ge=5.0, le=3600.0)
+    dispatch_only: Optional[bool] = None
 
 
 class RoadmapJobSweepResponse(BaseModel):
@@ -29,3 +30,4 @@ class RoadmapJobSweepResponse(BaseModel):
     failed_exhausted: int
     reclaimed_or_queued_triggered: int
     triggered_job_ids: List[str] = Field(default_factory=list)
+    dispatch_mode: str = "inline"

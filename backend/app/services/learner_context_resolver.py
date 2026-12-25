@@ -91,9 +91,13 @@ class ResolvedLearnerContext:
 class LearnerContextResolver:
     """Resolves trusted learner curriculum context without cross-domain DB access."""
 
-    def __init__(self, db: AsyncSession, *, http_timeout_seconds: float = 2.0):
+    def __init__(self, db: AsyncSession, *, http_timeout_seconds: Optional[float] = None):
         self.db = db
-        self.http_timeout_seconds = http_timeout_seconds
+        self.http_timeout_seconds = (
+            http_timeout_seconds
+            if http_timeout_seconds is not None
+            else settings.internal_http_timeout_seconds
+        )
 
     @staticmethod
     def _to_resolved(proj: LearnerContextProjection) -> ResolvedLearnerContext:

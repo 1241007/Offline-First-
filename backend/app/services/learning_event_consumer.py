@@ -22,6 +22,7 @@ from app.core.outbox import (
     dispatch_after_commit,
     enqueue_outbox_event,
     has_inbox_event_for_aggregate,
+    register_domain_event_handler,
 )
 from app.models import (
     UserCourseProgress,
@@ -135,3 +136,6 @@ async def handle_learning_event(
         await dispatch_after_commit(db, outbox_rows, monolith_db=db)
     logger.info("Processed Learning inbox event: type=%s event_id=%s", event_type, envelope_dict.get("event_id"))
     return True
+
+
+register_domain_event_handler("learning", handle_learning_event)

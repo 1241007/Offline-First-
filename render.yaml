@@ -1,0 +1,295 @@
+# Stack B Render Blueprint: 5 independent free-tier Docker web services
+# Backed by 2 Neon Postgres + 2 Supabase Postgres domain databases and fronted by
+# the Cloudflare Worker API Gateway (infra/cloudflare-gateway).
+# Note: Render builds the final stage (`ai-api`, dependency/artifact superset) of
+# ./Dockerfile and runs each service's isolated ASGI entrypoint via dockerCommand.
+
+services:
+  - type: web
+    name: edunova-auth-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.auth_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    healthCheckPath: /api/v1/health/ready
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SERVICE_DOMAIN
+        value: auth
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_DATABASE_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_STATEMENT_CACHE_SIZE
+        value: "0"
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_SIGNING_ALGORITHM
+        value: RS256
+      - key: JWT_KEY_ID
+        value: edunova-key-1
+      - key: JWT_PRIVATE_KEY_PEM
+        sync: false
+      - key: JWT_PUBLIC_KEY_PEM
+        sync: false
+      - key: JWT_ACCEPT_LEGACY_HS256
+        value: "false"
+      - key: INTERNAL_SERVICE_TOKEN
+        sync: false
+      - key: CLOUD_RUN_ORIGIN_AUTH_MODE
+        value: origin_verify
+      - key: ORIGIN_VERIFY_SECRET
+        sync: false
+      - key: OUTBOX_DISPATCH_MODE
+        value: http
+      - key: OUTBOX_INLINE_DISPATCH
+        value: "true"
+      - key: OUTBOX_SWEEP_INTERVAL_MINUTES
+        value: "20"
+      - key: INTERNAL_HTTP_TIMEOUT_SECONDS
+        value: "40"
+      - key: ROADMAP_WORKER_ASYNC_EXECUTE
+        value: "true"
+      - key: LEARNING_SERVICE_INTERNAL_URL
+        sync: false
+      - key: AI_SERVICE_INTERNAL_URL
+        sync: false
+      - key: ROADMAP_SERVICE_INTERNAL_URL
+        sync: false
+
+  - type: web
+    name: edunova-learning-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.learning_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    healthCheckPath: /api/v1/health/ready
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SERVICE_DOMAIN
+        value: learning
+      - key: DATABASE_URL
+        sync: false
+      - key: LEARNING_DATABASE_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_STATEMENT_CACHE_SIZE
+        value: "0"
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_SIGNING_ALGORITHM
+        value: RS256
+      - key: JWT_PUBLIC_KEY_PEM
+        sync: false
+      - key: JWT_JWKS_URL
+        sync: false
+      - key: JWT_JWKS_COOLDOWN_SECONDS
+        value: "5"
+      - key: JWT_ACCEPT_LEGACY_HS256
+        value: "false"
+      - key: INTERNAL_SERVICE_TOKEN
+        sync: false
+      - key: CLOUD_RUN_ORIGIN_AUTH_MODE
+        value: origin_verify
+      - key: ORIGIN_VERIFY_SECRET
+        sync: false
+      - key: OUTBOX_DISPATCH_MODE
+        value: http
+      - key: OUTBOX_INLINE_DISPATCH
+        value: "true"
+      - key: OUTBOX_SWEEP_INTERVAL_MINUTES
+        value: "20"
+      - key: INTERNAL_HTTP_TIMEOUT_SECONDS
+        value: "40"
+      - key: ROADMAP_WORKER_ASYNC_EXECUTE
+        value: "true"
+      - key: AI_SERVICE_INTERNAL_URL
+        sync: false
+      - key: ROADMAP_SERVICE_INTERNAL_URL
+        sync: false
+
+  - type: web
+    name: edunova-ai-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.ai_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    healthCheckPath: /api/v1/health/ready
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SERVICE_DOMAIN
+        value: ai
+      - key: DATABASE_URL
+        sync: false
+      - key: AI_DATABASE_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_STATEMENT_CACHE_SIZE
+        value: "0"
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_SIGNING_ALGORITHM
+        value: RS256
+      - key: JWT_PUBLIC_KEY_PEM
+        sync: false
+      - key: JWT_JWKS_URL
+        sync: false
+      - key: JWT_JWKS_COOLDOWN_SECONDS
+        value: "5"
+      - key: JWT_ACCEPT_LEGACY_HS256
+        value: "false"
+      - key: INTERNAL_SERVICE_TOKEN
+        sync: false
+      - key: CLOUD_RUN_ORIGIN_AUTH_MODE
+        value: origin_verify
+      - key: ORIGIN_VERIFY_SECRET
+        sync: false
+      - key: OUTBOX_DISPATCH_MODE
+        value: http
+      - key: OUTBOX_INLINE_DISPATCH
+        value: "true"
+      - key: OUTBOX_SWEEP_INTERVAL_MINUTES
+        value: "20"
+      - key: INTERNAL_HTTP_TIMEOUT_SECONDS
+        value: "40"
+      - key: ROADMAP_WORKER_ASYNC_EXECUTE
+        value: "true"
+      - key: LEARNING_SERVICE_INTERNAL_URL
+        sync: false
+      - key: ROADMAP_SERVICE_INTERNAL_URL
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: nvidia/nemotron-3-ultra-550b-a55b:free
+      - key: EMBEDDING_PROVIDER
+        value: local_e5
+
+  - type: web
+    name: edunova-roadmap-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.roadmap_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    healthCheckPath: /api/v1/health/ready
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SERVICE_DOMAIN
+        value: roadmap
+      - key: DATABASE_URL
+        sync: false
+      - key: ROADMAP_DATABASE_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_STATEMENT_CACHE_SIZE
+        value: "0"
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_SIGNING_ALGORITHM
+        value: RS256
+      - key: JWT_PUBLIC_KEY_PEM
+        sync: false
+      - key: JWT_JWKS_URL
+        sync: false
+      - key: JWT_JWKS_COOLDOWN_SECONDS
+        value: "5"
+      - key: JWT_ACCEPT_LEGACY_HS256
+        value: "false"
+      - key: INTERNAL_SERVICE_TOKEN
+        sync: false
+      - key: CLOUD_RUN_ORIGIN_AUTH_MODE
+        value: origin_verify
+      - key: ORIGIN_VERIFY_SECRET
+        sync: false
+      - key: OUTBOX_DISPATCH_MODE
+        value: http
+      - key: OUTBOX_INLINE_DISPATCH
+        value: "true"
+      - key: OUTBOX_SWEEP_INTERVAL_MINUTES
+        value: "20"
+      - key: INTERNAL_HTTP_TIMEOUT_SECONDS
+        value: "40"
+      - key: ROADMAP_WORKER_ASYNC_EXECUTE
+        value: "true"
+      - key: LEARNING_SERVICE_INTERNAL_URL
+        sync: false
+      - key: AI_SERVICE_INTERNAL_URL
+        sync: false
+      - key: ROADMAP_WORKER_INTERNAL_URL
+        sync: false
+
+  - type: web
+    name: edunova-roadmap-worker
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.roadmap_worker_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    healthCheckPath: /api/v1/health/ready
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SERVICE_DOMAIN
+        value: roadmap-worker
+      - key: DATABASE_URL
+        sync: false
+      - key: ROADMAP_DATABASE_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "2"
+      - key: DB_MAX_OVERFLOW
+        value: "1"
+      - key: DB_STATEMENT_CACHE_SIZE
+        value: "0"
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: JWT_SIGNING_ALGORITHM
+        value: RS256
+      - key: INTERNAL_SERVICE_TOKEN
+        sync: false
+      - key: CLOUD_RUN_ORIGIN_AUTH_MODE
+        value: origin_verify
+      - key: ORIGIN_VERIFY_SECRET
+        sync: false
+      - key: OUTBOX_DISPATCH_MODE
+        value: http
+      - key: OUTBOX_INLINE_DISPATCH
+        value: "true"
+      - key: OUTBOX_SWEEP_INTERVAL_MINUTES
+        value: "20"
+      - key: INTERNAL_HTTP_TIMEOUT_SECONDS
+        value: "40"
+      - key: ROADMAP_WORKER_ASYNC_EXECUTE
+        value: "true"
+      - key: LEARNING_SERVICE_INTERNAL_URL
+        sync: false
+      - key: AI_SERVICE_INTERNAL_URL
+        sync: false
+      - key: ROADMAP_WORKER_INTERNAL_URL
+        sync: false

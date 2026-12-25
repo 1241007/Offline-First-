@@ -79,7 +79,7 @@ async def fetch_learning_context(
                 message="Internal service authentication is unavailable",
             )
         try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
+            async with httpx.AsyncClient(timeout=settings.internal_http_timeout_seconds) as client:
                 resp = await client.get(
                     f"{base_url}/internal/v1/learners/{user_id}/context",
                     params={"target_domain": target_domain},
@@ -142,7 +142,7 @@ async def fetch_ai_memories_summary(
         if not token:
             return None
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
+            async with httpx.AsyncClient(timeout=settings.internal_http_timeout_seconds) as client:
                 resp = await client.get(
                     f"{base_url}/internal/v1/memories/{user_id}/summary",
                     params={"limit": limit},
@@ -185,7 +185,10 @@ async def call_internal_tutor_turn(
         token = settings.get_internal_service_token()
         if not token:
             return None
-        http_timeout = max(2.0, min(float(req.timeout_seconds or 12.0) + 2.0, 20.0))
+        http_timeout = max(
+            float(settings.internal_http_timeout_seconds),
+            float(req.timeout_seconds or 12.0) + 2.0,
+        )
         try:
             async with httpx.AsyncClient(timeout=http_timeout) as client:
                 resp = await client.post(
@@ -242,7 +245,7 @@ async def discover_internal_resources(
         token = settings.get_internal_service_token()
         if token:
             try:
-                async with httpx.AsyncClient(timeout=4.0) as client:
+                async with httpx.AsyncClient(timeout=settings.internal_http_timeout_seconds) as client:
                     resp = await client.post(
                         f"{base_url}/internal/v1/resources/discover",
                         json=req.model_dump(mode="json"),
@@ -328,7 +331,9 @@ async def submit_internal_ai_generation(
         headers = _internal_headers()
         headers["Idempotency-Key"] = idempotency_key
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(
+                timeout=max(10.0, float(settings.internal_http_timeout_seconds))
+            ) as client:
                 resp = await client.post(
                     f"{base_url}/internal/v1/generations",
                     json=req.model_dump(mode="json"),
@@ -374,7 +379,7 @@ async def poll_internal_ai_generation_status(
         if not token:
             return None
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=settings.internal_http_timeout_seconds) as client:
                 resp = await client.get(
                     f"{base_url}/internal/v1/generations/{generation_id}",
                     headers=_internal_headers(),

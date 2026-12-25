@@ -22,6 +22,7 @@ from app.core.errors import AuthException
 from app.core.rate_limit import limiter
 from app.core.security import validate_jwt_configuration
 from app.middleware.correlation import CorrelationIdMiddleware, correlation_id_var
+from app.middleware.origin_auth import CloudRunOriginAuthMiddleware
 from app.observability.langsmith_config import (
     configure_langsmith,
     flush_langsmith,
@@ -106,6 +107,7 @@ def create_service_app(
 
     app.state.limiter = limiter
     app.add_middleware(SlowAPIMiddleware)
+    app.add_middleware(CloudRunOriginAuthMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
     app.add_middleware(
         CORSMiddleware,

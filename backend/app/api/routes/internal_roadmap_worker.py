@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 
 from app.contracts.internal_worker import (
     RoadmapJobExecuteRequest,
@@ -12,6 +13,7 @@ from app.contracts.internal_worker import (
     RoadmapJobSweepRequest,
     RoadmapJobSweepResponse,
 )
+from app.core.config import settings
 from app.core.database import (
     get_db,
     get_domain_session_factory,
@@ -47,8 +49,21 @@ async def execute_roadmap_job_endpoint(
     payload: RoadmapJobExecuteRequest,
     request: Request,
 ):
-    """Claim (atomically) and execute a single roadmap generation job to checkpoint/completion."""
+    """
+    Claim (atomically) and execute a single roadmap generation job.
+    When `ROADMAP_WORKER_ASYNC_EXECUTE` is enabled (e.g. Render), newly claimed jobs
+    return `202 Accepted` immediately while execution continues asynchronously.
+    """
     worker = RoadmapJobWorker(session_factory=_resolve_worker_session_factory(request))
+    if settings.roadmap_worker_async_execute:
+        result = await worker.schedule_job_by_id(payload.job_id)
+        if result.get("claimed"):
+            return JSONResponse(
+                status_code=202,
+                content=RoadmapJobExecuteResponse(**result).model_dump(),
+            )
+        return RoadmapJobExecuteResponse(**result)
+
     result = await worker.process_job_by_id(payload.job_id)
     return RoadmapJobExecuteResponse(**result)
 
@@ -63,5 +78,6 @@ async def sweep_roadmap_jobs_endpoint(
     result = await worker.sweep_recovery(
         limit=payload.limit,
         stale_waiting_seconds=payload.stale_waiting_seconds,
+        dispatch_only=payload.dispatch_only,
     )
     return RoadmapJobSweepResponse(**result)

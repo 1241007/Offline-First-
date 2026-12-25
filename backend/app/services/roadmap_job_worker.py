@@ -36,6 +36,14 @@ from app.services.roadmap_internal_clients import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_LEASE_SECONDS = 60
+_PENDING_WORKER_TASKS: set[asyncio.Task[Any]] = set()
+
+
+async def drain_roadmap_worker_tasks() -> None:
+    """Await all background tasks spawned by async roadmap worker execution."""
+    while _PENDING_WORKER_TASKS:
+        pending = list(_PENDING_WORKER_TASKS)
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 class LeaseLostError(RuntimeError):
@@ -396,14 +404,74 @@ class RoadmapJobWorker:
                 "detail": final_row.error_code,
             }
 
+    async def schedule_job_by_id(
+        self, job_id: str, *, use_ai: bool = True
+    ) -> Dict[str, Any]:
+        """Claim a job atomically and run execution asynchronously in the background."""
+        factory = self._get_factory()
+        async with factory() as db:
+            claimed = await self.claim_job_by_id(db, job_id)
+            if not claimed:
+                row = (
+                    await db.execute(
+                        select(RoadmapGenerationJob).where(
+                            RoadmapGenerationJob.id == job_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                if row is None:
+                    return {
+                        "job_id": job_id,
+                        "claimed": False,
+                        "status": "NOT_FOUND",
+                        "roadmap_id": None,
+                        "detail": "Generation job not found",
+                    }
+                status_val = (
+                    "ALREADY_RUNNING" if row.status == "RUNNING" else row.status
+                )
+                return {
+                    "job_id": job_id,
+                    "claimed": False,
+                    "status": status_val,
+                    "roadmap_id": row.roadmap_id,
+                    "detail": (
+                        f"Active lease held by {row.worker_id}"
+                        if row.status == "RUNNING"
+                        else f"Job in status {row.status}"
+                    ),
+                }
+
+        async def _runner() -> None:
+            try:
+                await self.execute_job(job_id, use_ai=use_ai)
+            except Exception as exc:
+                logger.exception("Async roadmap job execution failed for job_id=%s: %s", job_id, exc)
+
+        task = asyncio.create_task(_runner())
+        _PENDING_WORKER_TASKS.add(task)
+        task.add_done_callback(_PENDING_WORKER_TASKS.discard)
+        return {
+            "job_id": job_id,
+            "claimed": True,
+            "status": "RUNNING",
+            "roadmap_id": None,
+            "detail": "ASYNCHRONOUSLY_SCHEDULED",
+        }
+
     async def sweep_recovery(
         self,
         *,
         limit: int = 10,
         stale_waiting_seconds: float = 45.0,
         use_ai: bool = True,
+        dispatch_only: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        """Bounded recovery sweep for WAITING_FOR_AI, expired RUNNING leases, and missed QUEUED jobs."""
+        """
+        Bounded recovery sweep for WAITING_FOR_AI, expired RUNNING leases, and missed QUEUED jobs.
+        When `dispatch_only=True` (or automatic Cloud Tasks / async worker mode), enqueues triggers
+        asynchronously without blocking the sweep request synchronously on job execution.
+        """
         factory = self._get_factory()
         now = datetime.now(timezone.utc)
         async with factory() as db:
@@ -428,7 +496,49 @@ class RoadmapJobWorker:
             )
             candidate_ids = list((await db.execute(candidate_q)).scalars().all())
 
+        use_cloud_tasks = bool(
+            settings.cloud_tasks_enabled
+            and settings.cloud_tasks_queue_path
+            and settings.roadmap_worker_internal_url
+        )
+        use_async_http = bool(
+            settings.roadmap_worker_async_execute
+            and settings.roadmap_worker_internal_url
+        )
+        should_dispatch_only = (
+            bool(dispatch_only)
+            if dispatch_only is not None
+            else (use_cloud_tasks or use_async_http)
+        )
+
         triggered_ids: list[str] = []
+        if should_dispatch_only:
+            from app.services.roadmap_worker_dispatcher import dispatch_roadmap_job_trigger
+
+            for cand_id in candidate_ids:
+                if await dispatch_roadmap_job_trigger(cand_id):
+                    triggered_ids.append(cand_id)
+            return {
+                "recovered_waiting": recovered_waiting,
+                "failed_exhausted": failed_exhausted,
+                "reclaimed_or_queued_triggered": len(triggered_ids),
+                "triggered_job_ids": triggered_ids,
+                "dispatch_mode": "cloud_tasks" if use_cloud_tasks else "async_http",
+            }
+
+        if settings.roadmap_worker_async_execute:
+            for cand_id in candidate_ids:
+                res = await self.schedule_job_by_id(cand_id, use_ai=use_ai)
+                if res.get("claimed"):
+                    triggered_ids.append(cand_id)
+            return {
+                "recovered_waiting": recovered_waiting,
+                "failed_exhausted": failed_exhausted,
+                "reclaimed_or_queued_triggered": len(triggered_ids),
+                "triggered_job_ids": triggered_ids,
+                "dispatch_mode": "async_local",
+            }
+
         for cand_id in candidate_ids:
             res = await self.process_job_by_id(cand_id, use_ai=use_ai)
             if res.get("claimed"):
@@ -439,6 +549,7 @@ class RoadmapJobWorker:
             "failed_exhausted": failed_exhausted,
             "reclaimed_or_queued_triggered": len(triggered_ids),
             "triggered_job_ids": triggered_ids,
+            "dispatch_mode": "inline",
         }
 
     async def process_next_available_job(self, use_ai: bool = True) -> Optional[str]:

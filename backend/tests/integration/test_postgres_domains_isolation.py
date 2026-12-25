@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.database import dispose_all_domain_engines
@@ -728,4 +728,298 @@ async def test_phase4_postgres_ai_roadmap_async_generation_and_deletion(monkeypa
         await dispose_all_domain_engines()
 
 
+@pytest.mark.asyncio
+async def test_phase7_five_services_e2e_postgres(monkeypatch):
+    """Run all 5 extracted services (without core_api) end-to-end against 4 live Docker Postgres DBs."""
+    from datetime import datetime, timedelta, timezone
+    import json as _json
+    from unittest.mock import AsyncMock
+
+    import httpx as _httpx
+    import jwt as _jwt
+
+    from app.core.config import settings
+    from app.core.database import get_domain_session_factory
+    from app.core.rate_limit import limiter
+    from app.core.security import clear_jwt_caches, create_access_token
+    from app.domains.roadmap.models import RoadmapAssessmentSession, RoadmapGenerationJob
+    from app.services.ai_curriculum_service import drain_ai_generation_tasks
+    from app.services.auth_service import AuthService
+    from app.services_entrypoints.auth_api import app as auth_app
+    from app.services_entrypoints.learning_api import app as learning_app
+    from app.services_entrypoints.roadmap_api import app as roadmap_app
+    from app.services_entrypoints.roadmap_worker_api import app as roadmap_worker_app
+    from tests.test_ai_roadmap_contract_boundary import _sample_canonical_blueprint
+    from tests.test_phase7_five_service_extraction import (
+        _gen_rsa_pem_pair,
+        _start_jwks_http_server,
+    )
+
+    run_for_domains(("auth", "learning", "ai", "roadmap"), "upgrade", "head", use_docker_defaults=True)
     await dispose_all_domain_engines()
+
+    monkeypatch.setenv("AUTH_DATABASE_URL", DOCKER_RUNTIME_URLS["auth"])
+    monkeypatch.setenv("LEARNING_DATABASE_URL", DOCKER_RUNTIME_URLS["learning"])
+    monkeypatch.setenv("AI_DATABASE_URL", DOCKER_RUNTIME_URLS["ai"])
+    monkeypatch.setenv("ROADMAP_DATABASE_URL", DOCKER_RUNTIME_URLS["roadmap"])
+    monkeypatch.setattr(settings, "auth_database_url", DOCKER_RUNTIME_URLS["auth"])
+    monkeypatch.setattr(settings, "learning_database_url", DOCKER_RUNTIME_URLS["learning"])
+    monkeypatch.setattr(settings, "ai_database_url", DOCKER_RUNTIME_URLS["ai"])
+    monkeypatch.setattr(settings, "roadmap_database_url", DOCKER_RUNTIME_URLS["roadmap"])
+
+    priv1, pub1 = _gen_rsa_pem_pair()
+    priv2, _ = _gen_rsa_pem_pair()
+    jwks_doc = {"keys": []}
+    jwks_server, jwks_url = _start_jwks_http_server(lambda: jwks_doc)
+
+    real_client = _httpx.AsyncClient
+    app_router_map = {
+        "http://auth-pg.local": auth_app,
+        "http://learning-pg.local": learning_app,
+        "http://ai-pg.local": ai_app,
+        "http://roadmap-pg.local": roadmap_app,
+        "http://worker-pg.local": roadmap_worker_app,
+    }
+
+    class _PgFiveServiceHttpClient:
+        def __init__(self, *args, **kwargs):
+            self._timeout = kwargs.get("timeout", 10.0)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def request(self, method: str, url: str, **kwargs):
+            for base, target_app in app_router_map.items():
+                if url.startswith(base):
+                    path = url[len(base) :]
+                    async with real_client(
+                        transport=ASGITransport(app=target_app),
+                        base_url=base,
+                        timeout=self._timeout,
+                    ) as c:
+                        return await c.request(method, path, **kwargs)
+            raise AssertionError(f"Unrouted Postgres 5-service URL: {method} {url}")
+
+        async def get(self, url: str, **kwargs):
+            return await self.request("GET", url, **kwargs)
+
+        async def post(self, url: str, **kwargs):
+            return await self.request("POST", url, **kwargs)
+
+    pg_email = f"phase7_{uuid.uuid4().hex[:8]}@example.com"
+    doc10_id = f"p7-pg-doc10-{uuid.uuid4().hex[:8]}"
+    doc12_id = f"p7-pg-doc12-{uuid.uuid4().hex[:8]}"
+    user_id: str | None = None
+    blueprint = _sample_canonical_blueprint()
+    prev_limiter = limiter.enabled
+    limiter.enabled = False
+    ai_rt_eng = create_async_engine(DOCKER_RUNTIME_URLS["ai"], connect_args={"statement_cache_size": 0})
+    try:
+        clear_jwt_caches()
+        internal_token = settings.get_internal_service_token() or "phase7-pg-internal-secret"
+        internal_headers = {"X-Internal-Service-Token": internal_token}
+
+        monkeypatch.setattr(settings, "internal_service_token", internal_token)
+        monkeypatch.setattr(settings, "jwt_signing_algorithm", "RS256")
+        monkeypatch.setattr(settings, "jwt_key_id", "pg-k1")
+        monkeypatch.setattr(settings, "jwt_private_key_pem", priv1)
+        monkeypatch.setattr(settings, "jwt_public_key_pem", None)
+        monkeypatch.setattr(settings, "jwt_additional_public_keys_json", None)
+        monkeypatch.setattr(settings, "jwt_jwks_url", None)
+        monkeypatch.setattr(settings, "jwt_jwks_cooldown_seconds", 0.0)
+        monkeypatch.setattr(settings, "jwt_accept_legacy_hs256", False)
+        monkeypatch.setattr(settings, "learning_service_internal_url", "http://learning-pg.local")
+        monkeypatch.setattr(settings, "ai_service_internal_url", "http://ai-pg.local")
+        monkeypatch.setattr(settings, "roadmap_service_internal_url", "http://roadmap-pg.local")
+        monkeypatch.setattr(settings, "roadmap_worker_internal_url", "http://worker-pg.local")
+        monkeypatch.setattr(settings, "outbox_dispatch_mode", "http")
+        monkeypatch.setattr(settings, "outbox_inline_dispatch", False)
+
+        monkeypatch.setattr("app.core.outbox.httpx.AsyncClient", _PgFiveServiceHttpClient)
+        monkeypatch.setattr("app.services.learner_context_resolver.httpx.AsyncClient", _PgFiveServiceHttpClient)
+        monkeypatch.setattr("app.services.roadmap_internal_clients.httpx.AsyncClient", _PgFiveServiceHttpClient)
+        monkeypatch.setattr("app.services.roadmap_worker_dispatcher.httpx.AsyncClient", _PgFiveServiceHttpClient)
+
+        async with real_client(transport=ASGITransport(app=auth_app), base_url="http://auth") as ac:
+            reg = await ac.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": "Phase7 PG Learner",
+                    "email": pg_email,
+                    "password": "StrongPassword!123",
+                },
+            )
+            assert reg.status_code == 201, reg.text
+            tok1 = reg.json()["accessToken"]
+            jwks_doc["keys"] = (await ac.get("/.well-known/jwks.json")).json()["keys"]
+            me = await ac.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok1}"})
+            assert me.status_code == 200
+            user_id = me.json()["id"]
+            assert "education_mode" not in me.json()
+
+        monkeypatch.setattr(settings, "jwt_private_key_pem", None)
+        monkeypatch.setattr(settings, "jwt_jwks_url", jwks_url)
+        clear_jwt_caches()
+
+        async with real_client(transport=ASGITransport(app=learning_app), base_url="http://learning") as lc:
+            assert (await lc.get("/api/v1/profile", headers={"Authorization": f"Bearer {tok1}"})).status_code == 202
+
+        async with real_client(transport=ASGITransport(app=auth_app), base_url="http://auth") as ac:
+            sw = await ac.post("/internal/v1/outbox/sweep", json={"domain": "auth"}, headers=internal_headers)
+            assert sw.status_code == 200 and sw.json()["published"] == 1
+
+        async with real_client(transport=ASGITransport(app=learning_app), base_url="http://learning") as lc:
+            assert (await lc.get("/api/v1/profile", headers={"Authorization": f"Bearer {tok1}"})).status_code == 200
+            await lc.post("/internal/v1/outbox/sweep", json={"domain": "learning"}, headers=internal_headers)
+
+        # Rotate key -> key-v2 verified over live JWKS on learning/ai/roadmap
+        monkeypatch.setattr(settings, "jwt_private_key_pem", priv2)
+        monkeypatch.setattr(settings, "jwt_key_id", "pg-k2")
+        async with real_client(transport=ASGITransport(app=auth_app), base_url="http://auth") as ac:
+            monkeypatch.setattr(
+                settings,
+                "jwt_additional_public_keys_json",
+                _json.dumps([{"kid": "pg-k1", "public_key_pem": pub1, "alg": "RS256"}]),
+            )
+            jwks_doc["keys"] = (await ac.get("/.well-known/jwks.json")).json()["keys"]
+        tok2 = create_access_token(user_id, pg_email, key_id="pg-k2")
+        monkeypatch.setattr(settings, "jwt_private_key_pem", None)
+        monkeypatch.setattr(settings, "jwt_additional_public_keys_json", None)
+
+        hs_bad = _jwt.encode(
+            {"sub": user_id, "type": "access", "exp": int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())},
+            settings.jwt_secret_key,
+            algorithm="HS256",
+        )
+        async with real_client(transport=ASGITransport(app=learning_app), base_url="http://learning") as lc:
+            assert (await lc.get("/api/v1/profile", headers={"Authorization": f"Bearer {hs_bad}"})).status_code == 401
+            upd = await lc.put(
+                "/api/v1/profile",
+                headers={"Authorization": f"Bearer {tok2}"},
+                json={
+                    "full_name": "Phase7 PG Learner",
+                    "email": pg_email,
+                    "level": "Beginner",
+                    "education_mode": "school",
+                    "board": "CBSE",
+                    "class_grade": "10",
+                    "subject": "Science",
+                    "preferred_language": "en",
+                },
+            )
+            assert upd.status_code == 200
+            await lc.post("/internal/v1/outbox/sweep", json={"domain": "learning"}, headers=internal_headers)
+
+        # Seed authorized CBSE Class 10 & 12 packs in AI DB (under non-owner runtime role + RLS)
+        async with ai_rt_eng.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO syllabus_documents (id, title, board, class_grade, subject, language, source_url, corpus_version, ingestion_status, chunk_count, created_at, updated_at) "
+                    "VALUES (:id1, 'CBSE Class 10 Science Curriculum 2026-27', 'CBSE', '10', 'Science', 'en', 'https://cbseacademic.nic.in/curriculum_2026/sec_science.pdf', '1.0', 'completed', 1, NOW(), NOW()), "
+                    "(:id2, 'CBSE Class 12 Physics Curriculum 2026-27', 'CBSE', '12', 'Physics', 'en', 'https://cbseacademic.nic.in/curriculum_2026/sr_physics.pdf', '1.0', 'completed', 1, NOW(), NOW())"
+                ),
+                {"id1": doc10_id, "id2": doc12_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO syllabus_chunks (id, document_id, content, chunk_index, board, class_grade, subject, chapter, language, corpus_version, content_hash, embedding_model, embedding_version, created_at, updated_at) "
+                    "VALUES (:cid1, :id1, 'CBSE Class 10 Science content', 0, 'CBSE', '10', 'Science', 'Ch1', 'en', '1.0', 'h10', 'intfloat/multilingual-e5-small', '1.0', NOW(), NOW()), "
+                    "(:cid2, :id2, 'CBSE Class 12 Physics content', 0, 'CBSE', '12', 'Physics', 'Ch1', 'en', '1.0', 'h12', 'intfloat/multilingual-e5-small', '1.0', NOW(), NOW())"
+                ),
+                {"cid1": str(uuid.uuid4()), "id1": doc10_id, "cid2": str(uuid.uuid4()), "id2": doc12_id},
+            )
+
+        async with real_client(transport=ASGITransport(app=ai_app), base_url="http://ai") as aic:
+            assert (await aic.get("/api/v1/syllabus/packs/cbse-10-science/manifest", headers={"Authorization": f"Bearer {tok2}"})).status_code == 200
+            assert (await aic.get("/api/v1/syllabus/packs/cbse-12-physics/manifest", headers={"Authorization": f"Bearer {tok2}"})).status_code == 403
+
+        # Extracted roadmap_api <-> roadmap_worker_api <-> ai_api generation
+        async with real_client(transport=ASGITransport(app=roadmap_app), base_url="http://roadmap") as rc:
+            st = await rc.post(
+                "/api/v1/roadmaps/personalized/start",
+                headers={"Authorization": f"Bearer {tok2}"},
+                json={"domain": "Python", "goal": "Master FastAPI", "level": "Beginner", "weekly_hours": 6.0},
+            )
+            assert st.status_code in (200, 201)
+            sess_id = st.json()["id"]
+
+        rm_factory = get_domain_session_factory("roadmap")
+        async with rm_factory() as rm_sess:
+            s_row = await rm_sess.get(RoadmapAssessmentSession, sess_id)
+            assert s_row is not None
+            s_row.state = "READY_FOR_GENERATION"
+            await rm_sess.commit()
+
+        monkeypatch.setattr(settings, "outbox_inline_dispatch", True)
+        with patch(
+            "app.services.ai_curriculum_service.AICurriculumService.compose_full_curriculum",
+            AsyncMock(return_value={"blueprint": blueprint, "enriched": True}),
+        ):
+            async with real_client(transport=ASGITransport(app=roadmap_app), base_url="http://roadmap") as rc:
+                gen = await rc.post(
+                    f"/api/v1/roadmaps/personalized/session/{sess_id}/generate",
+                    headers={"Authorization": f"Bearer {tok2}"},
+                    json={"idempotencyKey": f"pg7-{sess_id}"},
+                )
+                assert gen.status_code == 202
+                job_id = gen.json()["jobId"]
+
+            await drain_ai_generation_tasks()
+
+            async with real_client(transport=ASGITransport(app=roadmap_app), base_url="http://roadmap") as rc:
+                status_resp = await rc.get(
+                    f"/api/v1/roadmaps/personalized/jobs/{job_id}",
+                    headers={"Authorization": f"Bearer {tok2}"},
+                )
+                assert status_resp.status_code == 200
+                assert status_resp.json()["status"] == "COMPLETED"
+                assert status_resp.json()["roadmapId"] is not None
+
+        # Disable & Delete user on auth_app -> propagates cleanly across learning, ai, roadmap
+        auth_factory = get_domain_session_factory("auth")
+        async with auth_factory() as a_sess:
+            await AuthService(a_sess).disable_user(user_id, reason="phase7_pg_e2e")
+            await AuthService(a_sess).delete_user(user_id)
+
+        async with real_client(transport=ASGITransport(app=ai_app), base_url="http://ai") as aic:
+            assert (await aic.get("/api/v1/syllabus/packs", headers={"Authorization": f"Bearer {tok2}"})).status_code == 403
+        async with real_client(transport=ASGITransport(app=learning_app), base_url="http://learning") as lc:
+            assert (await lc.get("/api/v1/profile", headers={"Authorization": f"Bearer {tok2}"})).status_code in (403, 404)
+        async with rm_factory() as rm_sess:
+            rem_jobs = await rm_sess.scalar(
+                select(func.count()).select_from(RoadmapGenerationJob).where(RoadmapGenerationJob.user_id == user_id)
+            )
+            assert rem_jobs == 0
+    finally:
+        clear_jwt_caches()
+        jwks_server.shutdown()
+        jwks_server.server_close()
+        limiter.enabled = prev_limiter
+        try:
+            async with ai_rt_eng.begin() as conn:
+                await conn.execute(
+                    text("DELETE FROM syllabus_chunks WHERE document_id IN (:d1, :d2)"),
+                    {"d1": doc10_id, "d2": doc12_id},
+                )
+                await conn.execute(
+                    text("DELETE FROM syllabus_documents WHERE id IN (:d1, :d2)"),
+                    {"d1": doc10_id, "d2": doc12_id},
+                )
+        finally:
+            await ai_rt_eng.dispose()
+        if user_id:
+            for dom, sql in (
+                ("auth", "DELETE FROM outbox_events WHERE aggregate_id = :uid"),
+                ("learning", "DELETE FROM outbox_events WHERE aggregate_id = :uid"),
+                ("learning", "DELETE FROM inbox_events WHERE aggregate_id = :uid"),
+                ("ai", "DELETE FROM outbox_events WHERE aggregate_id = :uid"),
+                ("ai", "DELETE FROM inbox_events WHERE aggregate_id = :uid"),
+                ("roadmap", "DELETE FROM inbox_events WHERE aggregate_id = :uid"),
+            ):
+                async with get_domain_session_factory(dom)() as s:
+                    await s.execute(text(sql), {"uid": user_id})
+                    await s.commit()
+        await dispose_all_domain_engines()

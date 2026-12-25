@@ -3,7 +3,7 @@ import math
 import os
 from typing import Optional
 from pathlib import Path
-from urllib.parse import quote_plus, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 from typing import Any, Optional, Union
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     jwt_public_key_pem: Optional[str] = None
     jwt_additional_public_keys_json: Optional[str] = None
     jwt_jwks_url: Optional[str] = None
+    jwt_jwks_cooldown_seconds: float = Field(default=5.0, ge=0.0, le=300.0)
     jwt_issuer: str = "edunova-auth"
     jwt_audience: str = "edunova-api"
     jwt_accept_legacy_hs256: bool = True
@@ -78,8 +79,20 @@ class Settings(BaseSettings):
     ai_service_internal_url: Optional[str] = None
     roadmap_service_internal_url: Optional[str] = None
     roadmap_worker_internal_url: Optional[str] = None
+    roadmap_worker_async_execute: bool = False
+    internal_http_timeout_seconds: float = Field(default=5.0, ge=0.5, le=120.0)
     cloud_tasks_enabled: bool = False
     cloud_tasks_queue_path: Optional[str] = None
+    cloud_tasks_api_base_url: str = "https://cloudtasks.googleapis.com/v2"
+    cloud_tasks_service_account_email: Optional[str] = None
+    cloud_tasks_bearer_token: Optional[str] = None
+    cloud_tasks_timeout_seconds: float = 5.0
+    cloud_run_origin_auth_mode: str = "disabled"  # disabled | origin_verify | oidc | oidc_or_origin_verify
+    origin_verify_secret: Optional[str] = None
+    cloud_run_oidc_audience: Optional[str] = None
+    cloud_run_oidc_issuers: list[str] = ["https://accounts.google.com", "accounts.google.com"]
+    cloud_run_oidc_jwks_url: str = "https://www.googleapis.com/oauth2/v3/certs"
+    cloud_run_oidc_allowed_emails: list[str] = []
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 30
     reset_token_expire_minutes: int = 15
@@ -186,16 +199,55 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_secrets(self) -> "Settings":
+        domain_norm = (self.service_domain or "").strip().lower()
+        allowed_domains = {
+            "",
+            "auth",
+            "learning",
+            "ai",
+            "roadmap",
+            "roadmap-worker",
+            "roadmap_worker",
+            "worker",
+            "core",
+        }
+        if domain_norm not in allowed_domains:
+            raise ValueError(f"Unsupported SERVICE_DOMAIN: {self.service_domain!r}")
+
+        signing_alg = (self.jwt_signing_algorithm or "RS256").strip().upper()
+        if signing_alg == "HS256" and not self.jwt_accept_legacy_hs256:
+            raise ValueError(
+                "jwt_accept_legacy_hs256 cannot be False while jwt_signing_algorithm is HS256"
+            )
+
+        origin_mode = (self.cloud_run_origin_auth_mode or "disabled").strip().lower()
+        if origin_mode not in {"disabled", "origin_verify", "oidc", "oidc_or_origin_verify"}:
+            raise ValueError(
+                f"Unsupported cloud_run_origin_auth_mode: {self.cloud_run_origin_auth_mode!r}"
+            )
+        if "origin_verify" in origin_mode and not (
+            self.origin_verify_secret and self.origin_verify_secret.strip()
+        ):
+            raise ValueError(
+                "ORIGIN_VERIFY_SECRET must be set when cloud_run_origin_auth_mode includes origin_verify"
+            )
+        if "oidc" in origin_mode and not (
+            (self.cloud_run_oidc_audience and self.cloud_run_oidc_audience.strip())
+            or (self.internal_oidc_audience and self.internal_oidc_audience.strip())
+        ):
+            raise ValueError(
+                "CLOUD_RUN_OIDC_AUDIENCE or INTERNAL_OIDC_AUDIENCE must be set when cloud_run_origin_auth_mode includes oidc"
+            )
+
         if self.environment != "development":
             if self.jwt_secret_key == _DEV_PLACEHOLDER:
                 raise ValueError(
                     "JWT_SECRET_KEY must be changed from the development placeholder "
                     "before running in production"
                 )
-            signing_alg = (self.jwt_signing_algorithm or "RS256").strip().upper()
             if signing_alg in ("RS256", "ES256"):
-                domain_norm = (self.service_domain or "").strip().lower()
                 is_worker_only = domain_norm in ("worker", "roadmap-worker", "roadmap_worker")
+                is_non_auth_domain = is_worker_only or domain_norm in ("learning", "ai", "roadmap")
                 requires_signing = domain_norm in ("", "auth", "core")
                 has_private = bool(self.jwt_private_key_pem and self.jwt_private_key_pem.strip())
                 has_verify_key = bool(
@@ -208,6 +260,11 @@ class Settings(BaseSettings):
                     raise ValueError(
                         "JWT_PRIVATE_KEY_PEM must be set in non-development environments "
                         "for asymmetric token signing"
+                    )
+                if is_non_auth_domain and has_private:
+                    raise ValueError(
+                        f"SERVICE_DOMAIN={domain_norm!r} must not hold JWT_PRIVATE_KEY_PEM in "
+                        "non-development environments; only auth may hold signing keys"
                     )
                 if not requires_signing and not is_worker_only and not has_verify_key:
                     raise ValueError(
@@ -242,7 +299,24 @@ class Settings(BaseSettings):
                 encoded_userpass = quote_plus(userpass)
             netloc = f"{encoded_userpass}@{hostport}"
 
-        return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+        query = parsed.query
+        if "+asyncpg" in parsed.scheme and query:
+            query_pairs = parse_qsl(query, keep_blank_values=True)
+            has_ssl = any(k.lower() == "ssl" for k, _ in query_pairs)
+            normalized_pairs: list[tuple[str, str]] = []
+            for key, value in query_pairs:
+                lowered = key.lower()
+                if lowered in {"channel_binding", "gssencmode", "target_session_attrs"}:
+                    continue
+                if lowered == "sslmode":
+                    if not has_ssl and value:
+                        normalized_pairs.append(("ssl", value))
+                        has_ssl = True
+                    continue
+                normalized_pairs.append((key, value))
+            query = urlencode(normalized_pairs)
+
+        return urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
 
     @property
     def async_database_url(self) -> str:

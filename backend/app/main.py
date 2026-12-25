@@ -25,8 +25,10 @@ from app.core.errors import AuthException
 from app.core.internal_bridges import register_roadmap_job_notifier
 from app.core.outbox import register_domain_event_handler
 from app.services.ai_event_consumer import handle_ai_event
+from app.services.learning_event_consumer import handle_learning_event
 from app.services.roadmap_event_consumer import handle_roadmap_event
 
+register_domain_event_handler("learning", handle_learning_event)
 register_domain_event_handler("ai", handle_ai_event)
 register_domain_event_handler("roadmap", handle_roadmap_event)
 from app.core.rate_limit import limiter
@@ -34,6 +36,7 @@ from app.core.security import validate_jwt_configuration
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware, correlation_id_var
+from app.middleware.origin_auth import CloudRunOriginAuthMiddleware
 from app.observability.langsmith_config import (
     configure_langsmith,
     flush_langsmith,
@@ -116,6 +119,7 @@ app = FastAPI(
 # Attach rate-limiter to app state and add middleware
 app.state.limiter = limiter
 app.add_middleware(SlowAPIMiddleware)
+app.add_middleware(CloudRunOriginAuthMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 
 
