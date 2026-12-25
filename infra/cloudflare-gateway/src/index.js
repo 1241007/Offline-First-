@@ -6,7 +6,7 @@
  * - Hard-block `/internal/v1/*` and `/metrics` (HTTP 403), including traversal/encoded attempts.
  * - Strip client-forged internal/origin headers and inject `X-Origin-Verify`.
  * - Stream SSE responses (`text/event-stream`) chunk-by-chunk without buffering.
- * - Trigger periodic outbox and stale roadmap-worker sweeps via Cron (every 20 minutes).
+ * - Trigger periodic outbox and stale roadmap-worker sweeps via Cron (every 6 hours).
  */
 
 const BLOCKED_PREFIXES = ["/internal", "/metrics"];
@@ -245,86 +245,96 @@ export function createGatewayHandler(deps = {}) {
       Number(env?.WORKER_STALE_WAITING_SECONDS || 45) || 45
     );
 
-    const results = [];
+    const results = new Array(DOMAIN_OUTBOX_ORIGINS.length + (String(env?.ROADMAP_WORKER_ORIGIN || "").trim() ? 1 : 0));
+    const sweepTasks = [];
 
-    // Execute sequentially within Cloudflare Worker Free simultaneous-connection limits.
-    for (const target of DOMAIN_OUTBOX_ORIGINS) {
+    DOMAIN_OUTBOX_ORIGINS.forEach((target, idx) => {
       const baseOrigin = String(env?.[target.originEnvKey] || "")
         .trim()
         .replace(/\/+$/, "");
       if (!baseOrigin) {
-        results.push({
+        results[idx] = {
           target: target.domain,
           ok: false,
           skipped: true,
           reason: `missing_${target.originEnvKey}`,
-        });
-        continue;
+        };
+        return;
       }
 
       const url = `${baseOrigin}/internal/v1/outbox/sweep`;
-      try {
-        const resp = await fetchImpl(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Internal-Service-Token": internalToken,
-            "X-Origin-Verify": originVerifySecret,
-            "X-Correlation-ID": crypto.randomUUID(),
-          },
-          body: JSON.stringify({ domain: target.domain, limit: outboxLimit }),
-        });
-        results.push({
-          target: target.domain,
-          url,
-          ok: resp.ok,
-          status: resp.status,
-        });
-      } catch (err) {
-        results.push({
-          target: target.domain,
-          url,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+      sweepTasks.push(
+        (async () => {
+          try {
+            const resp = await fetchImpl(url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Internal-Service-Token": internalToken,
+                "X-Origin-Verify": originVerifySecret,
+                "X-Correlation-ID": crypto.randomUUID(),
+              },
+              body: JSON.stringify({ domain: target.domain, limit: outboxLimit }),
+            });
+            results[idx] = {
+              target: target.domain,
+              url,
+              ok: resp.ok,
+              status: resp.status,
+            };
+          } catch (err) {
+            results[idx] = {
+              target: target.domain,
+              url,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        })()
+      );
+    });
 
     const workerOrigin = String(env?.ROADMAP_WORKER_ORIGIN || "")
       .trim()
       .replace(/\/+$/, "");
     if (workerOrigin) {
+      const workerIdx = DOMAIN_OUTBOX_ORIGINS.length;
       const sweepUrl = `${workerOrigin}/internal/v1/worker/roadmap-jobs/sweep`;
-      try {
-        const resp = await fetchImpl(sweepUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Internal-Service-Token": internalToken,
-            "X-Origin-Verify": originVerifySecret,
-            "X-Correlation-ID": crypto.randomUUID(),
-          },
-          body: JSON.stringify({
-            limit: workerLimit,
-            stale_waiting_seconds: staleWaitingSeconds,
-          }),
-        });
-        results.push({
-          target: "roadmap-worker",
-          url: sweepUrl,
-          ok: resp.ok,
-          status: resp.status,
-        });
-      } catch (err) {
-        results.push({
-          target: "roadmap-worker",
-          url: sweepUrl,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
+      sweepTasks.push(
+        (async () => {
+          try {
+            const resp = await fetchImpl(sweepUrl, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Internal-Service-Token": internalToken,
+                "X-Origin-Verify": originVerifySecret,
+                "X-Correlation-ID": crypto.randomUUID(),
+              },
+              body: JSON.stringify({
+                limit: workerLimit,
+                stale_waiting_seconds: staleWaitingSeconds,
+              }),
+            });
+            results[workerIdx] = {
+              target: "roadmap-worker",
+              url: sweepUrl,
+              ok: resp.ok,
+              status: resp.status,
+            };
+          } catch (err) {
+            results[workerIdx] = {
+              target: "roadmap-worker",
+              url: sweepUrl,
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        })()
+      );
     }
 
+    await Promise.allSettled(sweepTasks);
     return { skipped: false, results };
   }
 

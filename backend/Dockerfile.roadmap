@@ -1,0 +1,33 @@
+# Thin production image for edunova-roadmap-api (excludes E5 ONNX/tokenizers/langchain-openai & models).
+
+FROM python:3.11-slim
+
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG PIP_TRUSTED_HOST=pypi.org
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    SERVICE_DOMAIN=roadmap \
+    DB_POOL_SIZE=2 \
+    DB_MAX_OVERFLOW=1 \
+    DB_STATEMENT_CACHE_SIZE=0 \
+    OUTBOX_SWEEP_INTERVAL_MINUTES=20 \
+    PORT=8080
+
+WORKDIR /app
+
+COPY requirements ./requirements
+
+RUN adduser --disabled-password --gecos "" appuser \
+    && chown -R appuser:appuser /app \
+    && pip install --no-cache-dir -r requirements/roadmap.txt
+
+COPY --chown=appuser:appuser alembic.ini ./alembic.ini
+COPY --chown=appuser:appuser app ./app
+COPY --chown=appuser:appuser migrations_domains ./migrations_domains
+COPY --chown=appuser:appuser scripts ./scripts
+
+USER appuser
+EXPOSE 8080
+CMD ["/bin/sh", "-c", "exec uvicorn app.services_entrypoints.roadmap_api:app --host 0.0.0.0 --port ${PORT:-8080}"]

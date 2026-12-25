@@ -41,7 +41,7 @@ async def _shutdown_ai() -> None:
 async def _check_e5_ready() -> tuple[bool, str]:
     from app.services.local_e5_service import local_e5_service
 
-    ready = await asyncio.to_thread(local_e5_service.ensure_quantized_model_cached, False)
+    ready = await asyncio.to_thread(local_e5_service.is_startup_cached_ready)
     return (bool(ready), "cached" if ready else "missing_e5_artifact")
 
 

@@ -19,4 +19,4 @@ WORKER_SWEEP_LIMIT = "10"
 WORKER_STALE_WAITING_SECONDS = "45"
 
 [triggers]
-crons = ["*/20 * * * *"]
+crons = ["0 */6 * * *"]

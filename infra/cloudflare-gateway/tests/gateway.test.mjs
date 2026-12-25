@@ -168,16 +168,34 @@ test("streams SSE responses incrementally without buffering entire response body
   assert.ok(new TextDecoder().decode(secondChunk.value).includes("event: done"));
 });
 
-test("scheduled cron triggers sweep all 4 domain outboxes and roadmap-worker even if one origin fails", async () => {
+test("scheduled cron triggers sweep all 4 domain outboxes and roadmap-worker concurrently even if one origin fails", async () => {
   const swept = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  let resolveAllStarted;
+  let releaseBarrier;
+  const allStarted = new Promise((r) => {
+    resolveAllStarted = r;
+  });
+  const barrier = new Promise((r) => {
+    releaseBarrier = r;
+  });
+
   const gw = createGatewayHandler({
     fetchImpl: async (url, init) => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
       swept.push({
         url,
         method: init.method,
         headers: init.headers,
         body: JSON.parse(init.body),
       });
+      if (swept.length === 5) {
+        resolveAllStarted();
+      }
+      await barrier;
+      inFlight -= 1;
       if (url.startsWith(ENV.AI_ORIGIN)) {
         return new Response("cold start", { status: 503 });
       }
@@ -186,12 +204,17 @@ test("scheduled cron triggers sweep all 4 domain outboxes and roadmap-worker eve
   });
 
   const waited = [];
-  const summary = await gw.scheduled(
-    { cron: "*/20 * * * *" },
+  const scheduledPromise = gw.scheduled(
+    { cron: "0 */6 * * *" },
     ENV,
     { waitUntil: (p) => waited.push(p) }
   );
+  await allStarted;
+  releaseBarrier();
+  const summary = await scheduledPromise;
+
   assert.equal(waited.length, 1);
+  assert.equal(maxConcurrent, 5);
   assert.equal(summary.skipped, false);
   assert.equal(swept.length, 5);
   assert.deepEqual(
@@ -204,6 +227,9 @@ test("scheduled cron triggers sweep all 4 domain outboxes and roadmap-worker eve
       "https://worker.internal.example/internal/v1/worker/roadmap-jobs/sweep",
     ]
   );
+  assert.equal(summary.results[2].ok, false);
+  assert.equal(summary.results[2].status, 503);
+  assert.equal(summary.results[0].ok, true);
   for (const call of swept) {
     assert.equal(call.method, "POST");
     assert.equal(call.headers["X-Internal-Service-Token"], "gw-internal-secret-456");

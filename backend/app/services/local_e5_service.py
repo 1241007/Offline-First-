@@ -18,7 +18,7 @@ import math
 import os
 from pathlib import Path
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import urllib.request
 
 from app.observability.tracing import (
@@ -137,6 +137,8 @@ class LocalE5EmbeddingService:
         self.tokenizer_file = cache_dir / "tokenizer.json"
         self._session = None
         self._tokenizer = None
+        self._startup_verified: bool = False
+        self._verified_file_sizes: Optional[Tuple[int, int]] = None
         self._lock = asyncio.Lock()
         self._init_lock = threading.Lock()
 
@@ -213,9 +215,13 @@ class LocalE5EmbeddingService:
             if download_if_missing:
                 logger.info("Quantized ONNX model missing from cache. Downloading from HuggingFace...")
                 if not self._download_file(ONNX_QUANTIZED_URL, self.model_file, ONNX_QUANTIZED_SHA256):
+                    self._startup_verified = False
+                    self._verified_file_sizes = None
                     return False
             else:
                 logger.info("Quantized ONNX model missing or checksum mismatch in cache.")
+                self._startup_verified = False
+                self._verified_file_sizes = None
                 return False
 
         # Check / download tokenizer file
@@ -223,12 +229,41 @@ class LocalE5EmbeddingService:
             if download_if_missing:
                 logger.info("Tokenizer missing from cache. Downloading from HuggingFace...")
                 if not self._download_file(TOKENIZER_URL, self.tokenizer_file, TOKENIZER_SHA256):
+                    self._startup_verified = False
+                    self._verified_file_sizes = None
                     return False
             else:
                 logger.info("Tokenizer missing or checksum mismatch in cache.")
+                self._startup_verified = False
+                self._verified_file_sizes = None
                 return False
 
+        self._verified_file_sizes = (
+            self.model_file.stat().st_size,
+            self.tokenizer_file.stat().st_size,
+        )
+        self._startup_verified = True
         return True
+
+    def is_startup_cached_ready(self) -> bool:
+        """
+        Lightweight readiness probe check after startup SHA-256 verification.
+
+        Avoids re-hashing the ~135 MB ONNX/tokenizer artifacts on every /health/ready
+        request while still verifying file presence and byte size; falls back to full
+        checksum verification if startup verification has not succeeded or file sizes changed.
+        """
+        if self._startup_verified and self._verified_file_sizes is not None:
+            if self.model_file.is_file() and self.tokenizer_file.is_file():
+                current_sizes = (
+                    self.model_file.stat().st_size,
+                    self.tokenizer_file.stat().st_size,
+                )
+                if current_sizes == self._verified_file_sizes:
+                    return True
+            self._startup_verified = False
+            self._verified_file_sizes = None
+        return self.ensure_quantized_model_cached(download_if_missing=False)
 
     def _record_trace_metadata(self, *, batch_size: Optional[int] = None) -> None:
         """Attach non-PII local embedding metadata to the active LangSmith span."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
@@ -13,16 +14,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BACKEND_ROOT))
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.core.config import Settings
 
 
 async def check_monolith_integrity(database_url: str) -> Dict[str, Any]:
-    if database_url.startswith("postgresql://") and "+asyncpg" not in database_url:
-        database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    elif database_url.startswith("sqlite://") and "+aiosqlite" not in database_url:
-        database_url = database_url.replace("sqlite://", "sqlite+aiosqlite://", 1)
-
-    engine = create_async_engine(database_url)
+    norm_url = Settings._normalize_async_database_url(database_url)
+    engine = create_async_engine(
+        norm_url,
+        pool_pre_ping=True,
+        connect_args={"statement_cache_size": 0} if "postgresql" in norm_url else {},
+    )
     queries = {
         "orphan_user_profiles": """
             SELECT COUNT(*) FROM user_profiles p
@@ -67,7 +71,10 @@ async def check_monolith_integrity(database_url: str) -> Dict[str, Any]:
 
 
 def main() -> None:
-    db_url = os.environ.get("DATABASE_URL")
+    parser = argparse.ArgumentParser(description="Audit cross-domain referential integrity.")
+    parser.add_argument("--database-url", default=None, help="Source database URL to audit.")
+    args = parser.parse_args()
+    db_url = args.database_url or os.environ.get("DATABASE_URL")
     if not db_url:
         from app.core.config import settings
 

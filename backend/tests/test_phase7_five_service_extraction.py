@@ -1035,27 +1035,28 @@ async def test_five_services_e2e_without_core_api_sqlite(tmp_path, monkeypatch):
             await eng.dispose()
 
 
-def test_stack_b_render_blueprint_and_cloudflare_gateway_rules():
+def test_stack_b_render_blueprint_and_cloudflare_gateway_rules(tmp_path):
     render_doc = yaml.safe_load((REPO_ROOT / "render.yaml").read_text(encoding="utf-8"))
     services = render_doc["services"]
     assert len(services) == 5
     by_name = {svc["name"]: svc for svc in services}
     expected_specs = {
-        "edunova-auth-api": ("auth", "auth_api:app", "AUTH_DATABASE_URL"),
-        "edunova-learning-api": ("learning", "learning_api:app", "LEARNING_DATABASE_URL"),
-        "edunova-ai-api": ("ai", "ai_api:app", "AI_DATABASE_URL"),
-        "edunova-roadmap-api": ("roadmap", "roadmap_api:app", "ROADMAP_DATABASE_URL"),
-        "edunova-roadmap-worker": ("roadmap-worker", "roadmap_worker_api:app", "ROADMAP_DATABASE_URL"),
+        "edunova-auth-api": ("auth", "auth_api:app", "AUTH_DATABASE_URL", "./Dockerfile.auth"),
+        "edunova-learning-api": ("learning", "learning_api:app", "LEARNING_DATABASE_URL", "./Dockerfile.learning"),
+        "edunova-ai-api": ("ai", "ai_api:app", "AI_DATABASE_URL", "./Dockerfile"),
+        "edunova-roadmap-api": ("roadmap", "roadmap_api:app", "ROADMAP_DATABASE_URL", "./Dockerfile.roadmap"),
+        "edunova-roadmap-worker": ("roadmap-worker", "roadmap_worker_api:app", "ROADMAP_DATABASE_URL", "./Dockerfile.roadmap-worker"),
     }
     assert set(by_name.keys()) == set(expected_specs.keys())
 
-    for svc_name, (dom, app_target, domain_db_key) in expected_specs.items():
+    for svc_name, (dom, app_target, domain_db_key, expected_dockerfile) in expected_specs.items():
         svc = by_name[svc_name]
         assert svc["type"] == "web"
         assert svc["runtime"] == "docker"
         assert svc["plan"] == "free"
         assert svc["rootDir"] == "backend"
-        assert svc["dockerfilePath"] == "./Dockerfile"
+        assert svc["dockerfilePath"] == expected_dockerfile
+        assert (BACKEND_DIR / expected_dockerfile.lstrip("./")).exists()
         assert app_target in svc["dockerCommand"]
         assert svc["healthCheckPath"] == "/api/v1/health/ready"
 
@@ -1071,8 +1072,14 @@ def test_stack_b_render_blueprint_and_cloudflare_gateway_rules():
         assert env_map["CLOUD_RUN_ORIGIN_AUTH_MODE"]["value"] == "origin_verify"
         assert env_map["ROADMAP_WORKER_ASYNC_EXECUTE"]["value"] == "true"
         assert env_map["OUTBOX_DISPATCH_MODE"]["value"] == "http"
-        assert int(env_map["INTERNAL_HTTP_TIMEOUT_SECONDS"]["value"]) >= 35
+        assert int(env_map["INTERNAL_HTTP_TIMEOUT_SECONDS"]["value"]) >= 65
         assert domain_db_key in env_map
+
+        if expected_dockerfile != "./Dockerfile":
+            thin_df = (BACKEND_DIR / expected_dockerfile.lstrip("./")).read_text(encoding="utf-8")
+            assert "e5_small_quantized" not in thin_df
+            assert "requirements/ai.txt" not in thin_df
+            assert app_target in thin_df
 
         # Isolated secrets & DB URLs per service
         if dom != "auth":
@@ -1092,8 +1099,52 @@ def test_stack_b_render_blueprint_and_cloudflare_gateway_rules():
 
     gw_dir = REPO_ROOT / "infra" / "cloudflare-gateway"
     wrangler_text = (gw_dir / "wrangler.toml").read_text(encoding="utf-8")
-    assert 'crons = ["*/20 * * * *"]' in wrangler_text
+    assert 'crons = ["0 */6 * * *"]' in wrangler_text
     assert 'main = "src/index.js"' in wrangler_text
+
+    # Verify E5 readiness caching avoids repeated SHA-256 hashing across /health/ready calls
+    from app.services.local_e5_service import LocalE5EmbeddingService
+    import hashlib as _hashlib
+
+    fake_dir = tmp_path / "fake_e5_ready"
+    fake_dir.mkdir(parents=True, exist_ok=True)
+    m_file = fake_dir / "model_quantized.onnx"
+    t_file = fake_dir / "tokenizer.json"
+    m_file.write_bytes(b"fake-onnx")
+    t_file.write_bytes(b"fake-tok")
+    m_sha = _hashlib.sha256(b"fake-onnx").hexdigest()
+    t_sha = _hashlib.sha256(b"fake-tok").hexdigest()
+    hash_calls = 0
+
+    def _counting_verify(path: Path, expected: str) -> bool:
+        nonlocal hash_calls
+        hash_calls += 1
+        return path.exists() and _hashlib.sha256(path.read_bytes()).hexdigest().lower() == expected.lower()
+
+    svc_e5 = LocalE5EmbeddingService(cache_dir=fake_dir)
+    with (
+        patch("app.services.local_e5_service.ONNX_QUANTIZED_SHA256", m_sha),
+        patch("app.services.local_e5_service.TOKENIZER_SHA256", t_sha),
+        patch("app.services.local_e5_service.verify_file_sha256", side_effect=_counting_verify),
+    ):
+        assert svc_e5.ensure_quantized_model_cached(False) is True
+        assert hash_calls == 2
+        assert svc_e5.is_startup_cached_ready() is True
+        assert svc_e5.is_startup_cached_ready() is True
+        assert hash_calls == 2  # No re-hashing on subsequent readiness probes
+        m_file.write_bytes(b"changed-size-onnx")
+        assert svc_e5.is_startup_cached_ready() is False
+        assert hash_calls == 3
+
+    # Verify Neon SSL URL normalization inside compare_migrated_databases.py and verify_cross_db_integrity.py
+    import importlib.util as _iu
+
+    for script_name in ("compare_migrated_databases.py", "verify_cross_db_integrity.py"):
+        spec = _iu.spec_from_file_location(f"script_{script_name}", BACKEND_DIR / "scripts" / script_name)
+        mod = _iu.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+        assert "Settings" in (BACKEND_DIR / "scripts" / script_name).read_text(encoding="utf-8")
 
     proc = subprocess.run(
         ["node", "--test", str(gw_dir / "tests" / "gateway.test.mjs")],

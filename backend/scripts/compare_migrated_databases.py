@@ -6,10 +6,17 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any, Dict
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
+
+BACKEND_ROOT = Path(__file__).resolve().parent.parent
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.core.config import Settings
 
 DOMAIN_TABLES: Dict[str, tuple[str, ...]] = {
     "auth": ("users", "refresh_tokens", "password_reset_tokens", "outbox_events", "inbox_events"),
@@ -52,11 +59,7 @@ DOMAIN_TABLES: Dict[str, tuple[str, ...]] = {
 
 
 def _normalize_url(url: str) -> str:
-    if url.startswith("postgresql://") and "+asyncpg" not in url:
-        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    if url.startswith("sqlite://") and "+aiosqlite" not in url:
-        return url.replace("sqlite://", "sqlite+aiosqlite://", 1)
-    return url
+    return Settings._normalize_async_database_url(url)
 
 
 async def _table_count(engine, table: str) -> int:
@@ -66,14 +69,20 @@ async def _table_count(engine, table: str) -> int:
 
 
 async def compare_databases(source_url: str, domain_urls: Dict[str, str]) -> Dict[str, Any]:
-    src_engine = create_async_engine(_normalize_url(source_url))
-    dst_engines = {
-        domain: create_async_engine(
-            _normalize_url(url),
-            connect_args={"statement_cache_size": 0} if "postgresql" in url else {},
+    norm_src = _normalize_url(source_url)
+    src_engine = create_async_engine(
+        norm_src,
+        pool_pre_ping=True,
+        connect_args={"statement_cache_size": 0} if "postgresql" in norm_src else {},
+    )
+    dst_engines = {}
+    for domain, url in domain_urls.items():
+        norm_dst = _normalize_url(url)
+        dst_engines[domain] = create_async_engine(
+            norm_dst,
+            pool_pre_ping=True,
+            connect_args={"statement_cache_size": 0} if "postgresql" in norm_dst else {},
         )
-        for domain, url in domain_urls.items()
-    }
 
     report: Dict[str, Any] = {"domains": {}, "all_match": True}
     try:

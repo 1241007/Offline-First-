@@ -1,8 +1,8 @@
 # Stack B Render Blueprint: 5 independent free-tier Docker web services
 # Backed by 2 Neon Postgres + 2 Supabase Postgres domain databases and fronted by
 # the Cloudflare Worker API Gateway (infra/cloudflare-gateway).
-# Note: Render builds the final stage (`ai-api`, dependency/artifact superset) of
-# ./Dockerfile and runs each service's isolated ASGI entrypoint via dockerCommand.
+# Note: Non-AI services use thin single-purpose Dockerfiles (./Dockerfile.{auth,learning,roadmap,roadmap-worker})
+# to avoid pulling AI/ONNX/tokenizer artifacts on Render; `edunova-ai-api` builds ./Dockerfile.
 
 services:
   - type: web
@@ -10,7 +10,7 @@ services:
     runtime: docker
     plan: free
     rootDir: backend
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./Dockerfile.auth
     dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.auth_api:app --host 0.0.0.0 --port ${PORT:-8080}"
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
@@ -54,7 +54,7 @@ services:
       - key: OUTBOX_SWEEP_INTERVAL_MINUTES
         value: "20"
       - key: INTERNAL_HTTP_TIMEOUT_SECONDS
-        value: "40"
+        value: "65"
       - key: ROADMAP_WORKER_ASYNC_EXECUTE
         value: "true"
       - key: LEARNING_SERVICE_INTERNAL_URL
@@ -69,7 +69,7 @@ services:
     runtime: docker
     plan: free
     rootDir: backend
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./Dockerfile.learning
     dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.learning_api:app --host 0.0.0.0 --port ${PORT:-8080}"
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
@@ -113,7 +113,7 @@ services:
       - key: OUTBOX_SWEEP_INTERVAL_MINUTES
         value: "20"
       - key: INTERNAL_HTTP_TIMEOUT_SECONDS
-        value: "40"
+        value: "65"
       - key: ROADMAP_WORKER_ASYNC_EXECUTE
         value: "true"
       - key: AI_SERVICE_INTERNAL_URL
@@ -170,7 +170,7 @@ services:
       - key: OUTBOX_SWEEP_INTERVAL_MINUTES
         value: "20"
       - key: INTERNAL_HTTP_TIMEOUT_SECONDS
-        value: "40"
+        value: "65"
       - key: ROADMAP_WORKER_ASYNC_EXECUTE
         value: "true"
       - key: LEARNING_SERVICE_INTERNAL_URL
@@ -189,7 +189,7 @@ services:
     runtime: docker
     plan: free
     rootDir: backend
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./Dockerfile.roadmap
     dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.roadmap_api:app --host 0.0.0.0 --port ${PORT:-8080}"
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
@@ -233,7 +233,7 @@ services:
       - key: OUTBOX_SWEEP_INTERVAL_MINUTES
         value: "20"
       - key: INTERNAL_HTTP_TIMEOUT_SECONDS
-        value: "40"
+        value: "65"
       - key: ROADMAP_WORKER_ASYNC_EXECUTE
         value: "true"
       - key: LEARNING_SERVICE_INTERNAL_URL
@@ -248,7 +248,7 @@ services:
     runtime: docker
     plan: free
     rootDir: backend
-    dockerfilePath: ./Dockerfile
+    dockerfilePath: ./Dockerfile.roadmap-worker
     dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.roadmap_worker_api:app --host 0.0.0.0 --port ${PORT:-8080}"
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
@@ -284,7 +284,7 @@ services:
       - key: OUTBOX_SWEEP_INTERVAL_MINUTES
         value: "20"
       - key: INTERNAL_HTTP_TIMEOUT_SECONDS
-        value: "40"
+        value: "65"
       - key: ROADMAP_WORKER_ASYNC_EXECUTE
         value: "true"
       - key: LEARNING_SERVICE_INTERNAL_URL

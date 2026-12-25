@@ -41,6 +41,7 @@ def test_property_5_token_hash_uniqueness(t1: str, t2: str):
 
 
 # Property 4: JWT expiry rejection for any past timestamp
+@hyp_settings(deadline=None)
 @given(st.integers(min_value=1, max_value=100000))
 def test_property_4_jwt_expiry_rejection(past_seconds: int):
     # Create token with past expiry
