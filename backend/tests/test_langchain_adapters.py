@@ -992,28 +992,24 @@ async def test_tools_execution_and_user_isolation(
     monkeypatch.setattr(local_e5_service, "ensure_quantized_model_cached", lambda *a, **kw: True)
     monkeypatch.setattr(local_e5_service, "_run_inference", compute_deterministic_vector)
 
-    for uid, email, mobile, name in (
-        ("phase3-auth-user-1", "phase3_auth1@edunova.app", "9000003001", "Auth Learner"),
-        ("phase3-other-user-2", "phase3_other2@edunova.app", "9000003002", "Other Learner"),
+    from app.models.learner_context_projection import LearnerContextProjection
+
+    for uid, board, grade, subj in (
+        ("phase3-auth-user-1", "CBSE", "10", "Science"),
+        ("phase3-other-user-2", "ICSE", "12", "SECRET_OTHER_USER_SUBJECT"),
     ):
-        if await db_session.get(User, uid) is None:
+        existing_proj = await db_session.get(LearnerContextProjection, uid)
+        if existing_proj is None:
             db_session.add(
-                User(
-                    id=uid,
-                    email=email,
-                    mobile=mobile,
-                    hashed_password="hashed_password",
-                )
-            )
-            db_session.add(
-                UserProfile(
+                LearnerContextProjection(
                     user_id=uid,
-                    full_name=name,
-                    email=email,
-                    mobile=mobile,
-                    interests="Python",
-                    level="Intermediate",
-                    education_mode="general",
+                    context_version=1,
+                    education_mode="school",
+                    board=board,
+                    class_grade=grade,
+                    subject=subj,
+                    preferred_language="en",
+                    account_status="active",
                 )
             )
     db_session.add(
@@ -1052,8 +1048,10 @@ async def test_tools_execution_and_user_isolation(
         config={"configurable": {"user_id": "phase3-auth-user-1", "db": db_session}},
     )
     assert ctx_res["user_id"] == "phase3-auth-user-1"
-    assert ctx_res["name"] == "Auth Learner"
-    assert "Other Learner" not in str(ctx_res)
+    assert ctx_res["subject"] == "Science"
+    assert "Prefers Python async examples" in ctx_res["memory_snippets"]
+    assert "SECRET_OTHER_USER_SUBJECT" not in str(ctx_res)
+    assert "SECRET_OTHER_USER_MEMORY_DO_NOT_LEAK" not in str(ctx_res)
 
     # 2. Missing auth raises PermissionError
     with pytest.raises(PermissionError):
@@ -1377,27 +1375,47 @@ async def test_langsmith_curriculum_composer_redacts_profile_and_rationale(
         }
     )
 
+    from app.services.ai_curriculum_service import AICurriculumService
+
+    ai_svc = AICurriculumService(
+        resource_service=ResourceRetrievalService(enable_live_verification=False)
+    )
     with _recording_langsmith_server() as ls_server:
         _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=False)
         with patch(
             "app.services.openrouter_service.openrouter_service.generate_response",
-            new=AsyncMock(side_effect=[stage1_payload, stage2_payload, stage4_payload]),
+            new=AsyncMock(side_effect=[stage1_payload, stage2_payload]),
         ):
-            roadmap = await composer.compose_curriculum(
-                domain="Python",
-                goal=goal_canary,
-                starting_level="Intermediate",
-                weekly_hours=8.0,
-                learner_context={
-                    "name": name_canary,
-                    "verified_topic_mastery": [],
-                    "weak_or_revision_skills": [],
-                    "course_completion_evidence": [],
-                    "verified_records": [],
-                    "self_reported_skills": [],
-                },
-                collected_profile={},
+            ai_res = await ai_svc.compose_full_curriculum(
+                {
+                    "domain": "Python",
+                    "goal": goal_canary,
+                    "starting_level": "Intermediate",
+                    "weekly_hours": 8.0,
+                    "scope": "focused_skill",
+                    "mastered_skills": [],
+                    "weak_skills": [],
+                    "learner_context": {},
+                }
             )
+        repaired_bp = dict(ai_res["blueprint"])
+        repaired_bp["nodes"] = repaired_nodes
+        roadmap = await composer.compose_curriculum(
+            domain="Python",
+            goal=goal_canary,
+            starting_level="Intermediate",
+            weekly_hours=8.0,
+            learner_context={
+                "name": name_canary,
+                "verified_topic_mastery": [],
+                "weak_or_revision_skills": [],
+                "course_completion_evidence": [],
+                "verified_records": [],
+                "self_reported_skills": [],
+            },
+            collected_profile={},
+            checkpoint_data={"ai_candidate": repaired_bp},
+        )
 
         assert roadmap["generationMode"] == "ai_personalized"
         assert roadmap["validationMetadata"]["publishable"] is True
@@ -1418,7 +1436,6 @@ async def test_langsmith_curriculum_composer_redacts_profile_and_rationale(
         assert outputs["learningOutcomes"].startswith("[REDACTED len=")
         assert outputs["generationMode"] == "ai_personalized"
         assert outputs["isFallback"] is False
-        assert outputs["repairAttempts"] == 1
         assert outputs["validationMetadata"]["publishable"] is True
 
 
@@ -1592,6 +1609,7 @@ async def test_local_e5_direct_calls_record_metadata_when_unsuppressed(
 
 @pytest.mark.asyncio
 async def test_refactored_adaptive_assessment_engine_ai_and_fallback(
+    db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(openrouter_service, "_api_key", "sk-or-v1-phase3-assess-test")
@@ -1656,6 +1674,9 @@ async def test_refactored_adaptive_assessment_engine_ai_and_fallback(
             weekly_hours=None,
             target_timeline=None,
             use_ai=True,
+            db=db_session,
+            user_id="phase3-auth-user-1",
+            session_id="phase3-sess-1",
         )
     assert ai_turn["dimension"] == "prerequisites"
     assert ai_turn["diagnostic_quiz"] is not None
@@ -1675,6 +1696,9 @@ async def test_refactored_adaptive_assessment_engine_ai_and_fallback(
             target_level="Intermediate",
             weekly_hours=None,
             target_timeline=None,
+            db=db_session,
+            user_id="phase3-auth-user-1",
+            session_id="phase3-sess-1",
         )
     assert fb_turn["dimension"] == "prerequisites"
     assert fb_turn["diagnostic_quiz"] is not None
@@ -1755,35 +1779,57 @@ async def test_refactored_curriculum_composer_ai_repair_and_fallback(
     async def _on_checkpoint(stage: str, _cp: dict[str, Any], _pct: int, _msg: str) -> None:
         checkpoints.append(stage)
 
+    from app.services.ai_curriculum_service import AICurriculumService
+
+    ai_svc = AICurriculumService(
+        resource_service=ResourceRetrievalService(enable_live_verification=False)
+    )
     with patch(
         "app.services.openrouter_service.openrouter_service.generate_response",
         new=AsyncMock(side_effect=[stage1_payload, stage2_payload, stage4_payload]),
     ):
-        ai_roadmap = await composer.compose_curriculum(
-            domain="Python",
-            goal="FastAPI Async Testing",
-            starting_level="Intermediate",
-            weekly_hours=8.0,
-            learner_context={
-                "name": "Sam",
-                "verified_topic_mastery": [],
-                "weak_or_revision_skills": [],
-                "course_completion_evidence": [],
-                "verified_records": [],
-                "self_reported_skills": [],
-            },
-            collected_profile={},
-            on_checkpoint=_on_checkpoint,
+        ai_res = await ai_svc.compose_full_curriculum(
+            {
+                "domain": "Python",
+                "goal": "FastAPI Async Testing",
+                "starting_level": "Intermediate",
+                "weekly_hours": 8.0,
+                "scope": "focused_skill",
+                "mastered_skills": [],
+                "weak_skills": [],
+                "learner_context": {},
+            }
         )
+        repaired_out = await ai_svc.repair_structure(
+            {
+                "roadmap": {"domain": "Python", **ai_res["blueprint"]},
+                "errors": ["Node fs_1 description too short"],
+            }
+        )
+    repaired_bp = dict(ai_res["blueprint"])
+    repaired_bp["nodes"] = repaired_out["repaired"]["nodes"]
+    ai_roadmap = await composer.compose_curriculum(
+        domain="Python",
+        goal="FastAPI Async Testing",
+        starting_level="Intermediate",
+        weekly_hours=8.0,
+        learner_context={
+            "name": "Sam",
+            "verified_topic_mastery": [],
+            "weak_or_revision_skills": [],
+            "course_completion_evidence": [],
+            "verified_records": [],
+            "self_reported_skills": [],
+        },
+        collected_profile={},
+        checkpoint_data={"ai_candidate": repaired_bp},
+        on_checkpoint=_on_checkpoint,
+    )
 
     assert ai_roadmap["generationMode"] == "ai_personalized"
     assert ai_roadmap["isFallback"] is False
-    assert ai_roadmap["repairAttempts"] == 1
     assert ai_roadmap["validationMetadata"]["publishable"] is True
-    assert "BUILDING_BLUEPRINT" in checkpoints
-    assert "ENRICHING_NODES" in checkpoints
     assert "RETRIEVING_RESOURCES" in checkpoints
-    assert "REPAIRING" in checkpoints
 
     # None response triggers deterministic compose_context_aware_fallback cleanly
     fb_checkpoints: list[str] = []

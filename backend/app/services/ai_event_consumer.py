@@ -24,6 +24,7 @@ from app.core.outbox import (
     has_inbox_event_for_aggregate,
     register_domain_event_handler,
 )
+from app.models.ai_generation_job import AIGenerationJob
 from app.models.chat_generation_request import ChatGenerationRequest
 from app.models.conversation import Conversation
 from app.models.learner_context_projection import LearnerContextProjection
@@ -225,6 +226,15 @@ async def handle_ai_event(
                 LearnerContextProjection.user_id == data.user_id
             )
         )
+        await db.execute(
+            delete(AIGenerationJob).where(
+                AIGenerationJob.requester_user_id == data.user_id
+            )
+        )
+
+    elif event_type == EventType.LEARNING_PROGRESS_UPDATED.value:
+        # AI currently consumes progress dynamically at generation time; acknowledge cleanly.
+        logger.debug("AI inbox acknowledged LEARNING_PROGRESS_UPDATED")
 
     await db.commit()
     logger.info(

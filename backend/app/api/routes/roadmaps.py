@@ -3,8 +3,9 @@
 from typing import List, Optional
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db
+from app.core.database import get_roadmap_db
 from app.core.deps import get_current_user_id
+from app.services.roadmap_event_consumer import handle_roadmap_event  # noqa: F401
 from app.services.roadmap_service import RoadmapService
 from app.services.personalized_roadmap_service import PersonalizedRoadmapService
 from app.schemas.roadmap import (
@@ -48,7 +49,7 @@ async def get_roadmaps(
     category: Optional[str] = Query(None, description="Filter by category"),
     limit: Optional[int] = Query(None, ge=1, le=100, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_roadmap_db)
 ):
     """
     Get system roadmaps with optional category filter and pagination.
@@ -58,7 +59,7 @@ async def get_roadmaps(
 
 
 @router.get("/roadmaps/categories", response_model=List[str])
-async def get_roadmap_categories(db: AsyncSession = Depends(get_db)):
+async def get_roadmap_categories(db: AsyncSession = Depends(get_roadmap_db)):
     """
     Get all roadmap categories.
     """
@@ -77,7 +78,7 @@ async def start_personalized_assessment(
     payload: Optional[StartAssessmentRequest] = None,
     domain: Optional[str] = Query(None),
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Start a stateful personalized roadmap assessment session for the authenticated user.
@@ -105,7 +106,7 @@ async def start_personalized_assessment(
 )
 async def get_active_assessment_session(
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Retrieve user's active in-progress assessment session if one exists for resumption.
@@ -121,7 +122,7 @@ async def get_active_assessment_session(
 async def get_assessment_session_by_id(
     session_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Get assessment session state and history by ID.
@@ -141,7 +142,7 @@ async def submit_assessment_answer(
     session_id: str,
     payload: SubmitAssessmentAnswerRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Submit learner response or quiz choice to the AI advisor.
@@ -167,7 +168,7 @@ async def correct_profile_field(
     session_id: str,
     payload: ProfileCorrectionRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     In-place edit of learner profile fields during Stage E review without resetting assessment.
@@ -192,7 +193,7 @@ async def edit_assessment_answer(
     session_id: str,
     payload: EditAssessmentAnswerRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """Edit a previously submitted assessment answer and re-evaluate readiness."""
     service = PersonalizedRoadmapService(db)
@@ -218,7 +219,7 @@ async def generate_personalized_roadmap(
     payload: Optional[GenerateRoadmapRequest] = Body(default=None),
     idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Idempotently enqueue or retrieve a durable personalized roadmap generation job.
@@ -247,7 +248,7 @@ async def generate_personalized_roadmap(
 async def get_personalized_generation_job(
     job_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """Poll durable generation job status, stage, progress, and result."""
     service = PersonalizedRoadmapService(db)
@@ -264,7 +265,7 @@ async def get_personalized_generation_job(
 async def get_session_generation_job(
     session_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """Retrieve latest generation job for an assessment session (resumable polling)."""
     service = PersonalizedRoadmapService(db)
@@ -281,7 +282,7 @@ async def get_session_generation_job(
 async def retry_personalized_generation_job(
     job_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """Retry a failed or interrupted generation job from its last committed checkpoint."""
     service = PersonalizedRoadmapService(db)
@@ -304,7 +305,7 @@ async def retry_personalized_generation_job(
 async def save_personalized_roadmap(
     payload: SavePersonalizedRoadmapRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Save or synchronize a locally created or generated personalized roadmap to the cloud.
@@ -324,7 +325,7 @@ async def get_my_personalized_roadmaps(
     limit: Optional[int] = Query(None, ge=1, le=100),
     offset: int = Query(0, ge=0),
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     List all personalized roadmaps created by the authenticated user.
@@ -342,7 +343,7 @@ async def get_my_personalized_roadmaps(
 async def get_personalized_roadmap_detail(
     roadmap_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Retrieve full personalized roadmap detail with phases, milestones, weekly schedule, and assessment summary.
@@ -363,7 +364,7 @@ async def get_personalized_roadmap_detail(
 async def get_roadmap_milestones(
     roadmap_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Retrieve current completed milestones for a personalized roadmap.
@@ -386,7 +387,7 @@ async def sync_roadmap_milestones(
     roadmap_id: str,
     payload: RoadmapMilestonesSyncRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Update or merge completed milestones for a personalized roadmap.
@@ -416,7 +417,7 @@ async def sync_roadmap_milestones(
 async def delete_personalized_roadmap(
     roadmap_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Delete a user's personalized roadmap.
@@ -438,7 +439,7 @@ async def rename_personalized_roadmap(
     roadmap_id: str,
     payload: RenamePersonalizedRoadmapRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Rename a user's personalized roadmap.
@@ -457,7 +458,7 @@ async def rename_personalized_roadmap(
 )
 async def validate_personalized_subject(
     payload: ValidateSubjectRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Validate and standardize user-entered course/domain before assessment.
@@ -474,7 +475,7 @@ async def get_topic_learning_content(
     roadmap_id: str,
     topic_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Get rich structured learning content, objectives, code examples, common mistakes, and quiz for a topic.
@@ -497,7 +498,7 @@ async def complete_topic(
     topic_id: str,
     payload: CompleteTopicRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Mark a topic complete, unlock downstream dependencies, and update progress percentage.
@@ -522,7 +523,7 @@ async def review_topic(
     roadmap_id: str,
     topic_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Record that learner reviewed study material, updating topic status to REVIEWED without bypassing assessment.
@@ -547,7 +548,7 @@ async def submit_topic_assessment(
     topic_id: str,
     payload: SubmitTopicAssessmentRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Evaluate topic assessment answers, determine verified completion or mastery, unlock downstream dependencies, and recalculate progress.
@@ -576,7 +577,7 @@ async def update_topic_progress(
     topic_id: str,
     payload: TopicProgressUpdateRequest,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """Track study time, repeated mistakes, and topic progress; returns updated recommendations."""
     service = PersonalizedRoadmapService(db)
@@ -600,7 +601,7 @@ async def update_topic_progress(
 async def get_roadmap_recommendations(
     roadmap_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """Retrieve progress-driven next topics, revision suggestions, and pace feedback."""
     service = PersonalizedRoadmapService(db)
@@ -618,7 +619,7 @@ async def get_roadmap_recommendations(
 @router.get("/roadmaps/saved", response_model=List[SavedRoadmapResponse])
 async def get_saved_roadmaps(
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     List all saved roadmaps for the authenticated user.
@@ -631,7 +632,7 @@ async def get_saved_roadmaps(
 async def save_roadmap(
     roadmap_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Save a roadmap for offline access (idempotent).
@@ -645,7 +646,7 @@ async def save_roadmap(
 async def unsave_roadmap(
     roadmap_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_roadmap_db),
 ):
     """
     Unsave a roadmap for the authenticated user (idempotent).
@@ -660,7 +661,7 @@ async def unsave_roadmap(
 
 async def get_roadmap_detail(
     roadmap_id: str,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_roadmap_db)
 ):
     """
     Get standard roadmap details with items.

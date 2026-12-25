@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from app.api.routes.chat import router as chat_router
+from app.api.routes.internal_ai import router as internal_ai_router
 from app.api.routes.internal_events import router as internal_events_router
 from app.api.routes.memory import router as memory_router
 from app.api.routes.retrieve import router as retrieve_router
@@ -53,6 +54,7 @@ app = create_service_app(
         retrieve_router,
         memory_router,
         syllabus_sync_router,
+        internal_ai_router,
         internal_events_router,
     ],
     db_domains=("ai",),

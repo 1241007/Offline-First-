@@ -35,7 +35,7 @@ from app.models import (
 )
 from app.schemas.personalized_roadmap import normalize_roadmap_structure_v1_to_v2
 from app.services.curriculum_composer import CurriculumComposer, compute_workload_and_schedule
-from app.services.learner_context_assembler import LearnerContextAssembler
+from app.services.personalized_roadmap_service import PersonalizedRoadmapService
 from app.services.resource_retrieval_service import (
     ResourceRetrievalService,
     validate_and_pin_public_url,
@@ -369,8 +369,9 @@ async def test_four_bucket_evidence_and_durable_job_lease_recovery(client: Async
     db_session.add_all([profile, cat, course, mod, lesson, prog, rev])
     await db_session.commit()
 
-    assembler = LearnerContextAssembler(db_session)
-    ctx = await assembler.assemble_context("test-evidence-user", target_domain="Backend Developer")
+    ctx = await PersonalizedRoadmapService(db_session).assemble_learner_context(
+        "test-evidence-user", target_domain="Backend Developer"
+    )
     assert len(ctx["course_completion_evidence"]) >= 1
     assert all(float(c["confidence"]) < 0.85 for c in ctx["course_completion_evidence"])
     assert any(w["skill"] == "HTTP Protocol" for w in ctx["weak_or_revision_skills"])

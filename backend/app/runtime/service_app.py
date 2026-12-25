@@ -61,6 +61,8 @@ def create_service_app(
     on_shutdown: Sequence[HookCallback] = (),
     extra_readiness_checks: Optional[dict[str, ReadinessCallback]] = None,
     extra_health_metadata: Optional[dict[str, Any]] = None,
+    include_roadmap_worker_metrics: bool = False,
+    require_jwt_verification: bool = True,
 ) -> FastAPI:
     """Create a domain-scoped FastAPI application with standardized plumbing and health probes."""
     configured_domains = tuple(db_domains)
@@ -70,7 +72,8 @@ def create_service_app(
     async def lifespan(app: FastAPI):
         logger.info("%s started (env=%s)", service_name, settings.environment)
         requires_signing = "auth" in configured_domains
-        validate_jwt_configuration(require_signing_key=requires_signing)
+        if require_jwt_verification or requires_signing:
+            validate_jwt_configuration(require_signing_key=requires_signing)
         configure_langsmith()
         configure_otel(app)
         start_redis_health_monitor()
@@ -233,5 +236,8 @@ def create_service_app(
     for router in routers:
         app.include_router(router)
 
-    configure_metrics(app)
+    configure_metrics(
+        app,
+        include_roadmap_worker_metrics=include_roadmap_worker_metrics,
+    )
     return app

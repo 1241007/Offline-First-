@@ -1,23 +1,17 @@
+"""AI-domain LangGraph state TypedDict definitions."""
+
 from __future__ import annotations
 
-from typing import Any, Literal, Mapping, Optional, TypedDict, Union
+from typing import Literal, TypedDict, Union
 
-from langchain_core.runnables import RunnableConfig
-
-from app.core.config import settings
-
-JSONValue = Union[
-    None,
-    bool,
-    int,
-    float,
-    str,
-    list["JSONValue"],
-    dict[str, "JSONValue"],
-]
-JSONDict = dict[str, JSONValue]
-
-DEFAULT_LANGGRAPH_RECURSION_LIMIT = 12
+from app.core.graph_config import (
+    DEFAULT_LANGGRAPH_RECURSION_LIMIT,
+    JSONDict,
+    JSONValue,
+    build_graph_config,
+    get_graph_configurable,
+    resolve_recursion_limit,
+)
 
 
 class RAGGraphState(TypedDict, total=False):
@@ -130,71 +124,14 @@ class TutorGraphState(TypedDict, total=False):
     fallback_reason: str
 
 
-class LearningGraphState(TypedDict, total=False):
-    domain: str
-    goal: str
-    starting_level: str
-    weekly_hours: float
-    scope: str
-    use_ai: bool
-    max_repair_attempts: int
-    force_repair_loop: bool
-    collected_profile: JSONDict
-    learner_context: JSONValue
-    checkpoint_data: JSONValue
-    mastered_skills: list[str]
-    weak_skills: list[str]
-    repair_attempts: int
-    roadmap_struct: JSONDict
-    validation_metadata: JSONDict
-    validation_errors: list[str]
-    publishable: bool
-    used_fallback: bool
-    fallback_reason: str
-    ai_failed: bool
-
-
-def get_graph_configurable(
-    config: Optional[RunnableConfig],
-) -> dict[str, Any]:
-    if not isinstance(config, Mapping):
-        return {}
-    configurable = config.get("configurable")
-    if not isinstance(configurable, Mapping):
-        return {}
-    return dict(configurable)
-
-
-def resolve_recursion_limit(
-    config: Optional[RunnableConfig] = None,
-    default: Optional[int] = None,
-) -> int:
-    config_limit = config.get("recursion_limit") if isinstance(config, Mapping) else None
-    if isinstance(config_limit, int) and not isinstance(config_limit, bool) and config_limit > 0:
-        return max(config_limit, 2)
-
-    fallback = default if default is not None else settings.langgraph_recursion_limit
-    if not isinstance(fallback, int) or isinstance(fallback, bool):
-        fallback = DEFAULT_LANGGRAPH_RECURSION_LIMIT
-    return max(fallback, 2)
-
-
-def build_graph_config(
-    configurable: Optional[Mapping[str, Any]] = None,
-    *,
-    base_config: Optional[RunnableConfig] = None,
-    recursion_limit: Optional[int] = None,
-) -> dict[str, Any]:
-    graph_config = dict(base_config) if isinstance(base_config, Mapping) else {}
-    merged_configurable = get_graph_configurable(base_config)
-    if configurable is not None:
-        merged_configurable.update(configurable)
-    graph_config["configurable"] = merged_configurable
-
-    recursion_config: Optional[RunnableConfig]
-    if recursion_limit is None:
-        recursion_config = base_config
-    else:
-        recursion_config = {"recursion_limit": recursion_limit}
-    graph_config["recursion_limit"] = resolve_recursion_limit(recursion_config)
-    return graph_config
+__all__ = [
+    "JSONValue",
+    "JSONDict",
+    "DEFAULT_LANGGRAPH_RECURSION_LIMIT",
+    "RAGGraphState",
+    "ChatGraphState",
+    "TutorGraphState",
+    "get_graph_configurable",
+    "resolve_recursion_limit",
+    "build_graph_config",
+]

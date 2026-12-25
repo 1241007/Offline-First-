@@ -153,11 +153,18 @@ async def open_domain_or_override_session(
     domain: str,
 ) -> AsyncGenerator[AsyncSession, None]:
     """
-    Open a domain-scoped AsyncSession, while honoring legacy test overrides of `get_db`.
+    Open a domain-scoped AsyncSession, while honoring test overrides of domain deps or `get_db`.
     When per-domain URLs are unset, `get_domain_session_factory(domain)` falls back to `DATABASE_URL`.
     """
     overrides = getattr(request.app, "dependency_overrides", {}) or {}
-    override = overrides.get(get_db)
+    norm = (domain or "").strip().lower()
+    domain_dep = {
+        "auth": get_auth_db,
+        "learning": get_learning_db,
+        "ai": get_ai_db,
+        "roadmap": get_roadmap_db,
+    }.get(norm)
+    override = (overrides.get(domain_dep) if domain_dep is not None else None) or overrides.get(get_db)
     if override is not None:
         result = override()
         if inspect.isasyncgen(result):

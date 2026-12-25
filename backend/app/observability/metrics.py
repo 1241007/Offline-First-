@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import time
-from typing import Any
+from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
@@ -220,6 +220,8 @@ _EVIDENCE_OUTCOMES = frozenset(
     }
 )
 _redis_health_task: asyncio.Task[None] | None = None
+_roadmap_worker_status_provider: Optional[Callable[[], bool]] = None
+_NON_WORKER_SERVICE_DOMAINS = frozenset({"auth", "learning", "ai", "roadmap", "core"})
 
 ProcessCollector(registry=REGISTRY)
 
@@ -378,11 +380,23 @@ def record_database_pool_metrics(checked_out: int, capacity: int) -> None:
     DB_POOL_UTILIZATION.set(min(1.0, checked_out / capacity))
 
 
+def register_roadmap_worker_status_provider(
+    provider: Optional[Callable[[], bool]],
+) -> None:
+    """Register a domain-neutral status callback so metrics never import worker services."""
+    global _roadmap_worker_status_provider
+    _roadmap_worker_status_provider = provider
+
+
+def get_roadmap_worker_status_provider() -> Optional[Callable[[], bool]]:
+    return _roadmap_worker_status_provider
+
+
 def record_roadmap_worker_status(active: bool) -> None:
     ROADMAP_WORKER_UP.set(1 if active else 0)
 
 
-def refresh_infrastructure_metrics() -> None:
+def refresh_infrastructure_metrics(*, include_worker: bool = True) -> None:
     try:
         from app.core.database import update_database_pool_metrics
 
@@ -390,13 +404,18 @@ def refresh_infrastructure_metrics() -> None:
     except Exception:
         logger.exception("Failed to refresh database pool metrics")
 
-    try:
-        from app.services.roadmap_job_worker import roadmap_job_worker
+    domain_norm = (settings.service_domain or "").strip().lower()
+    if not include_worker or domain_norm in _NON_WORKER_SERVICE_DOMAINS:
+        # Non-worker APIs do not run an in-process worker; avoid false-down 0 gauges.
+        ROADMAP_WORKER_UP.set(float("nan"))
+        return
 
-        worker_task = roadmap_job_worker._task
-        record_roadmap_worker_status(
-            worker_task is not None and not worker_task.done()
-        )
+    if _roadmap_worker_status_provider is None:
+        ROADMAP_WORKER_UP.set(float("nan"))
+        return
+
+    try:
+        record_roadmap_worker_status(bool(_roadmap_worker_status_provider()))
     except Exception:
         logger.exception("Failed to refresh roadmap worker metrics")
 
@@ -512,7 +531,24 @@ class HttpMetricsMiddleware:
             HTTP_REQUESTS_IN_PROGRESS.labels(method=method).dec()
 
 
-def configure_metrics(app: FastAPI) -> None:
+class _FilteredRegistry:
+    """Prometheus registry proxy omitting non-applicable metrics on non-worker APIs."""
+
+    def __init__(self, inner: CollectorRegistry, excluded_names: frozenset[str]) -> None:
+        self._inner = inner
+        self._excluded_names = excluded_names
+
+    def collect(self):
+        for metric in self._inner.collect():
+            if metric.name not in self._excluded_names:
+                yield metric
+
+
+def configure_metrics(
+    app: FastAPI,
+    *,
+    include_roadmap_worker_metrics: bool = False,
+) -> None:
     if not settings.prometheus_metrics_enabled:
         return
     if not getattr(app, "_edunova_http_metrics_enabled", False):
@@ -540,9 +576,14 @@ def configure_metrics(app: FastAPI) -> None:
         ):
             return Response(status_code=403)
 
-        refresh_infrastructure_metrics()
+        refresh_infrastructure_metrics(include_worker=include_roadmap_worker_metrics)
+        target_registry: Any = (
+            REGISTRY
+            if include_roadmap_worker_metrics
+            else _FilteredRegistry(REGISTRY, frozenset({"edunova_roadmap_job_worker_up"}))
+        )
         return Response(
-            content=generate_latest(REGISTRY),
+            content=generate_latest(target_registry),
             headers={"Content-Type": CONTENT_TYPE_LATEST},
         )
 

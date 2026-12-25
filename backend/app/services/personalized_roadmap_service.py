@@ -13,7 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.graphs import build_graph_config, run_learning_graph, run_tutor_graph
+from app.core.config import settings
+from app.core.graph_config import build_graph_config
+from app.graphs.learning_graph import run_learning_graph
 from app.models import (
     RoadmapAssessmentSession,
     RoadmapGenerationJob,
@@ -21,10 +23,6 @@ from app.models import (
 )
 from app.repositories.roadmap_assessment_repository import RoadmapAssessmentRepository
 from app.repositories.roadmap_repository import RoadmapRepository
-from app.repositories.course_repository import CourseRepository
-from app.repositories.profile_repository import ProfileRepository
-from app.repositories.learning_repository import LearningRepository
-from app.repositories.memory_repository import MemoryRepository
 from app.schemas.personalized_roadmap import (
     AssessmentQuizPublicDto,
     AssessmentMessageItem,
@@ -51,14 +49,17 @@ from app.schemas.personalized_roadmap import (
 from app.schemas.roadmap import RoadmapItemResponse
 from app.observability.langsmith_config import build_trace_metadata
 from app.observability.tracing import safe_trace, safe_update_run
-from app.services.learner_context_assembler import LearnerContextAssembler
 from app.services.adaptive_assessment_engine import (
     AdaptiveAssessmentEngine,
     _normalize_question_signature,
 )
+from app.services.roadmap_event_consumer import ensure_roadmap_account_active
 from app.services.roadmap_graph_validator import RoadmapGraphValidator
-from app.services.resource_retrieval_service import ResourceRetrievalService
-from app.services.openrouter_service import openrouter_service
+from app.services.roadmap_internal_clients import (
+    discover_internal_resources,
+    fetch_ai_memories_summary,
+    fetch_learning_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -447,14 +448,74 @@ class PersonalizedRoadmapService:
         self.db = db
         self.assessment_repo = RoadmapAssessmentRepository(db)
         self.roadmap_repo = RoadmapRepository(db)
-        self.course_repo = CourseRepository(db)
-        self.profile_repo = ProfileRepository(db)
-        self.learning_repo = LearningRepository(db)
-        self.memory_repo = MemoryRepository(db)
-        self.context_assembler = LearnerContextAssembler(db)
         self.assessment_engine = AdaptiveAssessmentEngine()
         self.validator = RoadmapGraphValidator()
-        self.resource_service = ResourceRetrievalService()
+
+    async def assemble_learner_context(
+        self, user_id: str, target_domain: str = "Python"
+    ) -> Dict[str, Any]:
+        """Build domain-boundary-clean learner context using Learning + AI REST/bridges + Roadmap history."""
+        await ensure_roadmap_account_active(self.db, user_id)
+        context = await fetch_learning_context(
+            self.db, user_id=user_id, target_domain=target_domain
+        )
+        context.setdefault("stated_level", "Beginner")
+        context.setdefault("interests", "")
+        context.setdefault("memories", [])
+        context.setdefault("memory_snippets", [])
+        context.setdefault("existing_projects", [])
+        context.setdefault("verified_topic_mastery", [])
+        context.setdefault("weak_or_revision_skills", [])
+        context.setdefault("self_reported_skills", [])
+        context.setdefault("course_completion_evidence", [])
+        context.setdefault("verified_records", [])
+        context.setdefault("learner_reported", [])
+
+        mem_summary = await fetch_ai_memories_summary(self.db, user_id=user_id)
+        if mem_summary is not None:
+            if mem_summary.memories:
+                context["memories"] = list(mem_summary.memories)
+                context["memory_snippets"] = list(mem_summary.memories)
+            if mem_summary.self_reported_skills:
+                context["self_reported_skills"] = list(context["self_reported_skills"]) + [
+                    dict(s) for s in mem_summary.self_reported_skills
+                ]
+
+        # Enrich with Roadmap-owned completion & assessment history (zero cross-domain reads)
+        user_roadmaps = await self.roadmap_repo.get_user_roadmaps(user_id=user_id)
+        for rm in user_roadmaps:
+            if not rm or not isinstance(rm.structure, dict):
+                continue
+            struct = normalize_roadmap_structure_v1_to_v2(dict(rm.structure))
+            completed_ids = set(struct.get("completedMilestones") or [])
+            telemetry = struct.get("topic_telemetry") or {}
+            nodes_by_id = {
+                str(n.get("id")): n
+                for n in (struct.get("nodes") or [])
+                if isinstance(n, dict) and n.get("id")
+            }
+            for tid in completed_ids:
+                node = nodes_by_id.get(str(tid))
+                if not node:
+                    continue
+                score_pct = (
+                    (telemetry.get(str(tid)) or {}).get("last_score_pct")
+                    if isinstance(telemetry.get(str(tid)), dict)
+                    else None
+                )
+                context["verified_topic_mastery"].append(
+                    {
+                        "skill": node.get("title") or str(tid),
+                        "evidence_category": "verified_topic_mastery",
+                        "source": "verified_topic_mastery",
+                        "score": float(score_pct) if score_pct is not None else 90.0,
+                        "confidence": 0.90 if score_pct is None or float(score_pct) >= 85 else 0.70,
+                        "verified_at": rm.updated_at.isoformat() if rm.updated_at else None,
+                        "rationale": f"Verified topic mastery in roadmap '{rm.title}'.",
+                        "is_outdated": False,
+                    }
+                )
+        return context
 
     async def compose_learning_roadmap(
         self,
@@ -484,7 +545,6 @@ class PersonalizedRoadmapService:
             {
                 "db": self.db,
                 "user_id": user_id,
-                "resource_service": self.resource_service,
                 "on_checkpoint": on_checkpoint,
             }
         )
@@ -503,8 +563,9 @@ class PersonalizedRoadmapService:
         level: Optional[str] = None,
         weekly_hours: Optional[float] = None,
     ) -> AssessmentSessionResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         target_domain = normalize_domain_name(domain)
-        context = await self.context_assembler.assemble_context(user_id=user_id, target_domain=target_domain)
+        context = await self.assemble_learner_context(user_id=user_id, target_domain=target_domain)
         edu_ctx = resolve_authoritative_education_context(
             learner_context=context,
             app_mode=app_mode,
@@ -517,17 +578,6 @@ class PersonalizedRoadmapService:
         if edu_ctx["app_mode"] == "student" and edu_ctx["subject"] and target_domain.lower() == "python":
             target_domain = edu_ctx["subject"]
 
-        # Ensure user FK row exists for dev/test scenarios
-        from app.models.user import User
-        if not await self.db.get(User, user_id):
-            self.db.add(User(
-                id=user_id,
-                email=f"{user_id}@edunova.app",
-                hashed_password="placeholder_hash",
-                is_active=True,
-            ))
-            await self.db.flush()
-
         initial_turn = self.assessment_engine.build_initial_dynamic_question(target_domain, context)
         q_sig = _normalize_question_signature(initial_turn["mentor_message"])
 
@@ -539,7 +589,7 @@ class PersonalizedRoadmapService:
             "class_grade": edu_ctx["class_grade"],
             "subject": edu_ctx["subject"],
             "learner_context_cache": copy.deepcopy(context),
-            "verified_evidence": [r["description"] for r in context["verified_records"]],
+            "verified_evidence": [r["description"] for r in context.get("verified_records", [])],
             "self_reported_information": [],
             "self_reported_skills": context.get("self_reported_skills", []),
             "course_completion_evidence": context.get("course_completion_evidence", []),
@@ -550,9 +600,9 @@ class PersonalizedRoadmapService:
             "skill_gaps": [],
             "verified_mastery": [],
             "skill_gap_breakdown": [],
-            "stated_level": level or context["stated_level"],
-            "interests": context["interests"],
-            "memories": context["memories"],
+            "stated_level": level or context.get("stated_level", "Beginner"),
+            "interests": context.get("interests", ""),
+            "memories": context.get("memories", []),
             "existing_languages": [],
             "previous_projects": context.get("existing_projects", []),
             "preferred_learning_approach": None,
@@ -604,12 +654,14 @@ class PersonalizedRoadmapService:
         return self._format_session_response(session, completeness=20)
 
     async def get_active_session(self, user_id: str) -> Optional[AssessmentSessionResponse]:
+        await ensure_roadmap_account_active(self.db, user_id)
         session = await self.assessment_repo.get_active_session_for_user(user_id)
         if not session:
             return None
         return self._format_session_response(session)
 
     async def get_session_by_id(self, session_id: str, user_id: str) -> Optional[AssessmentSessionResponse]:
+        await ensure_roadmap_account_active(self.db, user_id)
         session = await self.assessment_repo.get_session_by_id(session_id, user_id)
         if not session:
             return None
@@ -622,6 +674,7 @@ class PersonalizedRoadmapService:
         answer: str,
         quiz_selected_index: Optional[int] = None,
     ) -> AssessmentSessionResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         session = await self.assessment_repo.get_session_by_id(session_id, user_id)
         if not session:
             raise ValueError("Assessment session not found or unauthorized")
@@ -654,7 +707,7 @@ class PersonalizedRoadmapService:
         domain = normalize_domain_name(getattr(session, "domain", None) or collected.get("domain") or "Python")
         learner_context = collected.get("learner_context_cache")
         if not isinstance(learner_context, dict) or not learner_context:
-            learner_context = await self.context_assembler.assemble_context(user_id=user_id, target_domain=domain)
+            learner_context = await self.assemble_learner_context(user_id=user_id, target_domain=domain)
             collected["learner_context_cache"] = copy.deepcopy(learner_context)
 
         quiz_feedback_note = ""
@@ -785,31 +838,22 @@ class PersonalizedRoadmapService:
                     extra={"domain": domain, "session_id": session_id},
                 ),
             ) as tutor_root:
-                graph_result = await run_tutor_graph(
-                    {
-                        "mode": "assessment_turn",
-                        "domain": domain,
-                        "goal": session.goal,
-                        "target_level": session.target_level,
-                        "weekly_hours": session.weekly_hours,
-                        "target_timeline": session.target_timeline,
-                        "collected_profile": collected,
-                        "messages": messages,
-                        "readiness": readiness,
-                        "learner_context": learner_context,
-                        "quiz_feedback_note": combined_prefix,
-                        "use_ai": False,
-                    },
-                    config=build_graph_config(
-                        {
-                            "db": self.db,
-                            "user_id": user_id,
-                            "assessment_engine": self.assessment_engine,
-                            "resource_service": self.resource_service,
-                        }
-                    ),
+                next_turn = await self.assessment_engine.generate_next_dynamic_turn(
+                    domain=domain,
+                    collected_profile=collected,
+                    messages=messages,
+                    readiness=readiness,
+                    learner_context=learner_context,
+                    goal=session.goal,
+                    target_level=session.target_level,
+                    weekly_hours=session.weekly_hours,
+                    target_timeline=session.target_timeline,
+                    quiz_feedback_note=combined_prefix,
+                    use_ai=bool(settings.ai_service_internal_url),
+                    db=self.db,
+                    user_id=user_id,
+                    session_id=session_id,
                 )
-                next_turn = graph_result["tutor_turn"]
                 next_dim = next_turn.get("dimension") or "goal"
                 diag = next_turn.get("diagnostic_quiz")
                 safe_update_run(
@@ -817,7 +861,7 @@ class PersonalizedRoadmapService:
                     outputs={
                         "dimension": next_dim,
                         "has_quiz": bool(diag),
-                        "used_fallback": bool(graph_result.get("used_fallback")),
+                        "used_fallback": not bool(settings.ai_service_internal_url),
                     },
                     end=True,
                 )
@@ -968,6 +1012,7 @@ class PersonalizedRoadmapService:
     async def correct_profile_field(
         self, user_id: str, session_id: str, field: str, value: Any
     ) -> AssessmentSessionResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         session = await self.assessment_repo.get_session_by_id(session_id, user_id)
         if not session:
             raise ValueError("Assessment session not found or unauthorized")
@@ -1031,6 +1076,7 @@ class PersonalizedRoadmapService:
         turn_index: Optional[int] = None,
         dimension: Optional[str] = None,
     ) -> AssessmentSessionResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         session = await self.assessment_repo.get_session_by_id(session_id, user_id)
         if not session:
             raise ValueError("Assessment session not found or unauthorized")
@@ -1095,6 +1141,7 @@ class PersonalizedRoadmapService:
         idempotency_key: Optional[str] = None,
         force_retry: bool = False,
     ) -> GenerationJobResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         session = await self.assessment_repo.get_session_by_id(session_id, user_id)
         if not session:
             raise ValueError("Assessment session not found or unauthorized")
@@ -1117,7 +1164,7 @@ class PersonalizedRoadmapService:
         collected_snap = copy.deepcopy(session.collected_profile or {})
         cached_ctx = collected_snap.pop("learner_context_cache", None)
         if not isinstance(cached_ctx, dict) or not cached_ctx:
-            cached_ctx = await self.context_assembler.assemble_context(user_id=user_id, target_domain=domain)
+            cached_ctx = await self.assemble_learner_context(user_id=user_id, target_domain=domain)
         edu_ctx = resolve_authoritative_education_context(
             learner_context=cached_ctx,
             app_mode=getattr(session, "app_mode", None) or collected_snap.get("app_mode"),
@@ -1181,11 +1228,12 @@ class PersonalizedRoadmapService:
             existing_job = (await self.db.execute(existing_q)).scalar_one()
             return await self._format_job_response(existing_job, user_id)
 
-        from app.services.roadmap_job_worker import roadmap_job_worker
-        roadmap_job_worker.notify()
+        from app.services.roadmap_worker_dispatcher import dispatch_roadmap_job_trigger
+        await dispatch_roadmap_job_trigger(new_job.id)
         return await self._format_job_response(new_job, user_id)
 
     async def get_generation_job(self, user_id: str, job_id: str) -> Optional[GenerationJobResponse]:
+        await ensure_roadmap_account_active(self.db, user_id)
         job = (
             await self.db.execute(
                 select(RoadmapGenerationJob).where(
@@ -1199,6 +1247,7 @@ class PersonalizedRoadmapService:
         return await self._format_job_response(job, user_id)
 
     async def get_session_generation_job(self, user_id: str, session_id: str) -> Optional[GenerationJobResponse]:
+        await ensure_roadmap_account_active(self.db, user_id)
         job = (
             await self.db.execute(
                 select(RoadmapGenerationJob)
@@ -1215,6 +1264,7 @@ class PersonalizedRoadmapService:
         return await self._format_job_response(job, user_id)
 
     async def retry_generation_job(self, user_id: str, job_id: str) -> GenerationJobResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         job = (
             await self.db.execute(
                 select(RoadmapGenerationJob).where(
@@ -1238,8 +1288,8 @@ class PersonalizedRoadmapService:
         job.updated_at = datetime.now(timezone.utc)
         await self.db.commit()
 
-        from app.services.roadmap_job_worker import roadmap_job_worker
-        roadmap_job_worker.notify()
+        from app.services.roadmap_worker_dispatcher import dispatch_roadmap_job_trigger
+        await dispatch_roadmap_job_trigger(job.id)
         return await self._format_job_response(job, user_id)
 
     async def _format_job_response(self, job: RoadmapGenerationJob, user_id: str) -> GenerationJobResponse:
@@ -1310,6 +1360,7 @@ class PersonalizedRoadmapService:
     async def save_or_sync_personalized_roadmap(
         self, user_id: str, payload: SavePersonalizedRoadmapRequest
     ) -> PersonalizedRoadmapDetailResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmap = None
         if payload.id:
             roadmap = await self.roadmap_repo.get_roadmap_by_id_and_user(payload.id, user_id)
@@ -1363,6 +1414,7 @@ class PersonalizedRoadmapService:
         return self._format_roadmap_detail_response(roadmap)
 
     async def delete_personalized_roadmap(self, roadmap_id: str, user_id: str) -> bool:
+        await ensure_roadmap_account_active(self.db, user_id)
         success = await self.roadmap_repo.delete_personalized_roadmap(roadmap_id=roadmap_id, user_id=user_id)
         if success:
             await self.db.commit()
@@ -1371,6 +1423,7 @@ class PersonalizedRoadmapService:
     async def rename_personalized_roadmap(
         self, roadmap_id: str, user_id: str, new_title: str
     ) -> Optional[PersonalizedRoadmapDetailResponse]:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmap = await self.roadmap_repo.rename_personalized_roadmap(
             roadmap_id=roadmap_id, user_id=user_id, new_title=new_title
         )
@@ -1382,18 +1435,21 @@ class PersonalizedRoadmapService:
     async def get_user_personalized_roadmaps(
         self, user_id: str, limit: Optional[int] = None, offset: int = 0
     ) -> List[PersonalizedRoadmapDetailResponse]:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmaps = await self.roadmap_repo.get_user_roadmaps(user_id=user_id, limit=limit, offset=offset)
         return [self._format_roadmap_detail_response(r) for r in roadmaps if r.structure]
 
     async def get_personalized_roadmap_detail(
         self, roadmap_id: str, user_id: str
     ) -> Optional[PersonalizedRoadmapDetailResponse]:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmap = await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
         if not roadmap or not roadmap.structure:
             return None
         return self._format_roadmap_detail_response(roadmap)
 
     async def get_roadmap_milestones(self, roadmap_id: str, user_id: str) -> List[str]:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmap = await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
         if not roadmap or not roadmap.structure:
             return []
@@ -1407,6 +1463,7 @@ class PersonalizedRoadmapService:
         is_completed: Optional[bool] = None,
         completed_milestones: Optional[List[str]] = None,
     ) -> List[str]:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmap = await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
         if not roadmap or not roadmap.structure:
             raise ValueError("Personalized roadmap not found or unauthorized")
@@ -1447,6 +1504,8 @@ class PersonalizedRoadmapService:
     async def get_topic_learning_content(
         self, roadmap_id: str, topic_id: str, user_id: Optional[str] = None
     ) -> Optional[TopicLearningContentResponse]:
+        if user_id:
+            await ensure_roadmap_account_active(self.db, user_id)
         roadmap = (
             await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
             if user_id else await self.roadmap_repo.get_roadmap_by_id(roadmap_id)
@@ -1475,27 +1534,16 @@ class PersonalizedRoadmapService:
         ]
         subtopics_labels = child_subtopics or list((node or {}).get("subtopics") or [])
 
-        # Ground resources via ResourceRetrievalService if node has none yet
+        # Ground resources via internal AI discovery client if node has none yet
         raw_resources = list((node or {}).get("resources") or [])
         if not raw_resources:
-            cands = self.resource_service.discover_candidates(title, domain, subtopics_labels)
-            raw_resources = [
-                {
-                    "title": c["title"],
-                    "url": c["url"],
-                    "sourceName": c["source_name"],
-                    "description": c["description"],
-                    "resourceType": c["resource_type"],
-                    "authorityTier": c["authority_tier"],
-                    "discoverySource": "authoritative_registry",
-                    "verifiedAt": "2026-11-15T00:00:00Z",
-                    "verificationStatus": "cached_verified",
-                    "isLiveVerified": False,
-                    "isVerified": True,
-                    "relevanceScore": 0.85,
-                }
-                for c in cands[:2]
-            ]
+            raw_resources = await discover_internal_resources(
+                topic_title=title,
+                domain=domain,
+                subtopics=subtopics_labels,
+                verify_live=False,
+                max_results=2,
+            )
 
         resources_dto = [TopicLearningResourceDto.model_validate(r) for r in raw_resources]
 
@@ -1636,6 +1684,8 @@ class PersonalizedRoadmapService:
         return qs
 
     async def review_topic(self, roadmap_id: str, topic_id: str, user_id: Optional[str] = None) -> ReviewTopicResponse:
+        if user_id:
+            await ensure_roadmap_account_active(self.db, user_id)
         roadmap = (
             await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
             if user_id else await self.roadmap_repo.get_roadmap_by_id(roadmap_id)
@@ -1660,6 +1710,8 @@ class PersonalizedRoadmapService:
         solution_revealed: bool = False,
         time_spent_minutes: Optional[int] = None,
     ) -> SubmitTopicAssessmentResponse:
+        if user_id:
+            await ensure_roadmap_account_active(self.db, user_id)
         answers = answers or []
         roadmap = (
             await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
@@ -1774,6 +1826,8 @@ class PersonalizedRoadmapService:
     async def complete_topic(
         self, roadmap_id: str, topic_id: str, user_id: Optional[str] = None, quiz_passed: bool = True
     ) -> Optional[CompleteTopicResponse]:
+        if user_id:
+            await ensure_roadmap_account_active(self.db, user_id)
         roadmap = (
             await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
             if user_id else await self.roadmap_repo.get_roadmap_by_id(roadmap_id)
@@ -1831,6 +1885,7 @@ class PersonalizedRoadmapService:
         time_spent_minutes: Optional[int] = None,
         mistake_note: Optional[str] = None,
     ) -> RoadmapRecommendationsResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmap = await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
         if not roadmap or not roadmap.structure:
             raise ValueError("Personalized roadmap not found or unauthorized")
@@ -1857,6 +1912,7 @@ class PersonalizedRoadmapService:
     async def get_roadmap_recommendations(
         self, roadmap_id: str, user_id: str
     ) -> RoadmapRecommendationsResponse:
+        await ensure_roadmap_account_active(self.db, user_id)
         roadmap = await self.roadmap_repo.get_roadmap_by_id_and_user(roadmap_id, user_id)
         if not roadmap or not roadmap.structure:
             raise ValueError("Personalized roadmap not found or unauthorized")

@@ -9,7 +9,7 @@ async def test_chat_messages_pagination_and_stable_id(client: AsyncClient):
 
     # Send 3 messages with stable client IDs
     with patch(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         new_callable=AsyncMock,
         return_value="AI answer"
     ):

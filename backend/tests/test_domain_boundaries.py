@@ -45,9 +45,9 @@ MODULE_DOMAIN: Dict[str, str] = {
     "app.api.routes.retrieve": "ai",
     "app.api.routes.memory": "ai",
     "app.api.routes.syllabus_sync": "ai",
+    "app.api.routes.internal_ai": "ai",
     "app.services.chat_service": "ai",
     "app.services.openrouter_service": "ai",
-    "app.services.gemini_service": "ai",
     "app.services.supabase_retrieval_service": "ai",
     "app.services.local_e5_service": "ai",
     "app.services.embedding_service": "ai",
@@ -55,6 +55,7 @@ MODULE_DOMAIN: Dict[str, str] = {
     "app.services.domain_policy": "ai",
     "app.services.memory_service": "ai",
     "app.services.ai_event_consumer": "ai",
+    "app.services.ai_curriculum_service": "ai",
     "app.services.learner_context_resolver": "ai",
     "app.services.resource_retrieval_service": "ai",
     "app.services.route_header_parser": "ai",
@@ -66,15 +67,18 @@ MODULE_DOMAIN: Dict[str, str] = {
     "app.models.chat_generation_request": "ai",
     "app.models.syllabus": "ai",
     "app.models.learner_context_projection": "ai",
+    "app.models.ai_generation_job": "ai",
     "app.graphs.chat_graph": "ai",
     "app.graphs.rag_graph": "ai",
     "app.graphs.tutor_graph": "ai",
+    "app.graphs.ai_state": "ai",
     "app.ai.models": "ai",
     "app.ai.prompts": "ai",
     "app.ai.retrievers": "ai",
     "app.ai.tools": "ai",
     # Roadmap
     "app.api.routes.roadmaps": "roadmap",
+    "app.api.routes.internal_roadmap_worker": "roadmap",
     "app.services.roadmap_service": "roadmap",
     "app.services.personalized_roadmap_service": "roadmap",
     "app.services.roadmap_planner": "roadmap",
@@ -84,59 +88,20 @@ MODULE_DOMAIN: Dict[str, str] = {
     "app.services.curriculum_coverage_evaluator": "roadmap",
     "app.services.adaptive_assessment_engine": "roadmap",
     "app.services.roadmap_job_worker": "roadmap",
+    "app.services.roadmap_worker_dispatcher": "roadmap",
+    "app.services.roadmap_event_consumer": "roadmap",
+    "app.services.roadmap_internal_clients": "roadmap",
     "app.repositories.roadmap_repository": "roadmap",
     "app.repositories.roadmap_assessment_repository": "roadmap",
     "app.models.roadmap": "roadmap",
     "app.models.roadmap_assessment": "roadmap",
     "app.models.roadmap_generation_job": "roadmap",
     "app.graphs.learning_graph": "roadmap",
-    # Intentionally ambiguous / cross-domain legacy modules being decomposed in Phase 4
-    "app.services.learner_context_assembler": "mixed_legacy",
-    "app.graphs.state": "mixed_legacy",
+    "app.graphs.learning_state": "roadmap",
 }
 
-# Explicit Phase 0 baseline of known cross-domain imports in monolith files.
-# Every entry here must be removed as Phases 2-4 complete; NO NEW entries may be added.
-BASELINE_CROSS_DOMAIN_IMPORTS: Set[Tuple[str, str]] = {
-    # Phase 4 removals (Roadmap <-> AI / Learning / Auth / Mixed)
-    ("app.services.personalized_roadmap_service", "app.models.user"),
-    ("app.services.personalized_roadmap_service", "app.repositories.course_repository"),
-    ("app.services.personalized_roadmap_service", "app.repositories.profile_repository"),
-    ("app.services.personalized_roadmap_service", "app.repositories.learning_repository"),
-    ("app.services.personalized_roadmap_service", "app.repositories.memory_repository"),
-    ("app.services.personalized_roadmap_service", "app.services.learner_context_assembler"),
-    ("app.services.personalized_roadmap_service", "app.services.resource_retrieval_service"),
-    ("app.services.personalized_roadmap_service", "app.services.openrouter_service"),
-    ("app.services.personalized_roadmap_service", "app.graphs.state"),
-    ("app.services.personalized_roadmap_service", "app.graphs.tutor_graph"),
-    ("app.services.roadmap_job_worker", "app.graphs.state"),
-    ("app.services.curriculum_composer", "app.ai.models"),
-    ("app.services.curriculum_composer", "app.ai.prompts"),
-    ("app.services.curriculum_composer", "app.services.openrouter_service"),
-    ("app.services.curriculum_composer", "app.services.resource_retrieval_service"),
-    ("app.services.adaptive_assessment_engine", "app.ai.models"),
-    ("app.services.adaptive_assessment_engine", "app.ai.prompts"),
-    ("app.services.adaptive_assessment_engine", "app.services.openrouter_service"),
-    ("app.graphs.learning_graph", "app.graphs.state"),
-    ("app.graphs.learning_graph", "app.services.learner_context_assembler"),
-    ("app.graphs.learning_graph", "app.services.openrouter_service"),
-    ("app.graphs.tutor_graph", "app.graphs.state"),
-    ("app.graphs.tutor_graph", "app.services.adaptive_assessment_engine"),
-    ("app.graphs.tutor_graph", "app.services.learner_context_assembler"),
-    ("app.graphs.chat_graph", "app.graphs.state"),
-    ("app.graphs.rag_graph", "app.graphs.state"),
-    ("app.services.chat_service", "app.graphs.state"),
-    ("app.ai.tools", "app.services.learner_context_assembler"),
-    # Mixed legacy module cross-domain dependencies (retired in Phase 4)
-    ("app.services.learner_context_assembler", "app.models.profile"),
-    ("app.services.learner_context_assembler", "app.models.progress"),
-    ("app.services.learner_context_assembler", "app.models.memory"),
-    ("app.services.learner_context_assembler", "app.models.roadmap"),
-    ("app.services.learner_context_assembler", "app.repositories.profile_repository"),
-    ("app.services.learner_context_assembler", "app.repositories.learning_repository"),
-    ("app.services.learner_context_assembler", "app.repositories.memory_repository"),
-    ("app.services.learner_context_assembler", "app.repositories.course_repository"),
-}
+# Explicit Phase 0-4 cross-domain allowlist (now completely cleared).
+BASELINE_CROSS_DOMAIN_IMPORTS: Set[Tuple[str, str]] = set()
 
 FORBIDDEN_CONTRACT_IMPORTS = {
     "sqlalchemy",
@@ -219,6 +184,7 @@ def _resolve_target_domain(imported: str) -> str | None:
             "SyllabusDocument": "ai",
             "SyllabusChunk": "ai",
             "LearnerContextProjection": "ai",
+            "AIGenerationJob": "ai",
             "Roadmap": "roadmap",
             "RoadmapItem": "roadmap",
             "UserSavedRoadmap": "roadmap",
@@ -228,22 +194,16 @@ def _resolve_target_domain(imported: str) -> str | None:
         return symbol_map.get(symbol)
     if imported.startswith("app.graphs."):
         symbol = imported.split(".")[-1]
-        if symbol in {"learning_graph", "build_learning_graph", "run_learning_graph"}:
-            return "roadmap"
-        if any(k in symbol for k in ("chat", "rag", "tutor")):
-            return "ai"
         if symbol in {
-            "state",
-            "DEFAULT_LANGGRAPH_RECURSION_LIMIT",
-            "RAGGraphState",
-            "ChatGraphState",
-            "TutorGraphState",
+            "learning_graph",
+            "learning_state",
             "LearningGraphState",
-            "get_graph_configurable",
-            "resolve_recursion_limit",
-            "build_graph_config",
+            "build_learning_graph",
+            "run_learning_graph",
         }:
-            return "mixed_legacy"
+            return "roadmap"
+        if any(k in symbol for k in ("chat", "rag", "tutor", "ai_state", "GraphState")):
+            return "ai"
     return None
 
 
@@ -304,6 +264,8 @@ def test_no_new_cross_domain_imports_in_legacy_modules():
                             if "Syllabus" in imp
                             else "app.models.learner_context_projection"
                             if "LearnerContextProjection" in imp
+                            else "app.models.ai_generation_job"
+                            if "AIGenerationJob" in imp
                             else "app.models.chat_generation_request"
                         ),
                         "roadmap": "app.models.roadmap",
@@ -311,7 +273,7 @@ def test_no_new_cross_domain_imports_in_legacy_modules():
                     norm_imp = model_file_map.get(dst_domain, imp)
                 if imp.startswith("app.graphs."):
                     sym = imp.split(".")[-1]
-                    if sym not in {"state", "chat_graph", "rag_graph", "tutor_graph", "learning_graph"}:
+                    if sym not in {"ai_state", "learning_state", "chat_graph", "rag_graph", "tutor_graph", "learning_graph"}:
                         if "tutor" in sym:
                             norm_imp = "app.graphs.tutor_graph"
                         elif "chat" in sym:
@@ -320,8 +282,12 @@ def test_no_new_cross_domain_imports_in_legacy_modules():
                             norm_imp = "app.graphs.rag_graph"
                         elif "learning" in sym:
                             norm_imp = "app.graphs.learning_graph"
-                        else:
-                            norm_imp = "app.graphs.state"
+                        elif "GraphState" in sym:
+                            norm_imp = (
+                                "app.graphs.learning_state"
+                                if sym == "LearningGraphState"
+                                else "app.graphs.ai_state"
+                            )
                 observed_cross_domain.add((src_mod, norm_imp))
 
     unexpected = sorted(observed_cross_domain - BASELINE_CROSS_DOMAIN_IMPORTS)
@@ -357,3 +323,24 @@ def test_isolated_domain_packages_have_zero_cross_domain_imports():
                 if dst_domain and dst_domain != src_domain:
                     violations.append((src_mod, imp))
     assert not violations, f"Isolated domain modules must not cross domain boundaries: {violations}"
+
+
+def test_extracted_api_and_metrics_modules_do_not_import_roadmap_job_worker():
+    """Phase 6: non-worker APIs, dispatcher, consumers, and metrics must not import in-process roadmap_job_worker."""
+    disallowed_caller_files = [
+        BACKEND_APP_DIR / "services" / "personalized_roadmap_service.py",
+        BACKEND_APP_DIR / "services" / "roadmap_event_consumer.py",
+        BACKEND_APP_DIR / "services" / "roadmap_worker_dispatcher.py",
+        BACKEND_APP_DIR / "services_entrypoints" / "core_api.py",
+        BACKEND_APP_DIR / "services_entrypoints" / "roadmap_api.py",
+        BACKEND_APP_DIR / "services_entrypoints" / "auth_api.py",
+        BACKEND_APP_DIR / "services_entrypoints" / "learning_api.py",
+        BACKEND_APP_DIR / "services_entrypoints" / "ai_api.py",
+        BACKEND_APP_DIR / "observability" / "metrics.py",
+    ]
+    offenders = []
+    for py_file in disallowed_caller_files:
+        for imp in _extract_imported_modules(py_file):
+            if imp == "app.services.roadmap_job_worker" or imp.startswith("app.services.roadmap_job_worker."):
+                offenders.append((_file_to_module(py_file), imp))
+    assert not offenders, f"Removed Phase 6 worker/notify coupling re-introduced in: {offenders}"

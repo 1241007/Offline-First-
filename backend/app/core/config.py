@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     learning_service_internal_url: Optional[str] = None
     ai_service_internal_url: Optional[str] = None
     roadmap_service_internal_url: Optional[str] = None
+    roadmap_worker_internal_url: Optional[str] = None
     cloud_tasks_enabled: bool = False
     cloud_tasks_queue_path: Optional[str] = None
     access_token_expire_minutes: int = 30
@@ -193,7 +194,9 @@ class Settings(BaseSettings):
                 )
             signing_alg = (self.jwt_signing_algorithm or "RS256").strip().upper()
             if signing_alg in ("RS256", "ES256"):
-                requires_signing = (self.service_domain or "").strip().lower() in ("", "auth", "core")
+                domain_norm = (self.service_domain or "").strip().lower()
+                is_worker_only = domain_norm in ("worker", "roadmap-worker", "roadmap_worker")
+                requires_signing = domain_norm in ("", "auth", "core")
                 has_private = bool(self.jwt_private_key_pem and self.jwt_private_key_pem.strip())
                 has_verify_key = bool(
                     has_private
@@ -206,7 +209,7 @@ class Settings(BaseSettings):
                         "JWT_PRIVATE_KEY_PEM must be set in non-development environments "
                         "for asymmetric token signing"
                     )
-                if not requires_signing and not has_verify_key:
+                if not requires_signing and not is_worker_only and not has_verify_key:
                     raise ValueError(
                         "One of JWT_PUBLIC_KEY_PEM, JWT_ADDITIONAL_PUBLIC_KEYS_JSON, or "
                         "JWT_JWKS_URL must be set in non-development environments"

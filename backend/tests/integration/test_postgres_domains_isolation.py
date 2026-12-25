@@ -83,6 +83,7 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             "syllabus_chunks_class_12",
             "syllabus_chunk_id_registry",
             "learner_context_projections",
+            "ai_generation_jobs",
             "outbox_events",
             "inbox_events",
             "alembic_version_ai",
@@ -485,5 +486,246 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
                     {"uid": probe_user_id},
                 )
                 await auth_sess.commit()
+
+
+@pytest.mark.asyncio
+async def test_phase4_postgres_ai_roadmap_async_generation_and_deletion(monkeypatch):
+    """Verify ai_0005 runtime grants, split core_api<->ai_api WAITING_FOR_AI resume, and IDENTITY_USER_DELETED cleanup on Docker Postgres."""
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock
+    import httpx as _httpx
+
+    from app.contracts.events import DomainEventEnvelope, EventType, IdentityUserDeletedPayload
+    from app.core import outbox as _outbox_mod
+    from app.core.config import settings
+    from app.core.database import dispose_all_domain_engines, get_domain_session_factory
+    from app.core.rate_limit import limiter
+    from app.core.security import create_access_token
+    from app.domains.roadmap.models import RoadmapAssessmentSession, RoadmapGenerationJob
+    from app.services.ai_curriculum_service import drain_ai_generation_tasks
+    from app.services.roadmap_job_worker import RoadmapJobWorker
+    from tests.test_ai_roadmap_contract_boundary import _sample_canonical_blueprint
+
+    run_for_domains(("auth", "learning", "ai", "roadmap"), "upgrade", "head", use_docker_defaults=True)
+
+    await dispose_all_domain_engines()
+    monkeypatch.setenv("AUTH_DATABASE_URL", DOCKER_RUNTIME_URLS["auth"])
+    monkeypatch.setenv("LEARNING_DATABASE_URL", DOCKER_RUNTIME_URLS["learning"])
+    monkeypatch.setenv("AI_DATABASE_URL", DOCKER_RUNTIME_URLS["ai"])
+    monkeypatch.setenv("ROADMAP_DATABASE_URL", DOCKER_RUNTIME_URLS["roadmap"])
+    monkeypatch.setattr(settings, "auth_database_url", DOCKER_RUNTIME_URLS["auth"])
+    monkeypatch.setattr(settings, "learning_database_url", DOCKER_RUNTIME_URLS["learning"])
+    monkeypatch.setattr(settings, "ai_database_url", DOCKER_RUNTIME_URLS["ai"])
+    monkeypatch.setattr(settings, "roadmap_database_url", DOCKER_RUNTIME_URLS["roadmap"])
+
+    # 1. Verify non-owner edunova_ai_runtime DML on ai_generation_jobs (ai_0005)
+    ai_rt_eng = create_async_engine(DOCKER_RUNTIME_URLS["ai"], connect_args={"statement_cache_size": 0})
+    probe_gen_id = str(uuid.uuid4())
+    probe_uid = str(uuid.uuid4())
+    async with ai_rt_eng.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO ai_generation_jobs (id, requester_service, requester_user_id, capability_id, idempotency_key, input_schema_version, request_payload, usage_metadata, status, timeout_seconds, created_at, updated_at) "
+                "VALUES (:gid, 'roadmap', :uid, 'curriculum_full_compose', :idem, 1, CAST(:req AS jsonb), CAST('{}' AS jsonb), 'QUEUED', 45.0, NOW(), NOW())"
+            ),
+            {"gid": probe_gen_id, "uid": probe_uid, "idem": f"idem-{probe_gen_id}", "req": '{"domain": "Python"}'},
+        )
+        cnt = await conn.scalar(text("SELECT COUNT(*) FROM ai_generation_jobs WHERE id = :gid"), {"gid": probe_gen_id})
+        assert cnt == 1
+        await conn.execute(text("UPDATE ai_generation_jobs SET status = 'COMPLETED' WHERE id = :gid"), {"gid": probe_gen_id})
+        await conn.execute(text("DELETE FROM ai_generation_jobs WHERE id = :gid"), {"gid": probe_gen_id})
+    await ai_rt_eng.dispose()
+
+    # 2. Split core_api (Roadmap+Learning+Auth) <-> ai_api async generation & deletion on Postgres
+    pg_uid = str(uuid.uuid4())
+    pg_email = f"phase4_{uuid.uuid4().hex[:8]}@example.com"
+    internal_token = settings.get_internal_service_token() or "phase4-pg-internal-secret"
+    monkeypatch.setattr(settings, "internal_service_token", internal_token)
+    jwt_token = create_access_token(user_id=pg_uid, email=pg_email)
+
+    auth_factory = get_domain_session_factory("auth")
+    learning_factory = get_domain_session_factory("learning")
+    ai_factory = get_domain_session_factory("ai")
+    roadmap_factory = get_domain_session_factory("roadmap")
+
+    async with auth_factory() as a_sess:
+        await a_sess.execute(
+            text(
+                "INSERT INTO users (id, email, display_name, hashed_password, is_active, is_verified, created_at, updated_at) "
+                "VALUES (:uid, :email, 'Phase4 Learner', 'hash', TRUE, TRUE, NOW(), NOW())"
+            ),
+            {"uid": pg_uid, "email": pg_email},
+        )
+        await a_sess.commit()
+
+    async with learning_factory() as l_sess:
+        await l_sess.execute(
+            text(
+                "INSERT INTO user_profiles (id, user_id, full_name, email, interests, level, education_mode, preferred_language, account_status, context_version, created_at, updated_at) "
+                "VALUES (:pid, :uid, 'Phase4 Learner', :email, 'Python', 'Beginner', 'general', 'en', 'active', 1, NOW(), NOW())"
+            ),
+            {"pid": str(uuid.uuid4()), "uid": pg_uid, "email": pg_email},
+        )
+        await l_sess.commit()
+
+    real_client = _httpx.AsyncClient
+    saved_roadmap_handler = _outbox_mod._DOMAIN_HANDLERS.get("roadmap")
+
+    class _PgSplitHttpClient:
+        def __init__(self, *args, **kwargs):
+            self._timeout = kwargs.get("timeout", 10.0)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def _dispatch(self, method: str, url: str, **kwargs):
+            if url.startswith("http://ai-internal.local"):
+                async with real_client(transport=ASGITransport(app=ai_app), base_url="http://ai-internal.local", timeout=self._timeout) as c:
+                    return await c.request(method, url[len("http://ai-internal.local"):], **kwargs)
+            if url.startswith("http://core-internal.local") or url.startswith("http://roadmap-internal.local"):
+                prefix = "http://core-internal.local" if url.startswith("http://core-internal.local") else "http://roadmap-internal.local"
+                if "/internal/v1/events/deliver" in url and saved_roadmap_handler is not None:
+                    _outbox_mod._DOMAIN_HANDLERS["roadmap"] = saved_roadmap_handler
+                try:
+                    async with real_client(transport=ASGITransport(app=core_app), base_url=prefix, timeout=self._timeout) as c:
+                        return await c.request(method, url[len(prefix):], **kwargs)
+                finally:
+                    if "/internal/v1/events/deliver" in url:
+                        _outbox_mod._DOMAIN_HANDLERS.pop("roadmap", None)
+            raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+        async def post(self, url: str, **kwargs):
+            return await self._dispatch("POST", url, **kwargs)
+
+        async def get(self, url: str, **kwargs):
+            return await self._dispatch("GET", url, **kwargs)
+
+    prev_limiter = limiter.enabled
+    limiter.enabled = False
+    blueprint = _sample_canonical_blueprint()
+    try:
+        # Remove local roadmap handler so AI outbox exercises HTTP -> core_app /internal/v1/events/deliver
+        _outbox_mod._DOMAIN_HANDLERS.pop("roadmap", None)
+        with (
+            monkeypatch.context() as mp,
+        ):
+            mp.setattr(settings, "learning_service_internal_url", "http://core-internal.local")
+            mp.setattr(settings, "ai_service_internal_url", "http://ai-internal.local")
+            mp.setattr(settings, "roadmap_service_internal_url", "http://roadmap-internal.local")
+            mp.setattr(settings, "outbox_dispatch_mode", "http")
+            mp.setattr("app.services.roadmap_internal_clients.httpx.AsyncClient", _PgSplitHttpClient)
+            mp.setattr("app.core.outbox.httpx.AsyncClient", _PgSplitHttpClient)
+            mp.setattr(
+                "app.services.ai_curriculum_service.AICurriculumService.compose_full_curriculum",
+                AsyncMock(return_value={"blueprint": blueprint, "enriched": True}),
+            )
+
+            async with real_client(transport=ASGITransport(app=core_app), base_url="http://test") as core_c:
+                start_resp = await core_c.post(
+                    "/api/v1/roadmaps/personalized/start",
+                    headers={"Authorization": f"Bearer {jwt_token}"},
+                    json={"domain": "Python", "goal": "Master FastAPI", "level": "Beginner", "weekly_hours": 6.0},
+                )
+                assert start_resp.status_code in (200, 201), start_resp.text
+                sess_id = start_resp.json()["id"]
+
+                async with roadmap_factory() as rm_sess:
+                    s_row = await rm_sess.get(RoadmapAssessmentSession, sess_id)
+                    assert s_row is not None
+                    s_row.state = "READY_FOR_GENERATION"
+                    await rm_sess.commit()
+
+                gen_resp = await core_c.post(
+                    f"/api/v1/roadmaps/personalized/session/{sess_id}/generate",
+                    headers={"Authorization": f"Bearer {jwt_token}"},
+                    json={"idempotencyKey": f"pg4-{sess_id}"},
+                )
+                assert gen_resp.status_code == 202
+                job_id = gen_resp.json()["jobId"]
+
+            worker = RoadmapJobWorker(session_factory=roadmap_factory)
+            claimed = await worker.process_next_available_job(use_ai=True)
+            assert claimed == job_id
+
+            async with roadmap_factory() as rm_sess:
+                j_wait = await rm_sess.get(RoadmapGenerationJob, job_id)
+                assert j_wait is not None and j_wait.status == "WAITING_FOR_AI"
+
+            await drain_ai_generation_tasks()
+
+            async with roadmap_factory() as rm_sess:
+                j_ready = await rm_sess.get(RoadmapGenerationJob, job_id)
+                assert j_ready is not None and j_ready.status == "QUEUED"
+                assert j_ready.stage == "AI_READY"
+
+            resumed = await worker.process_next_available_job(use_ai=True)
+            assert resumed == job_id
+
+            async with roadmap_factory() as rm_sess:
+                j_done = await rm_sess.get(RoadmapGenerationJob, job_id)
+                assert j_done is not None and j_done.status == "COMPLETED"
+                assert j_done.roadmap_id is not None
+
+            # Verify IDENTITY_USER_DELETED cascade across both AI & Roadmap Postgres DBs
+            if saved_roadmap_handler is not None:
+                _outbox_mod._DOMAIN_HANDLERS["roadmap"] = saved_roadmap_handler
+            del_env = DomainEventEnvelope(
+                event_id=str(uuid.uuid4()),
+                event_type=EventType.IDENTITY_USER_DELETED,
+                aggregate_id=pg_uid,
+                payload=IdentityUserDeletedPayload(user_id=pg_uid, deleted_at=datetime.now(timezone.utc)),
+            ).model_dump(mode="json")
+
+            async with real_client(transport=ASGITransport(app=ai_app), base_url="http://test") as ai_c:
+                r_del_ai = await ai_c.post(
+                    "/internal/v1/events/deliver",
+                    json={"target_domain": "ai", "envelope": del_env},
+                    headers={"X-Internal-Service-Token": internal_token},
+                )
+                assert r_del_ai.status_code == 200
+
+            async with real_client(transport=ASGITransport(app=core_app), base_url="http://test") as core_c:
+                r_del_rm = await core_c.post(
+                    "/internal/v1/events/deliver",
+                    json={"target_domain": "roadmap", "envelope": del_env},
+                    headers={"X-Internal-Service-Token": internal_token},
+                )
+                assert r_del_rm.status_code == 200
+
+            async with ai_factory() as ai_sess:
+                ai_rem = await ai_sess.scalar(
+                    text("SELECT COUNT(*) FROM ai_generation_jobs WHERE requester_user_id = :uid"),
+                    {"uid": pg_uid},
+                )
+                assert ai_rem == 0
+            async with roadmap_factory() as rm_sess:
+                rm_rem = await rm_sess.scalar(
+                    text("SELECT COUNT(*) FROM roadmaps WHERE user_id = :uid AND is_system = FALSE"),
+                    {"uid": pg_uid},
+                )
+                job_rem = await rm_sess.scalar(
+                    text("SELECT COUNT(*) FROM roadmap_generation_jobs WHERE user_id = :uid"),
+                    {"uid": pg_uid},
+                )
+                assert rm_rem == 0 and job_rem == 0
+    finally:
+        if saved_roadmap_handler is not None:
+            _outbox_mod._DOMAIN_HANDLERS["roadmap"] = saved_roadmap_handler
+        limiter.enabled = prev_limiter
+        for factory, cleanup_sql in (
+            (ai_factory, ("DELETE FROM outbox_events WHERE aggregate_id = :id", "DELETE FROM inbox_events WHERE aggregate_id = :id")),
+            (roadmap_factory, ("DELETE FROM inbox_events WHERE aggregate_id = :id",)),
+            (learning_factory, ("DELETE FROM user_profiles WHERE user_id = :id",)),
+            (auth_factory, ("DELETE FROM users WHERE id = :id",)),
+        ):
+            async with factory() as s:
+                for sql in cleanup_sql:
+                    await s.execute(text(sql), {"id": pg_uid})
+                await s.commit()
+        await dispose_all_domain_engines()
+
 
     await dispose_all_domain_engines()

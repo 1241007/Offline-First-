@@ -46,6 +46,7 @@ EXPECTED_DOMAIN_TABLES = {
         "syllabus_documents",
         "syllabus_chunks",
         "learner_context_projections",
+        "ai_generation_jobs",
         "outbox_events",
         "inbox_events",
     },

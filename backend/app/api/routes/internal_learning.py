@@ -13,6 +13,7 @@ from app.contracts.internal_learning import (
 )
 from app.core.database import get_learning_db
 from app.core.deps import require_internal_service_auth
+from app.core.internal_bridges import register_learning_context_provider
 from app.services.learning_service import LearningService
 
 router = APIRouter(
@@ -85,3 +86,18 @@ async def get_internal_course_detail(
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
     return course
+
+
+async def _bridge_learning_context(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    target_domain: str = "Python",
+) -> LearnerContextResponse:
+    return await LearningService(db).get_learner_context(
+        user_id=user_id,
+        target_domain=target_domain,
+    )
+
+
+register_learning_context_provider(_bridge_learning_context)

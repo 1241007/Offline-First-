@@ -7,24 +7,24 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, StateGraph
+from sqlalchemy import select
 
 from app.ai.models import EduNovaChatModel
+from app.ai.prompts import ADAPTIVE_ASSESSMENT_PROMPT
 from app.ai.tools import build_edunova_tools
-from app.graphs.state import (
-    TutorGraphState,
-    build_graph_config,
-    get_graph_configurable,
-)
+from app.contracts.json_utils import extract_json_dict
+from app.core.graph_config import build_graph_config, get_graph_configurable
+from app.graphs.ai_state import TutorGraphState
+from app.models.learner_context_projection import LearnerContextProjection
 from app.observability.redaction import redact_secrets
-from app.services.adaptive_assessment_engine import AdaptiveAssessmentEngine
-from app.services.learner_context_assembler import LearnerContextAssembler
+from app.services.memory_service import MemoryService
 from app.services.openrouter_service import openrouter_service
 
 logger = logging.getLogger(__name__)
 
 
 def _assessment_engine(config: Optional[RunnableConfig]) -> Any:
-    return get_graph_configurable(config).get("assessment_engine") or AdaptiveAssessmentEngine()
+    return get_graph_configurable(config).get("assessment_engine")
 
 
 def _next_dimension(readiness: Mapping[str, Any]) -> str:
@@ -39,24 +39,62 @@ async def assemble_learner_state(
     cfg = get_graph_configurable(config)
     learner_context = state.get("learner_context")
     if learner_context is None and cfg.get("db") is not None and cfg.get("user_id"):
-        learner_context = await LearnerContextAssembler(cfg["db"]).assemble_context(
-            user_id=cfg["user_id"],
-            target_domain=state.get("domain") or "Python",
+        db = cfg["db"]
+        uid = cfg["user_id"]
+        proj = await db.scalar(
+            select(LearnerContextProjection).where(
+                LearnerContextProjection.user_id == uid
+            )
         )
+        memories = await MemoryService(db).repo.list_memories(
+            user_id=uid, active_only=True
+        )
+        learner_context = {
+            "user_id": uid,
+            "target_domain": state.get("domain") or "Python",
+            "education_mode": proj.education_mode if proj else "general",
+            "board": proj.board if proj else None,
+            "class_grade": proj.class_grade if proj else None,
+            "subject": proj.subject if proj else None,
+            "preferred_language": proj.preferred_language if proj else "en",
+            "memory_snippets": [m.content for m in memories[:8]],
+            "verified_topic_mastery": [],
+            "weak_or_revision_skills": [],
+            "self_reported_skills": [],
+        }
     learner_context = learner_context or {}
 
     collected_profile = state.get("collected_profile") or {}
     assessment_engine = _assessment_engine(config)
     readiness = state.get("readiness")
     if readiness is None:
-        readiness = assessment_engine.evaluate_readiness(
-            collected_profile=collected_profile,
-            goal=state.get("goal"),
-            target_level=state.get("target_level"),
-            weekly_hours=state.get("weekly_hours"),
-            target_timeline=state.get("target_timeline"),
-            domain=state.get("domain") or "Python",
-        )
+        if assessment_engine is not None:
+            readiness = assessment_engine.evaluate_readiness(
+                collected_profile=collected_profile,
+                goal=state.get("goal"),
+                target_level=state.get("target_level"),
+                weekly_hours=state.get("weekly_hours"),
+                target_timeline=state.get("target_timeline"),
+                domain=state.get("domain") or "Python",
+            )
+        else:
+            missing = []
+            covered = []
+            for dim, val in (
+                ("goal", state.get("goal") or collected_profile.get("goal")),
+                ("baseline", state.get("target_level") or collected_profile.get("target_level")),
+                ("availability", state.get("weekly_hours") or collected_profile.get("weekly_hours")),
+                ("prerequisites", collected_profile.get("prerequisites_verified")),
+            ):
+                if val:
+                    covered.append(dim)
+                else:
+                    missing.append(dim)
+            readiness = {
+                "score": round(len(covered) / 4.0, 2),
+                "covered_dimensions": covered,
+                "missing_dimensions": missing or ["learning_constraints"],
+            }
 
     return {
         "learner_context": learner_context,
@@ -246,20 +284,78 @@ async def synthesize_tutor_turn(
         }
 
     engine = _assessment_engine(config)
-    turn = await engine.generate_next_dynamic_turn(
-        domain=state.get("domain") or "Python",
-        collected_profile=state.get("collected_profile") or {},
-        messages=state.get("messages") or [],
-        readiness=state.get("readiness") or {},
-        learner_context=state.get("learner_context") or {},
-        goal=state.get("goal"),
-        target_level=state.get("target_level"),
-        weekly_hours=state.get("weekly_hours"),
-        target_timeline=state.get("target_timeline"),
-        quiz_feedback_note=state.get("quiz_feedback_note") or "",
-        use_ai=bool(state.get("use_ai", True)),
+    if engine is not None:
+        turn = await engine.generate_next_dynamic_turn(
+            domain=state.get("domain") or "Python",
+            collected_profile=state.get("collected_profile") or {},
+            messages=state.get("messages") or [],
+            readiness=state.get("readiness") or {},
+            learner_context=state.get("learner_context") or {},
+            goal=state.get("goal"),
+            target_level=state.get("target_level"),
+            weekly_hours=state.get("weekly_hours"),
+            target_timeline=state.get("target_timeline"),
+            quiz_feedback_note=state.get("quiz_feedback_note") or "",
+            use_ai=bool(state.get("use_ai", True)),
+        )
+        return {"tutor_turn": turn, "used_fallback": False}
+
+    domain = state.get("domain") or "Python"
+    readiness = state.get("readiness") or {}
+    collected_profile = state.get("collected_profile") or {}
+    learner_context = state.get("learner_context") or {}
+    next_dim = _next_dimension(readiness)
+    target_level = state.get("target_level")
+    needs_diag = (
+        next_dim == "prerequisites"
+        and not collected_profile.get("prerequisites_verified")
+        and (
+            (target_level or "").lower() in ("intermediate", "advanced")
+            or bool(learner_context.get("course_completion_evidence"))
+        )
     )
-    return {"tutor_turn": turn, "used_fallback": False}
+    if state.get("use_ai", True) and openrouter_service.is_configured:
+        try:
+            transcript = "\n".join(
+                f"{m.get('role', 'user').upper()}: {m.get('content', '')}"
+                for m in (state.get("messages") or [])[-8:]
+                if isinstance(m, Mapping)
+            )
+            prompt_messages = ADAPTIVE_ASSESSMENT_PROMPT.format_messages(
+                domain=domain,
+                goal=state.get("goal") or "Not yet specified",
+                target_level=target_level or "Not yet confirmed",
+                weekly_hours=state.get("weekly_hours") or "Not specified",
+                target_timeline=state.get("target_timeline") or "Not specified",
+                next_dim=next_dim,
+                needs_diag=needs_diag,
+                covered_dimensions=readiness.get("covered_dimensions") or [],
+                missing_dimensions=readiness.get("missing_dimensions") or [],
+                asked_sigs=collected_profile.get("asked_question_signatures") or [],
+                course_completion_evidence=learner_context.get("course_completion_evidence") or [],
+                verified_topic_mastery=learner_context.get("verified_topic_mastery") or [],
+                weak_or_revision_skills=learner_context.get("weak_or_revision_skills") or [],
+                transcript=transcript or "None yet.",
+            )
+            response = await EduNovaChatModel(
+                temperature=0.35, max_tokens=900, timeout_seconds=10.0
+            ).ainvoke(prompt_messages)
+            parsed = extract_json_dict(
+                response.content if isinstance(response.content, str) else ""
+            )
+            if isinstance(parsed, dict) and parsed.get("mentor_message"):
+                note = state.get("quiz_feedback_note") or ""
+                if note:
+                    parsed["mentor_message"] = f"{note} {parsed['mentor_message']}".strip()
+                parsed.setdefault("dimension", next_dim)
+                parsed.setdefault("quick_options", [])
+                parsed.setdefault("allow_free_text", True)
+                parsed.setdefault("diagnostic_quiz", None)
+                return {"tutor_turn": parsed, "used_fallback": False}
+        except Exception as exc:
+            logger.warning("AI tutor_graph synthesis fell back (%s)", type(exc).__name__)
+
+    return await deterministic_tutor_fallback(state, config)
 
 
 async def deterministic_tutor_fallback(
@@ -269,16 +365,30 @@ async def deterministic_tutor_fallback(
     engine = _assessment_engine(config)
     readiness = state.get("readiness") or {}
     collected_profile = state.get("collected_profile") or {}
-    turn = engine._contextual_fallback_turn(
-        domain=state.get("domain") or "Python",
-        next_dim=_next_dimension(readiness),
-        goal=state.get("goal"),
-        target_level=state.get("target_level"),
-        learner_context=state.get("learner_context") or {},
-        asked_sigs=set(collected_profile.get("asked_question_signatures") or []),
-        asked_quiz_ids=list(collected_profile.get("asked_quiz_ids") or []),
-        quiz_feedback_note=state.get("quiz_feedback_note") or "",
-    )
+    if engine is not None:
+        turn = engine._contextual_fallback_turn(
+            domain=state.get("domain") or "Python",
+            next_dim=_next_dimension(readiness),
+            goal=state.get("goal"),
+            target_level=state.get("target_level"),
+            learner_context=state.get("learner_context") or {},
+            asked_sigs=set(collected_profile.get("asked_question_signatures") or []),
+            asked_quiz_ids=list(collected_profile.get("asked_quiz_ids") or []),
+            quiz_feedback_note=state.get("quiz_feedback_note") or "",
+        )
+    else:
+        next_dim = _next_dimension(readiness)
+        domain = state.get("domain") or "Python"
+        note = state.get("quiz_feedback_note") or ""
+        turn = {
+            "mentor_message": (
+                f"{note} To personalize your {domain} roadmap, tell me more about your {next_dim.replace('_', ' ')}."
+            ).strip(),
+            "dimension": next_dim,
+            "quick_options": [],
+            "allow_free_text": True,
+            "diagnostic_quiz": None,
+        }
     return {
         "tutor_turn": turn,
         "used_fallback": True,

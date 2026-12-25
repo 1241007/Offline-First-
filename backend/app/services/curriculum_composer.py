@@ -8,65 +8,17 @@ import re
 from collections import defaultdict, deque
 from typing import Dict, Any, List, Optional, Tuple, Callable, Awaitable
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from app.ai.models import EduNovaChatModel, extract_json_any
-from app.ai.prompts import (
-    CURRICULUM_BLUEPRINT_PROMPT,
-    CURRICULUM_NODE_ENRICHMENT_PROMPT,
-    CURRICULUM_REPAIR_PROMPT,
-)
+from app.contracts.json_utils import extract_json_any
 from app.observability.tracing import (
     safe_traceable,
     traceable_redact_inputs,
     traceable_redact_outputs,
 )
-from app.services.openrouter_service import openrouter_service
-from app.services.resource_retrieval_service import ResourceRetrievalService
-from app.services.roadmap_graph_validator import RoadmapGraphValidator
 from app.services.curriculum_coverage_evaluator import classify_objective_scope
+from app.services.roadmap_graph_validator import RoadmapGraphValidator
+from app.services.roadmap_internal_clients import discover_internal_resources
 
 logger = logging.getLogger(__name__)
-
-
-class CurriculumBlueprintOutput(BaseModel):
-    """Structured output schema for Stage 1 curriculum blueprint generation."""
-
-    model_config = ConfigDict(extra="allow")
-
-    nodes: list[dict[str, Any]]
-    edges: list[dict[str, Any]] = Field(default_factory=list)
-    phases: list[dict[str, Any]] = Field(default_factory=list)
-
-    @field_validator("edges", "phases", mode="before")
-    @classmethod
-    def _coerce_optional_lists(cls, value: Any) -> list[dict[str, Any]]:
-        if value is None:
-            return []
-        return list(value)
-
-
-class EnrichedNodesBatchOutput(BaseModel):
-    """Structured output schema for Stage 2 batched node metadata enrichment."""
-
-    model_config = ConfigDict(extra="allow")
-
-    nodes: list[dict[str, Any]] = Field(default_factory=list)
-
-    @field_validator("nodes", mode="before")
-    @classmethod
-    def _coerce_nodes(cls, value: Any) -> list[dict[str, Any]]:
-        if value is None:
-            return []
-        return list(value)
-
-
-class RepairedRoadmapOutput(BaseModel):
-    """Structured output schema for Stage 4 canonical roadmap structural repair."""
-
-    model_config = ConfigDict(extra="allow")
-
-    nodes: list[dict[str, Any]]
 
 
 def _extract_json_any(raw_text: str) -> Optional[Any]:
@@ -1201,9 +1153,56 @@ class CurriculumComposer:
     context-aware modular fallback, enforcing identical publishability gates on both paths.
     """
 
-    def __init__(self, resource_service: Optional[ResourceRetrievalService] = None):
-        self.resource_service = resource_service or ResourceRetrievalService()
+    def __init__(
+        self,
+        resource_service: Optional[Any] = None,
+        *,
+        resource_fetcher: Optional[Callable[..., Awaitable[List[Dict[str, Any]]]]] = None,
+    ):
+        self.resource_service = resource_service
+        self.resource_fetcher = resource_fetcher or discover_internal_resources
         self.validator = RoadmapGraphValidator()
+
+    def is_ai_repair_available(self) -> bool:
+        """Async AI repair runs on AI service; in-graph repair stays bounded unless injected."""
+        return False
+
+    async def _enrich_nodes_with_resources(
+        self,
+        nodes: List[Dict[str, Any]],
+        domain: str,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        if self.resource_service is not None and hasattr(
+            self.resource_service, "enrich_nodes_with_resources"
+        ):
+            return await self.resource_service.enrich_nodes_with_resources(
+                nodes, domain=domain
+            )
+
+        sem = asyncio.Semaphore(4)
+        cache: Dict[str, List[Dict[str, Any]]] = {}
+
+        async def _populate(node: Dict[str, Any]) -> None:
+            if node.get("resources"):
+                node.setdefault("resourceStatus", "verified")
+                return
+            title = str(node.get("title") or domain)
+            cache_key = f"{domain.lower()}::{title.lower()}"
+            if cache_key not in cache:
+                async with sem:
+                    if cache_key not in cache:
+                        cache[cache_key] = await self.resource_fetcher(
+                            topic_title=title,
+                            domain=domain,
+                            subtopics=[],
+                            verify_live=False,
+                            max_results=2,
+                        )
+            node["resources"] = list(cache[cache_key])
+            node["resourceStatus"] = "verified" if node["resources"] else "unverified"
+
+        await asyncio.gather(*(_populate(n) for n in nodes))
+        return nodes, {"enriched": len(nodes)}
 
     def _resolve_domain_key(self, domain: str, goal: str) -> str:
         norm_domain = normalize_curriculum_domain(domain)
@@ -1257,8 +1256,12 @@ class CurriculumComposer:
             w["skill"] for w in learner_context.get("weak_or_revision_skills", [])
         ] + list(collected_profile.get("skill_gaps") or [])
 
-        # --- Path 1: Batched AI Synthesis (with checkpoint resume & bounded repair) ---
-        if use_ai and openrouter_service.is_configured:
+        # --- Path 1: Assemble AI Candidate from async AI service output ---
+        if use_ai and (
+            cp.get("ai_candidate")
+            or isinstance((cp.get("ai_result") or {}).get("blueprint"), dict)
+            or cp.get("blueprint")
+        ):
             try:
                 ai_result = await self._run_batched_ai_pipeline(
                     domain=domain,
@@ -1276,7 +1279,7 @@ class CurriculumComposer:
                 if ai_result is not None:
                     return ai_result
             except Exception as exc:
-                logger.warning("AI curriculum synthesis failed, trying context-aware fallback: %s", exc)
+                logger.warning("AI curriculum assembly failed, trying context-aware fallback: %s", exc)
 
         # --- Path 2: Context-Aware Modular Fallback (must pass exact same publishability gate!) ---
         if on_checkpoint:
@@ -1367,105 +1370,19 @@ class CurriculumComposer:
         on_checkpoint: Optional[Callable[[str, Dict[str, Any], int, str], Awaitable[None]]] = None,
     ) -> Optional[Dict[str, Any]]:
         cp = cp if cp is not None else {}
-        target_nodes_hint = "42 to 65 meaningful nodes across 7-8 phases" if scope == "broad_career" else "8 to 16 focused nodes across 3-4 phases"
-
-        # Stage 1: Blueprint (resumable from checkpoint)
-        blueprint = cp.get("blueprint")
-        if not blueprint:
-            if on_checkpoint:
-                await on_checkpoint("BUILDING_BLUEPRINT", cp, 25, "Designing roadmap.sh-style curriculum architecture...")
-
-            blueprint_llm = EduNovaChatModel(
-                temperature=0.1,
-                max_tokens=8192,
-            ).with_structured_output(
-                CurriculumBlueprintOutput,
-                include_raw=True,
-                inject_schema_instruction=False,
-            )
-            bp_result = await (CURRICULUM_BLUEPRINT_PROMPT | blueprint_llm).ainvoke(
-                {
-                    "target_nodes_hint": target_nodes_hint,
-                    "domain": domain,
-                    "goal": goal,
-                    "starting_level": starting_level,
-                    "weekly_hours": weekly_hours,
-                    "mastered_skills": mastered_skills,
-                    "weak_skills": weak_skills,
-                    "course_history": [
-                        c["skill"]
-                        for c in learner_context.get("course_completion_evidence", [])
-                    ],
-                }
-            )
-            bp_model = bp_result.get("parsed") if isinstance(bp_result, dict) else None
-            blueprint = bp_model.model_dump() if bp_model is not None else None
-            if not isinstance(blueprint, dict) or not blueprint.get("nodes"):
-                return None
-            cp["blueprint"] = blueprint
-            if on_checkpoint:
-                await on_checkpoint("ENRICHING_NODES", cp, 45, "Blueprint ready; enriching topic modules in batches...")
-
-        nodes = list(blueprint.get("nodes") or [])
-        edges = list(blueprint.get("edges") or [])
-        phases = list(blueprint.get("phases") or [])
-
-        # Stage 2: Bounded Parallel Node Enrichment (Semaphore(3); sequential checkpointing)
-        enriched_batches: Dict[str, List[Dict[str, Any]]] = dict(cp.get("enriched_batches") or {})
-        batch_size = 15
-        enrichment_llm = EduNovaChatModel(
-            temperature=0.1,
-            max_tokens=4096,
-        ).with_structured_output(
-            EnrichedNodesBatchOutput,
-            include_raw=True,
-            inject_schema_instruction=False,
+        blueprint = (
+            cp.get("ai_candidate")
+            or (cp.get("ai_result") or {}).get("blueprint")
+            or cp.get("blueprint")
         )
-        enrichment_chain = CURRICULUM_NODE_ENRICHMENT_PROMPT | enrichment_llm
-        pending_batches = [
-            (b_idx, str(b_idx), nodes[b_idx:b_idx + batch_size])
-            for b_idx in range(0, len(nodes), batch_size)
-            if str(b_idx) not in enriched_batches
-        ]
-        if pending_batches:
-            sem = asyncio.Semaphore(3)
+        if not isinstance(blueprint, dict) or not blueprint.get("nodes"):
+            return None
 
-            async def _enrich_batch(b_idx: int, b_key: str, batch: List[Dict[str, Any]]) -> Tuple[int, str, List[Dict[str, Any]]]:
-                async with sem:
-                    try:
-                        nodes_payload = [
-                            {
-                                "id": n.get("id"),
-                                "nodeType": n.get("nodeType", "topic"),
-                                "title": n.get("title"),
-                            }
-                            for n in batch
-                        ]
-                        enr_result = await enrichment_chain.ainvoke(
-                            {"nodes_json": json.dumps(nodes_payload)}
-                        )
-                        enr_model = (
-                            enr_result.get("parsed") if isinstance(enr_result, dict) else None
-                        )
-                        parsed_enr = enr_model.model_dump() if enr_model is not None else None
-                        enr_list = parsed_enr.get("nodes") if isinstance(parsed_enr, dict) else []
-                        return b_idx, b_key, (enr_list if isinstance(enr_list, list) else [])
-                    except Exception as exc:
-                        logger.warning("Batch %s enrichment failed cleanly: %s", b_key, exc)
-                        return b_idx, b_key, []
+        nodes = [dict(n) for n in (blueprint.get("nodes") or []) if isinstance(n, dict)]
+        edges = [dict(e) for e in (blueprint.get("edges") or []) if isinstance(e, dict)]
+        phases = [dict(p) for p in (blueprint.get("phases") or []) if isinstance(p, dict)]
 
-            batch_results = await asyncio.gather(
-                *(_enrich_batch(b_idx, b_key, batch) for b_idx, b_key, batch in pending_batches)
-            )
-            # Persist and checkpoint sequentially on the worker's AsyncSession
-            for b_idx, b_key, enr_list in sorted(batch_results, key=lambda item: item[0]):
-                enriched_batches[b_key] = enr_list
-                cp["enriched_batches"] = enriched_batches
-                if on_checkpoint:
-                    pct = 45 + int(((b_idx + batch_size) / max(1, len(nodes))) * 25)
-                    await on_checkpoint("ENRICHING_NODES", cp, min(70, pct), f"Enriched batch {b_idx // batch_size + 1}...")
-
-        # Merge enriched fields into canonical nodes
+        enriched_batches: Dict[str, List[Dict[str, Any]]] = dict(cp.get("enriched_batches") or {})
         enr_by_id = {}
         for batch_list in enriched_batches.values():
             for item in batch_list:
@@ -1479,16 +1396,23 @@ class CurriculumComposer:
             n.pop("prerequisites", None)
             n.pop("prerequisiteTopicIds", None)
             if nid in enr_by_id:
-                for k in ("description", "whyItMatters", "learningObjectives", "practicalExercises", "assessmentCriteria", "passingCriteria", "deliverables", "actionItems"):
+                for k in (
+                    "description",
+                    "whyItMatters",
+                    "learningObjectives",
+                    "practicalExercises",
+                    "assessmentCriteria",
+                    "passingCriteria",
+                    "deliverables",
+                    "actionItems",
+                ):
                     if enr_by_id[nid].get(k) and not n.get(k):
                         n[k] = enr_by_id[nid][k]
 
-        # Stage 3: Resource Grounding
         if on_checkpoint:
             await on_checkpoint("RETRIEVING_RESOURCES", cp, 78, "Verifying authoritative learning resources...")
-        nodes, _ = await self.resource_service.enrich_nodes_with_resources(nodes, domain=domain)
+        nodes, _ = await self._enrich_nodes_with_resources(nodes, domain=domain)
 
-        # Stage 4: Assemble, Validate & Repair Loop (max 2 attempts)
         roadmap_dict = self._assemble_canonical_roadmap(
             title=blueprint.get("title") or f"{goal or domain} Mastery Roadmap",
             domain=domain,
@@ -1513,54 +1437,31 @@ class CurriculumComposer:
         return roadmap_dict
 
     async def _attempt_ai_repair(self, roadmap_dict: Dict[str, Any], errors: List[str]) -> Optional[Dict[str, Any]]:
-        try:
-            repair_llm = EduNovaChatModel(
-                temperature=0.0,
-                max_tokens=8192,
-            ).with_structured_output(
-                RepairedRoadmapOutput,
-                include_raw=True,
-                inject_schema_instruction=False,
-            )
-            repair_result = await (CURRICULUM_REPAIR_PROMPT | repair_llm).ainvoke(
-                {
-                    "errors_text": "\n".join(f"- {e}" for e in errors[:12]),
-                    "roadmap_summary_json": json.dumps(
-                        {
-                            "nodes": roadmap_dict.get("nodes", [])[:50],
-                            "edges": roadmap_dict.get("edges", []),
-                            "phases": roadmap_dict.get("phases", []),
-                        }
-                    ),
-                }
-            )
-            parsed_model = (
-                repair_result.get("parsed") if isinstance(repair_result, dict) else None
-            )
-            parsed = parsed_model.model_dump() if parsed_model is not None else None
-            if isinstance(parsed, dict) and parsed.get("nodes"):
-                updated = dict(roadmap_dict)
-                updated["nodes"] = parsed["nodes"]
-                if parsed.get("edges"):
-                    updated["edges"] = parsed["edges"]
-                if parsed.get("phases"):
-                    updated["phases"] = parsed["phases"]
-                nodes, _ = await self.resource_service.enrich_nodes_with_resources(
-                    updated["nodes"], domain=updated.get("domain", "Python")
-                )
-                updated["nodes"] = nodes
-                workload, schedule = compute_workload_and_schedule(
-                    updated["nodes"], updated["edges"], updated["phases"],
-                    float(updated.get("weeklyHours") or 6.0),
-                    scope=classify_objective_scope(updated.get("domain", ""), updated.get("goal", "")),
-                )
-                updated["workloadSummary"] = workload
-                updated["weeklySchedule"] = schedule
-                updated["estimatedDuration"] = f"{workload['expectedCalendarWeeks']} weeks"
-                return updated
-        except Exception as exc:
-            logger.warning("AI repair attempt failed: %s", exc)
-        return None
+        """Deterministic canonical normalization when an AI payload has minor shape gaps."""
+        nodes = [dict(n) for n in (roadmap_dict.get("nodes") or []) if isinstance(n, dict)]
+        if not nodes:
+            return None
+        for n in nodes:
+            n.pop("subtopic_ids", None)
+            n.pop("subtopicIds", None)
+            n.pop("prerequisites", None)
+            n.pop("prerequisiteTopicIds", None)
+        updated = dict(roadmap_dict)
+        nodes, _ = await self._enrich_nodes_with_resources(
+            nodes, domain=updated.get("domain", "Python")
+        )
+        updated["nodes"] = nodes
+        workload, schedule = compute_workload_and_schedule(
+            updated["nodes"],
+            updated.get("edges") or [],
+            updated.get("phases") or [],
+            float(updated.get("weeklyHours") or 6.0),
+            scope=classify_objective_scope(updated.get("domain", ""), updated.get("goal", "")),
+        )
+        updated["workloadSummary"] = workload
+        updated["weeklySchedule"] = schedule
+        updated["estimatedDuration"] = f"{workload['expectedCalendarWeeks']} weeks"
+        return updated
 
     async def compose_context_aware_fallback(
         self,
@@ -1622,7 +1523,7 @@ class CurriculumComposer:
         edges = bp["edges"]
         phases = bp["phases"]
 
-        nodes, _ = await self.resource_service.enrich_nodes_with_resources(nodes, domain=domain)
+        nodes, _ = await self._enrich_nodes_with_resources(nodes, domain=domain)
 
         roadmap_dict = self._assemble_canonical_roadmap(
             title=f"{goal or domain} — Personalized Roadmap",

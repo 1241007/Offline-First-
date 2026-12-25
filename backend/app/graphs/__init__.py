@@ -1,13 +1,11 @@
-from .state import (
+from app.core.graph_config import (
     DEFAULT_LANGGRAPH_RECURSION_LIMIT,
-    ChatGraphState,
-    LearningGraphState,
-    RAGGraphState,
-    TutorGraphState,
     build_graph_config,
     get_graph_configurable,
     resolve_recursion_limit,
 )
+from .ai_state import ChatGraphState, RAGGraphState, TutorGraphState
+from .learning_state import LearningGraphState
 from .rag_graph import build_rag_graph, rag_graph, run_rag_graph
 from .chat_graph import build_chat_graph, chat_graph, run_chat_graph
 from .tutor_graph import build_tutor_graph, tutor_graph, run_tutor_graph

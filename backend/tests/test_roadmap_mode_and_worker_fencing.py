@@ -271,24 +271,21 @@ async def test_deterministic_assessment_no_primary_llm_and_cached_context(isolat
         await db.commit()
 
         svc = PersonalizedRoadmapService(db)
-        with patch.object(svc.context_assembler, "assemble_context", wraps=svc.context_assembler.assemble_context) as spy_ctx, \
-             patch("app.services.adaptive_assessment_engine.EduNovaChatModel") as mock_llm:
+        with patch.object(svc, "assemble_learner_context", wraps=svc.assemble_learner_context) as spy_ctx, \
+             patch("app.services.adaptive_assessment_engine.call_internal_tutor_turn") as mock_tutor_rpc:
             sess = await svc.start_assessment_session(user_id=user_id, domain="Python")
             assert spy_ctx.call_count == 1
 
             resp1 = await svc.process_learner_response(user_id=user_id, session_id=sess.id, answer="Build FastAPI backends")
             resp2 = await svc.process_learner_response(user_id=user_id, session_id=sess.id, answer="Beginner")
             assert spy_ctx.call_count == 1  # Cached per session, not re-queried on turns
-            assert mock_llm.call_count == 0
+            assert mock_tutor_rpc.call_count == 0
             assert resp1.goal is not None
             assert resp2.target_level == "Beginner"
 
-    # Optional use_ai=True phrasing timeout at 3.0s falls back deterministically
+    # Bounded use_ai=True internal tutor turn failure/timeout falls back deterministically
     engine = AdaptiveAssessmentEngine()
-    with patch("app.services.adaptive_assessment_engine.openrouter_service") as mock_or, \
-         patch("app.services.adaptive_assessment_engine.EduNovaChatModel"), \
-         patch("app.services.adaptive_assessment_engine.asyncio.wait_for", side_effect=asyncio.TimeoutError):
-        mock_or.is_configured = True
+    with patch("app.services.adaptive_assessment_engine.call_internal_tutor_turn", new=AsyncMock(return_value=None)):
         turn = await engine.generate_next_dynamic_turn(
             domain="Python",
             collected_profile={},
@@ -307,6 +304,8 @@ async def test_deterministic_assessment_no_primary_llm_and_cached_context(isolat
 
 @pytest.mark.asyncio
 async def test_semaphore_3_parallel_enrichment_and_sequential_checkpoints():
+    from app.services.ai_curriculum_service import AICurriculumService
+
     composer = CurriculumComposer()
     blueprint_nodes = [
         {"id": f"n_{i}", "nodeType": "topic", "title": f"Topic {i}", "phaseId": "p1", "phaseTitle": "1. Phase"}
@@ -320,8 +319,6 @@ async def test_semaphore_3_parallel_enrichment_and_sequential_checkpoints():
 
     in_flight = 0
     max_in_flight = 0
-    checkpoint_concurrency = 0
-    max_checkpoint_concurrency = 0
 
     async def fake_enrichment_ainvoke(payload):
         nonlocal in_flight, max_in_flight
@@ -339,28 +336,38 @@ async def test_semaphore_3_parallel_enrichment_and_sequential_checkpoints():
         }
         return {"parsed": parsed}
 
-    async def fake_on_checkpoint(stage, cp_data, pct, label):
-        nonlocal checkpoint_concurrency, max_checkpoint_concurrency
-        checkpoint_concurrency += 1
-        max_checkpoint_concurrency = max(max_checkpoint_concurrency, checkpoint_concurrency)
-        await asyncio.sleep(0.005)
-        checkpoint_concurrency -= 1
-
-    with patch("app.services.curriculum_composer.EduNovaChatModel") as mock_llm_cls, \
-         patch("app.services.curriculum_composer.CURRICULUM_NODE_ENRICHMENT_PROMPT") as mock_prompt, \
-         patch.object(composer.resource_service, "enrich_nodes_with_resources", new=AsyncMock(side_effect=lambda nodes, domain: (nodes, {}))):
+    ai_svc = AICurriculumService()
+    with patch("app.services.ai_curriculum_service.openrouter_service") as mock_or, \
+         patch("app.services.ai_curriculum_service.EduNovaChatModel") as mock_llm_cls, \
+         patch("app.services.ai_curriculum_service.CURRICULUM_NODE_ENRICHMENT_PROMPT") as mock_prompt, \
+         patch("app.services.roadmap_internal_clients.discover_internal_resources", new=AsyncMock(return_value=[{"title": "Python Docs", "url": "https://docs.python.org/3/", "sourceName": "PSF", "description": "Docs", "resourceType": "official_docs", "authorityTier": "official", "discoverySource": "test", "verifiedAt": "2026-11-15T00:00:00Z", "verificationStatus": "cached_verified", "isLiveVerified": False, "isVerified": True, "relevanceScore": 0.9}])):
+        mock_or.is_configured = True
         mock_llm_cls.return_value.with_structured_output.return_value = MagicMock()
         chain_mock = MagicMock()
         chain_mock.ainvoke = AsyncMock(side_effect=fake_enrichment_ainvoke)
         mock_prompt.__or__ = MagicMock(return_value=chain_mock)
 
+        enriched_out = await ai_svc.enrich_nodes({"nodes": blueprint_nodes})
+        assert 1 <= max_in_flight <= 3
+
+        checkpoint_concurrency = 0
+        max_checkpoint_concurrency = 0
+
+        async def fake_on_checkpoint(stage, cp_data, pct, label):
+            nonlocal checkpoint_concurrency, max_checkpoint_concurrency
+            checkpoint_concurrency += 1
+            max_checkpoint_concurrency = max(max_checkpoint_concurrency, checkpoint_concurrency)
+            await asyncio.sleep(0.005)
+            checkpoint_concurrency -= 1
+
         cp = {
-            "blueprint": {
+            "ai_candidate": {
                 "title": "Test Roadmap",
                 "nodes": blueprint_nodes,
                 "edges": blueprint_edges,
                 "phases": blueprint_phases,
-            }
+            },
+            "enriched_batches": {"0": enriched_out["enriched_nodes"]},
         }
         result = await composer._compose_ai_candidate(
             domain="Python",
@@ -378,7 +385,6 @@ async def test_semaphore_3_parallel_enrichment_and_sequential_checkpoints():
         assert result is not None
         assert 1 <= max_in_flight <= 3
         assert max_checkpoint_concurrency == 1
-        assert len(cp["enriched_batches"]) == 4
 
 
 @pytest.mark.asyncio
@@ -462,22 +468,36 @@ async def test_worker_a_vs_worker_b_fencing_creates_exactly_one_roadmap(isolated
     ],
 )
 async def test_focused_domain_blueprints_are_personalized_and_publishable(domain: str, goal: str, expected_keywords: list[str]):
-    composer = CurriculumComposer()
-    with patch.object(
-        composer.resource_service,
-        "verify_url_live",
-        new=AsyncMock(return_value={"verification_status": "cached_verified", "is_live_verified": False, "verified_at": None, "relevance_score": 0.9}),
-    ):
-        roadmap = await composer.compose_context_aware_fallback(
-            domain=domain,
-            goal=goal,
-            starting_level="Beginner",
-            weekly_hours=5.0,
-            learner_context={"education_mode": "general"},
-            collected_profile={},
-            mastered_skills=[],
-            weak_skills=[],
+    composer = CurriculumComposer(
+        resource_fetcher=AsyncMock(
+            return_value=[
+                {
+                    "title": f"{domain} Official Documentation",
+                    "url": "https://docs.python.org/3/",
+                    "sourceName": "Official Docs",
+                    "description": "Verified documentation.",
+                    "resourceType": "official_docs",
+                    "authorityTier": "official",
+                    "discoverySource": "test",
+                    "verifiedAt": "2026-11-15T00:00:00Z",
+                    "verificationStatus": "cached_verified",
+                    "isLiveVerified": False,
+                    "isVerified": True,
+                    "relevanceScore": 0.9,
+                }
+            ]
         )
+    )
+    roadmap = await composer.compose_context_aware_fallback(
+        domain=domain,
+        goal=goal,
+        starting_level="Beginner",
+        weekly_hours=5.0,
+        learner_context={"education_mode": "general"},
+        collected_profile={},
+        mastered_skills=[],
+        weak_skills=[],
+    )
     titles = [n["title"] for n in roadmap["nodes"]]
     assert not any("Core Concepts & Mental Model" in t for t in titles)
     for kw in expected_keywords:

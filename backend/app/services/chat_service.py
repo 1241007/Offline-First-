@@ -1,3 +1,4 @@
+import anyio
 import asyncio
 import hashlib
 import os
@@ -17,7 +18,8 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.database import get_domain_session_factory
-from app.graphs import build_graph_config, chat_graph, run_chat_graph
+from app.core.graph_config import build_graph_config
+from app.graphs.chat_graph import chat_graph, run_chat_graph
 from app.observability.langsmith_config import build_trace_metadata
 from app.observability.redaction import redact_secrets
 from app.observability.tracing import (
@@ -35,7 +37,6 @@ from app.services.openrouter_service import (
     OpenRouterAuthError,
     OpenRouterRateLimitError,
 )
-gemini_service = openrouter_service  # Backwards compatibility alias
 from app.services.memory_service import MemoryService
 from app.services.routing_service import routing_service
 from app.services.domain_policy import domain_policy_service
@@ -72,8 +73,8 @@ STREAM_LEASE_SECONDS = 30.0
 STREAM_KEEPALIVE_SECONDS = 10.0
 STREAM_POLL_MIN_SECONDS = 0.15
 STREAM_POLL_MAX_SECONDS = 1.0
-STREAM_FLUSH_CHAR_THRESHOLD = 32
-STREAM_FLUSH_INTERVAL_SECONDS = 0.05
+STREAM_FLUSH_CHAR_THRESHOLD = 256
+STREAM_FLUSH_INTERVAL_SECONDS = 0.5
 
 _IN_PROCESS_CLAIM_LOCKS: dict[tuple[str, str, str], asyncio.Lock] = {}
 
@@ -807,17 +808,29 @@ class ChatService:
             embedding_payload=scoped_embedding_payload,
         )
 
-    async def _run_generation_producer(self, prep: PreparedStreamGeneration) -> None:
+    async def _run_generation_producer(
+        self,
+        prep: PreparedStreamGeneration,
+        *,
+        event_queue: Optional[asyncio.Queue[Optional[str]]] = None,
+        disconnect_event: Optional[asyncio.Event] = None,
+    ) -> None:
         """
-        Canonical background producer task:
-        - Sets _client_embedding_ctx inside the producer task and resets in finally.
-        - Renews lease and coalesces cumulative partial_content + progress_seq writes.
-        - Polls cancel_requested_at and stops cleanly when requested.
-        - Commits final Message, citations_payload, response_metadata, and COMPLETED atomically.
+        Request-lifetime SSE generation producer:
+        - Sets _client_embedding_ctx inside the producer scope and resets in finally.
+        - Streams route/citations/token SSE lines directly onto `event_queue` with zero DB polling.
+        - Keeps short-lived session_factory() DB checkpoints (partial_content, progress_seq, lease renewal).
+        - Detects stop requests (`cancel_requested_at`) and client disconnects immediately.
+        - Commits terminal Message/status AND exits `safe_trace` (with `end=True` + metadata)
+          BEFORE pushing terminal `done`/`error` SSE onto `event_queue`.
         """
         assert prep.lease_owner is not None
         session_factory = self._get_session_factory()
         ctx_token = _client_embedding_ctx.set(prep.embedding_payload)
+
+        def _push_sse(payload: dict[str, Any]) -> None:
+            if event_queue is not None:
+                event_queue.put_nowait(f"data: {json.dumps(payload)}\n\n")
 
         root_metadata = build_trace_metadata(
             user_id=prep.user_id,
@@ -843,11 +856,13 @@ class ChatService:
         citations_data: Optional[dict[str, Any]] = None
         llm_telemetry: dict[str, Any] = {}
         cancelled_by_user = False
+        client_disconnected = False
         fenced_out = False
         error_code: Optional[str] = None
         error_detail: Optional[str] = None
         retryable = True
         recent_count = 0
+        terminal_event: Optional[dict[str, Any]] = None
 
         async def _check_cancel_and_flush(force: bool = False) -> bool:
             nonlocal progress_seq, last_flush_time, chars_since_flush, cancelled_by_user, fenced_out
@@ -970,7 +985,9 @@ class ChatService:
                         "surface": "chat_stream",
                     }
 
-                    try:
+                    async def _drive_graph() -> None:
+                        nonlocal route_decision, standalone_query, evidence_outcome, citations_data
+                        nonlocal chars_since_flush, first_token_flushed
                         async with aclosing(
                             chat_graph.astream(
                                 initial_state,
@@ -979,6 +996,8 @@ class ChatService:
                             )
                         ) as graph_stream:
                             async for mode, chunk in graph_stream:
+                                if disconnect_event is not None and disconnect_event.is_set():
+                                    break
                                 if mode == "custom" and isinstance(chunk, dict):
                                     ctype = chunk.get("type")
                                     if ctype == "route":
@@ -988,14 +1007,32 @@ class ChatService:
                                         except (TypeError, ValueError):
                                             route_decision = raw_decision
                                         standalone_query = chunk.get("query")
+                                        _push_sse(
+                                            {
+                                                "type": "route",
+                                                "decision": getattr(
+                                                    route_decision, "value", route_decision
+                                                ),
+                                                "query": standalone_query,
+                                            }
+                                        )
                                         if not await _check_cancel_and_flush(force=True):
                                             break
                                     elif ctype == "citations":
                                         evidence_outcome = chunk.get("outcome")
+                                        cits = chunk.get("citations") or []
                                         citations_data = {
                                             "outcome": evidence_outcome,
-                                            "citations": chunk.get("citations") or [],
+                                            "citations": cits,
                                         }
+                                        _push_sse(
+                                            {
+                                                "type": "citations",
+                                                "outcome": evidence_outcome,
+                                                "citations": cits,
+                                                "attempt_count": prep.attempt_count,
+                                            }
+                                        )
                                         if not await _check_cancel_and_flush(force=True):
                                             break
                                     elif ctype == "token":
@@ -1005,6 +1042,15 @@ class ChatService:
                                         flush_now = not first_token_flushed
                                         if not await _check_cancel_and_flush(force=flush_now):
                                             break
+                                        if tok:
+                                            _push_sse(
+                                                {
+                                                    "type": "token",
+                                                    "content": tok,
+                                                    "attempt_count": prep.attempt_count,
+                                                    "progress_seq": progress_seq,
+                                                }
+                                            )
                                         if flush_now:
                                             first_token_flushed = True
                                 elif mode == "updates" and isinstance(chunk, dict):
@@ -1021,6 +1067,57 @@ class ChatService:
                                             standalone_query = node_update["standalone_query"]
                                         if "evidence_outcome" in node_update:
                                             evidence_outcome = node_update["evidence_outcome"]
+
+                    try:
+                        graph_task = asyncio.create_task(_drive_graph())
+                        disconnect_wait = (
+                            asyncio.create_task(disconnect_event.wait())
+                            if disconnect_event is not None
+                            else None
+                        )
+                        try:
+                            while not graph_task.done():
+                                wait_set: set[asyncio.Task[Any]] = {graph_task}
+                                if disconnect_wait is not None:
+                                    wait_set.add(disconnect_wait)
+                                done_tasks, _ = await asyncio.wait(
+                                    wait_set,
+                                    timeout=1.5,
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                if disconnect_wait is not None and disconnect_wait in done_tasks:
+                                    client_disconnected = True
+                                    graph_task.cancel()
+                                    try:
+                                        await graph_task
+                                    except asyncio.CancelledError:
+                                        pass
+                                    break
+                                if not graph_task.done():
+                                    # Periodic stop-check even if the LLM stalls between chunks.
+                                    async with session_factory() as poll_cancel_db:
+                                        cancel_res = await poll_cancel_db.execute(
+                                            select(ChatGenerationRequest.cancel_requested_at).where(
+                                                ChatGenerationRequest.id == prep.generation_id
+                                            )
+                                        )
+                                        if cancel_res.scalar_one_or_none() is not None:
+                                            cancelled_by_user = True
+                                            graph_task.cancel()
+                                            try:
+                                                await graph_task
+                                            except asyncio.CancelledError:
+                                                pass
+                                            break
+                            if not client_disconnected and not cancelled_by_user:
+                                await graph_task
+                        finally:
+                            if disconnect_wait is not None and not disconnect_wait.done():
+                                disconnect_wait.cancel()
+                                try:
+                                    await disconnect_wait
+                                except asyncio.CancelledError:
+                                    pass
                     except OpenRouterPaymentError as pay_err:
                         error_code = "PAYMENT_REQUIRED"
                         error_detail = str(pay_err)
@@ -1035,6 +1132,8 @@ class ChatService:
                     except GraphRecursionError:
                         error_code = "GRAPH_RECURSION_LIMIT"
                         error_detail = "AI service could not complete this response safely."
+                    except asyncio.CancelledError:
+                        client_disconnected = True
                     except Exception as exc:
                         error_code = "STREAM_ERROR"
                         error_detail = str(exc)
@@ -1042,11 +1141,17 @@ class ChatService:
                 if fenced_out:
                     return
 
+                if client_disconnected and not cancelled_by_user and error_code is None:
+                    error_code = "CLIENT_DISCONNECTED"
+                    error_detail = "Client disconnected before stream completed."
+                    retryable = True
+
                 final_text = "".join(accumulated_chunks).strip()
                 is_first_message = recent_count <= 1
                 new_title: Optional[str] = None
                 if (
                     not cancelled_by_user
+                    and not client_disconnected
                     and error_code is None
                     and prep.initial_title == "New Conversation"
                     and is_first_message
@@ -1055,7 +1160,6 @@ class ChatService:
 
                 now_utc = datetime.now(timezone.utc)
                 async with session_factory() as final_db:
-                    # Re-check cancellation before committing COMPLETED
                     cancel_row = await final_db.execute(
                         select(ChatGenerationRequest.cancel_requested_at).where(
                             ChatGenerationRequest.id == prep.generation_id
@@ -1063,6 +1167,9 @@ class ChatService:
                     )
                     if cancel_row.scalar_one_or_none() is not None:
                         cancelled_by_user = True
+                        if error_code == "CLIENT_DISCONNECTED":
+                            error_code = None
+                            error_detail = None
 
                     if cancelled_by_user:
                         progress_seq += 1
@@ -1091,6 +1198,16 @@ class ChatService:
                                 parent_id=prep.user_message_id,
                             )
                         await final_db.commit()
+                        terminal_event = {
+                            "type": "done",
+                            "assistant_message_id": prep.assistant_message_id,
+                            "user_message_id": prep.user_message_id,
+                            "title": prep.initial_title,
+                            "finish_reason": "cancelled",
+                            "truncated": True,
+                            "attempt_count": prep.attempt_count,
+                            "progress_seq": progress_seq,
+                        }
                     elif error_code is not None:
                         progress_seq += 1
                         updated = await self._fenced_generation_update(
@@ -1121,6 +1238,12 @@ class ChatService:
                                 parent_id=prep.user_message_id,
                             )
                         await final_db.commit()
+                        terminal_event = {
+                            "type": "error",
+                            "error_code": error_code,
+                            "detail": error_detail or "AI generation failed.",
+                            "attempt_count": prep.attempt_count,
+                        }
                     else:
                         finish_reason = (
                             llm_telemetry.get("finish_reason")
@@ -1184,8 +1307,23 @@ class ChatService:
                                 .values(title=new_title, updated_at=now_utc)
                             )
                         await final_db.commit()
+                        terminal_event = {
+                            "type": "done",
+                            "assistant_message_id": prep.assistant_message_id,
+                            "user_message_id": prep.user_message_id,
+                            "title": new_title or prep.initial_title,
+                            "finish_reason": finish_reason,
+                            "truncated": is_truncated,
+                            "attempt_count": prep.attempt_count,
+                            "progress_seq": progress_seq,
+                        }
 
                 safe_set_usage_metadata(root_run, llm_telemetry.get("usage_metadata"))
+                trace_finish_reason = llm_telemetry.get("finish_reason") or (
+                    "client_disconnect"
+                    if client_disconnected
+                    else ("cancelled" if cancelled_by_user else ("error" if error_code else None))
+                )
                 safe_update_run(
                     root_run,
                     outputs={
@@ -1198,18 +1336,30 @@ class ChatService:
                         else None,
                         "evidence_outcome": evidence_outcome,
                         "citation_count": len((citations_data or {}).get("citations") or []),
-                        "error_code": error_code,
+                        "error_code": None if client_disconnected else error_code,
                         "cancelled": cancelled_by_user,
+                        "client_disconnected": client_disconnected,
                         "model_used": llm_telemetry.get("model_used"),
                         "provider": llm_telemetry.get("provider"),
-                        "finish_reason": llm_telemetry.get("finish_reason") or ("error" if error_code else None),
-                        "truncated": bool(error_code) or llm_telemetry.get("finish_reason") in ("length", "error"),
-                        "partial": bool(final_text and (cancelled_by_user or error_code is not None)),
+                        "finish_reason": trace_finish_reason,
+                        "truncated": bool(error_code or client_disconnected or cancelled_by_user)
+                        or llm_telemetry.get("finish_reason") in ("length", "error"),
+                        "partial": bool(
+                            final_text and (cancelled_by_user or client_disconnected or error_code is not None)
+                        ),
                         "accumulated_chars": len(final_text),
                     },
-                    error=redact_secrets(error_detail) if error_detail else None,
+                    error=(
+                        redact_secrets(error_detail)
+                        if (error_detail and not client_disconnected)
+                        else None
+                    ),
                     end=True,
                 )
+
+            # Yield terminal SSE ONLY after safe_trace exits so trace metadata is complete first.
+            if terminal_event is not None and not client_disconnected:
+                _push_sse(terminal_event)
         except asyncio.CancelledError:
             raise
         except Exception as outer_exc:
@@ -1234,7 +1384,17 @@ class ChatService:
                     await err_db.commit()
             except Exception:
                 logger.exception("Failed to mark generation %s as FAILED after outer error", prep.generation_id)
+            _push_sse(
+                {
+                    "type": "error",
+                    "error_code": "STREAM_ERROR",
+                    "detail": "Internal generation error",
+                    "attempt_count": prep.attempt_count,
+                }
+            )
         finally:
+            if event_queue is not None:
+                event_queue.put_nowait(None)
             _client_embedding_ctx.reset(ctx_token)
 
     async def _tail_generation_events(
@@ -1375,11 +1535,59 @@ class ChatService:
     async def stream_prepared_generation(
         self, prep: PreparedStreamGeneration
     ) -> AsyncIterator[str]:
-        """Launch background producer if claimed and stream DB-backed SSE events."""
-        if prep.is_producer:
-            asyncio.create_task(self._run_generation_producer(prep))
-        async for sse in self._tail_generation_events(prep):
-            yield sse
+        """
+        Execute request-lifetime SSE streaming directly on an in-memory asyncio.Queue
+        when this instance owns the lease (`prep.is_producer`), or tail DB checkpoints
+        when subscribing/replaying (`prep.is_producer == False`).
+        """
+        if not prep.is_producer:
+            async for sse in self._tail_generation_events(prep):
+                yield sse
+            return
+
+        yield f"data: {json.dumps({'type': 'metadata', 'user_message_id': prep.user_message_id, 'assistant_message_id': prep.assistant_message_id, 'attempt_count': prep.attempt_count})}\n\n"
+
+        event_queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+        disconnect_event = asyncio.Event()
+        producer_task = asyncio.create_task(
+            self._run_generation_producer(
+                prep,
+                event_queue=event_queue,
+                disconnect_event=disconnect_event,
+            )
+        )
+        last_keepalive = time.monotonic()
+
+        try:
+            while True:
+                remaining_keepalive = max(
+                    0.05, STREAM_KEEPALIVE_SECONDS - (time.monotonic() - last_keepalive)
+                )
+                try:
+                    item = await asyncio.wait_for(
+                        event_queue.get(), timeout=remaining_keepalive
+                    )
+                except asyncio.TimeoutError:
+                    now_mono = time.monotonic()
+                    if (now_mono - last_keepalive) >= STREAM_KEEPALIVE_SECONDS:
+                        yield ": keepalive\n\n"
+                        last_keepalive = now_mono
+                    continue
+
+                if item is None:
+                    break
+                last_keepalive = time.monotonic()
+                yield item
+
+            await producer_task
+        finally:
+            with anyio.CancelScope(shield=True):
+                if not producer_task.done():
+                    disconnect_event.set()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(producer_task), timeout=5.0)
+                    except BaseException:
+                        pass
 
     async def stream_message(
         self,
@@ -1421,8 +1629,9 @@ class ChatService:
             embedding_model_id=embedding_model_id,
             embedding_version=embedding_version,
         )
-        async for sse in self.stream_prepared_generation(prep):
-            yield sse
+        async with aclosing(self.stream_prepared_generation(prep)) as sse_stream:
+            async for sse in sse_stream:
+                yield sse
 
     async def update_conversation(
         self,

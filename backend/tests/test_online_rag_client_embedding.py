@@ -623,14 +623,17 @@ async def test_cross_instance_stop_and_cancellation_aware_reclaim(
     db_session.add(conv)
     await db_session.commit()
 
+    first_chunk_emitted = asyncio.Event()
+
     async def slow_tokens(*args, **kwargs):
-        for i in range(20):
+        for i in range(30):
             yield f"chunk-{i} "
-            await asyncio.sleep(0.05)
+            first_chunk_emitted.set()
+            await asyncio.sleep(0.08)
 
     monkeypatch.setattr("app.services.openrouter_service.openrouter_service.generate_response_stream", slow_tokens)
 
-    # Start stream in background and issue Stop from separate HTTP request (cross-instance)
+    # Start stream in background and issue Stop deterministically once generation is active
     stream_task = asyncio.create_task(
         client.post(
             f"/api/v1/chat/conversations/{conv.id}/messages/stream",
@@ -641,7 +644,8 @@ async def test_cross_instance_stop_and_cancellation_aware_reclaim(
             },
         )
     )
-    await asyncio.sleep(0.12)
+    await asyncio.wait_for(first_chunk_emitted.wait(), timeout=5.0)
+    await asyncio.sleep(0)
     stop_resp = await client.post(
         f"/api/v1/chat/conversations/{conv.id}/generations/stop-cid-1/stop"
     )

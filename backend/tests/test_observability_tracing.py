@@ -1841,3 +1841,84 @@ async def test_chat_service_sync_and_sse_fail_open_403_unreachable_timeout_and_d
     finally:
         slow_server.shutdown()
         slow_server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_langsmith_root_trace_finalized_before_terminal_sse_event(
+    client: AsyncClient,
+    db_session: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Phase 5: LangSmith root trace metadata & end=True must complete before terminal SSE done emits."""
+    monkeypatch.setattr(openrouter_service, "_api_key", "sk-or-v1-test-trace-order")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
+
+    with recording_langsmith_server() as ls_server:
+        _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=True)
+        create_resp = await client.post("/api/v1/chat/conversations")
+        assert create_resp.status_code == 201
+        conv_id = create_resp.json()["id"]
+
+        order_log: list[tuple[str, Any]] = []
+        from app.services import chat_service as chat_service_module
+
+        real_update_run = chat_service_module.safe_update_run
+
+        def _spy_update_run(run: Any, *args: Any, **kwargs: Any) -> Any:
+            if getattr(run, "name", None) == "EduNova AI Request" and kwargs.get("end"):
+                meta = kwargs.get("metadata") or {}
+                order_log.append(
+                    (
+                        "root_end",
+                        {
+                            "has_evidence_outcome": "evidence_outcome" in meta,
+                            "has_citation_count": "citation_count" in meta,
+                        },
+                    )
+                )
+            return real_update_run(run, *args, **kwargs)
+
+        async def _fake_tokens(*args: Any, **kwargs: Any):
+            yield "Trace "
+            yield "ordered"
+
+        monkeypatch.setattr(chat_service_module, "safe_update_run", _spy_update_run)
+        svc = ChatService(db_session)
+        with patch(
+            "app.services.chat_service.openrouter_service.generate_response_stream",
+            side_effect=_fake_tokens,
+        ):
+            async for frame in svc.stream_message(
+                conversation_id=conv_id,
+                user_id="test-user-id",
+                content="Verify trace flush order",
+                explanation_mode="general",
+                client_message_id="obs-trace-order-1",
+            ):
+                if frame.startswith("data: "):
+                    evt = json.loads(frame.replace("data: ", "", 1).strip())
+                    if evt.get("type") == "done":
+                        order_log.append(("sse_done", evt.get("assistant_message_id")))
+
+        assert [item[0] for item in order_log] == ["root_end", "sse_done"]
+        assert order_log[0][1] == {
+            "has_evidence_outcome": True,
+            "has_citation_count": True,
+        }
+        _flush_active_client()
+        root_run = _assert_valid_trace_hierarchy(ls_server.all_runs())
+        assert root_run["end_time"] is not None
+        assert "evidence_outcome" in root_run["extra"]["metadata"]
+        assert "citation_count" in root_run["extra"]["metadata"]

@@ -4,6 +4,7 @@ from typing import List, Optional
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.roadmap_repository import RoadmapRepository
+from app.services.roadmap_event_consumer import ensure_roadmap_account_active
 from app.schemas.roadmap import (
     RoadmapListResponse,
     RoadmapDetailResponse,
@@ -96,6 +97,7 @@ class RoadmapService:
 
     async def get_saved_roadmaps(self, user_id: str) -> List[SavedRoadmapResponse]:
         """Get all saved roadmaps for the authenticated user"""
+        await ensure_roadmap_account_active(self.repo.db, user_id)
         records = await self.repo.get_saved_roadmaps_for_user(user_id)
         results = []
         for rec in records:
@@ -134,6 +136,7 @@ class RoadmapService:
 
     async def save_roadmap(self, user_id: str, roadmap_id: str) -> SavedRoadmapResponse:
         """Save a roadmap for authenticated user (system or user-owned personalized)"""
+        await ensure_roadmap_account_active(self.repo.db, user_id)
         roadmap = await self.repo.get_roadmap_by_id(roadmap_id)
         if not roadmap:
             raise HTTPException(status_code=404, detail="Roadmap not found")
@@ -175,6 +178,7 @@ class RoadmapService:
 
     async def unsave_roadmap(self, user_id: str, roadmap_id: str) -> SavedRoadmapActionResponse:
         """Unsave a roadmap for authenticated user"""
+        await ensure_roadmap_account_active(self.repo.db, user_id)
         roadmap = await self.repo.get_roadmap_by_id(roadmap_id)
         if not roadmap:
             raise HTTPException(status_code=404, detail="Roadmap not found")

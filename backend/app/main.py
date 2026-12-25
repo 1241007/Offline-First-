@@ -10,8 +10,10 @@ from fastapi.responses import JSONResponse
 from app.api.routes.auth import jwks_router, router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.courses import router as courses_router
+from app.api.routes.internal_ai import router as internal_ai_router
 from app.api.routes.internal_events import router as internal_events_router
 from app.api.routes.internal_learning import router as internal_learning_router
+from app.api.routes.internal_roadmap_worker import router as internal_roadmap_worker_router
 from app.api.routes.roadmaps import router as roadmaps_router
 from app.api.routes.learning import router as learning_router
 from app.api.routes.profile import router as profile_router
@@ -20,8 +22,13 @@ from app.api.routes.retrieve import router as retrieve_router
 from app.api.routes.syllabus_sync import router as syllabus_sync_router
 from app.core.config import settings
 from app.core.errors import AuthException
+from app.core.internal_bridges import register_roadmap_job_notifier
 from app.core.outbox import register_domain_event_handler
 from app.services.ai_event_consumer import handle_ai_event
+from app.services.roadmap_event_consumer import handle_roadmap_event
+
+register_domain_event_handler("ai", handle_ai_event)
+register_domain_event_handler("roadmap", handle_roadmap_event)
 from app.core.rate_limit import limiter
 from app.core.security import validate_jwt_configuration
 from slowapi.errors import RateLimitExceeded
@@ -82,12 +89,14 @@ async def lifespan(app: FastAPI):
 
     # Start durable DB-backed personalized roadmap job worker
     from app.services.roadmap_job_worker import roadmap_job_worker
+    register_roadmap_job_notifier(roadmap_job_worker.notify)
     roadmap_job_worker.start()
     start_redis_health_monitor()
 
     yield
     try:
         await stop_redis_health_monitor()
+        register_roadmap_job_notifier(None)
         await roadmap_job_worker.stop()
         from app.services.openrouter_service import openrouter_service
         await openrouter_service.close()
@@ -220,7 +229,9 @@ app.include_router(memory_router)
 app.include_router(retrieve_router)
 app.include_router(syllabus_sync_router)
 app.include_router(internal_learning_router)
+app.include_router(internal_ai_router)
+app.include_router(internal_roadmap_worker_router)
 app.include_router(internal_events_router)
 
-configure_metrics(app)
+configure_metrics(app, include_roadmap_worker_metrics=True)
 

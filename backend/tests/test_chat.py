@@ -36,7 +36,7 @@ async def test_send_message_success(client: AsyncClient):
     conv_id = create_resp.json()["id"]
 
     with patch(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         new_callable=AsyncMock,
         return_value="Binary search works by dividing the array in half each step."
     ):
@@ -60,7 +60,7 @@ async def test_send_message_persists_in_db(client: AsyncClient):
     conv_id = create_resp.json()["id"]
 
     with patch(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         new_callable=AsyncMock,
         return_value="This is the AI answer."
     ):
@@ -81,7 +81,7 @@ async def test_conversation_title_generated_from_first_message(client: AsyncClie
     conv_id = create_resp.json()["id"]
 
     with patch(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         new_callable=AsyncMock,
         return_value="Binary search answer here."
     ):
@@ -99,7 +99,7 @@ async def test_gemini_failure_returns_502(client: AsyncClient):
     conv_id = create_resp.json()["id"]
 
     with patch(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         new_callable=AsyncMock,
         side_effect=Exception("Gemini unavailable")
     ):
@@ -116,7 +116,7 @@ async def test_follow_up_context(client: AsyncClient):
     conv_id = create_resp.json()["id"]
 
     with patch(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         new_callable=AsyncMock,
         return_value="First answer."
     ):
@@ -131,7 +131,7 @@ async def test_follow_up_context(client: AsyncClient):
         return "Second answer."
 
     with patch(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         side_effect=capture_history
     ):
         await client.post(

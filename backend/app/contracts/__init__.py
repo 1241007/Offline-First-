@@ -34,6 +34,7 @@ from .internal_learning import (
     LearnerProgressSummaryResponse,
     ProfileProvisioningPendingResponse,
 )
+from .json_utils import extract_json_any, extract_json_dict
 from .url_safety import validate_and_pin_public_url
 from .outbox import (
     EVENT_TARGET_DOMAINS,
@@ -44,6 +45,12 @@ from .outbox import (
     OutboxStatus,
     OutboxSweepRequest,
     OutboxSweepResponse,
+)
+from .internal_worker import (
+    RoadmapJobExecuteRequest,
+    RoadmapJobExecuteResponse,
+    RoadmapJobSweepRequest,
+    RoadmapJobSweepResponse,
 )
 
 __all__ = [
@@ -81,4 +88,8 @@ __all__ = [
     "EventDeliveryResponse",
     "OutboxSweepRequest",
     "OutboxSweepResponse",
+    "RoadmapJobExecuteRequest",
+    "RoadmapJobExecuteResponse",
+    "RoadmapJobSweepRequest",
+    "RoadmapJobSweepResponse",
 ]

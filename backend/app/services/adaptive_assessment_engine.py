@@ -6,10 +6,8 @@ import re
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from app.ai.models import EduNovaChatModel, extract_json_dict
-from app.ai.prompts import ADAPTIVE_ASSESSMENT_PROMPT
+from app.contracts.internal_ai import TutorTurnRequest
+from app.contracts.json_utils import extract_json_dict
 from app.observability.tracing import (
     safe_traceable,
     traceable_redact_inputs,
@@ -20,7 +18,7 @@ from app.schemas.personalized_roadmap import (
     EvidenceSourceEnum,
     EvidenceCategoryEnum,
 )
-from app.services.openrouter_service import openrouter_service
+from app.services.roadmap_internal_clients import call_internal_tutor_turn
 from app.services.roadmap_knowledge_graph import get_course_knowledge_graph
 
 logger = logging.getLogger(__name__)
@@ -33,32 +31,6 @@ READINESS_DIMENSIONS = [
     "availability",
     "learning_constraints",
 ]
-
-
-class AdaptiveTurnOutput(BaseModel):
-    """Structured output schema for adaptive assessment conversational turns."""
-
-    model_config = ConfigDict(extra="allow")
-
-    mentor_message: str
-    dimension: Optional[str] = None
-    quick_options: list[str] = Field(default_factory=list)
-    allow_free_text: bool = True
-    diagnostic_quiz: Optional[dict[str, Any]] = None
-
-    @field_validator("quick_options", mode="before")
-    @classmethod
-    def _coerce_quick_options(cls, value: Any) -> list[str]:
-        if value is None:
-            return []
-        return list(value)
-
-    @field_validator("allow_free_text", mode="before")
-    @classmethod
-    def _coerce_allow_free_text(cls, value: Any) -> bool:
-        if value is None:
-            return True
-        return bool(value)
 
 
 def _extract_json(raw_text: str) -> Optional[dict]:
@@ -461,11 +433,14 @@ class AdaptiveAssessmentEngine:
         target_timeline: Optional[str],
         quiz_feedback_note: str = "",
         use_ai: bool = False,
+        db: Optional[Any] = None,
+        user_id: str = "",
+        session_id: str = "",
     ) -> Dict[str, Any]:
         """
         Generates the next adaptive question or diagnostic probe.
         Primary path is deterministic (zero external LLM invocation).
-        Optional LLM phrasing refinement is capped at 3.0s timeout with immediate fallback.
+        Bounded interactive AI phrasing uses POST /internal/v1/tutor/turns with fallback.
         """
         missing = readiness["missing_dimensions"]
         needs_diag = readiness["needs_diagnostic_probe"]
@@ -477,92 +452,84 @@ class AdaptiveAssessmentEngine:
         if needs_diag and "prerequisites" in missing and "goal" not in missing and "baseline_proficiency" not in missing:
             next_dim = "prerequisites"
 
-        # Optional LLM phrasing refinement (only when explicitly requested; capped at 3.0s timeout)
-        if use_ai and openrouter_service.is_configured:
-            try:
-                transcript = "\n".join(
-                    f"{'Mentor' if m.get('sender') == 'mentor' else 'Learner'}: {m.get('text', '')}"
-                    for m in messages[-10:]
+        # Bounded synchronous AI phrasing via /internal/v1/tutor/turns (~12s timeout + fallback)
+        if use_ai:
+            transcript_msgs = [
+                {
+                    "role": "assistant" if m.get("sender") == "mentor" else "user",
+                    "content": str(m.get("text", "")),
+                }
+                for m in messages[-10:]
+                if isinstance(m, dict)
+            ]
+            ai_resp = await call_internal_tutor_turn(
+                db,
+                TutorTurnRequest(
+                    user_id=user_id or str(learner_context.get("user_id") or "anonymous"),
+                    session_id=session_id or "interactive-assessment",
+                    domain=domain,
+                    mode="assessment_turn",
+                    goal=goal,
+                    target_level=target_level,
+                    weekly_hours=weekly_hours,
+                    target_timeline=target_timeline,
+                    collected_profile=dict(collected_profile),
+                    messages=transcript_msgs,
+                    readiness=dict(readiness),
+                    learner_context=dict(learner_context),
+                    quiz_feedback_note=quiz_feedback_note,
+                    use_ai=True,
+                    timeout_seconds=12.0,
+                ),
+            )
+            parsed = dict(ai_resp.tutor_turn) if ai_resp is not None else None
+            if parsed and parsed.get("mentor_message") and not ai_resp.used_fallback:
+                q_obj = parsed.get("diagnostic_quiz")
+                sig = _normalize_question_signature(
+                    q_obj.get("question") if isinstance(q_obj, dict) else parsed["mentor_message"]
                 )
-                structured_llm = EduNovaChatModel(
-                    temperature=0.2,
-                    max_tokens=900,
-                ).with_structured_output(
-                    AdaptiveTurnOutput,
-                    include_raw=True,
-                    inject_schema_instruction=False,
-                )
-                ai_result = await asyncio.wait_for(
-                    (ADAPTIVE_ASSESSMENT_PROMPT | structured_llm).ainvoke(
-                        {
-                            "next_dim": next_dim,
-                            "domain": domain,
-                            "goal": goal or "Unknown",
-                            "target_level": target_level or "Unknown",
-                            "weekly_hours": weekly_hours or "Unknown",
-                            "target_timeline": target_timeline or "Unknown",
-                            "needs_diag": needs_diag,
-                            "covered_dimensions": readiness["covered_dimensions"],
-                            "missing_dimensions": missing,
-                            "asked_sigs": list(asked_sigs)[-8:],
-                            "course_completion_evidence": learner_context.get(
-                                "course_completion_evidence", []
-                            ),
-                            "verified_topic_mastery": learner_context.get(
-                                "verified_topic_mastery", []
-                            ),
-                            "weak_or_revision_skills": learner_context.get(
-                                "weak_or_revision_skills", []
-                            ),
-                            "transcript": transcript,
-                        }
-                    ),
-                    timeout=3.0,
-                )
-                parsed_model = (
-                    ai_result.get("parsed") if isinstance(ai_result, dict) else None
-                )
-                parsed = (
-                    parsed_model.model_dump() if parsed_model is not None else None
-                )
-                if parsed and parsed.get("mentor_message"):
-                    q_obj = parsed.get("diagnostic_quiz")
-                    sig = _normalize_question_signature(
-                        q_obj.get("question") if isinstance(q_obj, dict) else parsed["mentor_message"]
-                    )
-                    if sig and sig not in asked_sigs:
-                        if isinstance(q_obj, dict) and q_obj.get("question") and isinstance(q_obj.get("options"), list) and len(q_obj["options"]) >= 2:
-                            prefix = f"{quiz_feedback_note}\n\n" if quiz_feedback_note else ""
-                            return {
-                                "mentor_message": f"{prefix}{parsed['mentor_message']}",
-                                "dimension": parsed.get("dimension") or next_dim,
-                                "quick_options": [],
-                                "allow_free_text": False,
-                                "diagnostic_quiz": {
-                                    "id": f"ai_diag_{len(asked_quiz_ids) + 1}",
-                                    "question": q_obj["question"],
-                                    "question_type": q_obj.get("question_type", "multiple_choice"),
-                                    "code_snippet": q_obj.get("code_snippet"),
-                                    "options": q_obj["options"][:4],
-                                    "correct_index": int(q_obj.get("correct_index", 0)),
-                                    "explanation": q_obj.get("explanation", ""),
-                                    "skill_tested": q_obj.get("skill_tested", f"{domain} Fundamentals"),
-                                    "difficulty": q_obj.get("difficulty", target_level or "Intermediate"),
-                                    "selection_rationale": q_obj.get("selection_rationale", "Adaptive diagnostic verification"),
-                                },
-                                "signature": sig,
-                            }
+                if sig and sig not in asked_sigs:
+                    if (
+                        isinstance(q_obj, dict)
+                        and q_obj.get("question")
+                        and isinstance(q_obj.get("options"), list)
+                        and len(q_obj["options"]) >= 2
+                    ):
                         prefix = f"{quiz_feedback_note}\n\n" if quiz_feedback_note else ""
+                        msg_text = parsed["mentor_message"]
+                        if prefix and not msg_text.startswith(quiz_feedback_note):
+                            msg_text = f"{prefix}{msg_text}"
                         return {
-                            "mentor_message": f"{prefix}{parsed['mentor_message']}",
+                            "mentor_message": msg_text,
                             "dimension": parsed.get("dimension") or next_dim,
-                            "quick_options": list(parsed.get("quick_options") or []),
-                            "allow_free_text": bool(parsed.get("allow_free_text", True)),
-                            "diagnostic_quiz": None,
+                            "quick_options": [],
+                            "allow_free_text": False,
+                            "diagnostic_quiz": {
+                                "id": f"ai_diag_{len(asked_quiz_ids) + 1}",
+                                "question": q_obj["question"],
+                                "question_type": q_obj.get("question_type", "multiple_choice"),
+                                "code_snippet": q_obj.get("code_snippet"),
+                                "options": q_obj["options"][:4],
+                                "correct_index": int(q_obj.get("correct_index", 0)),
+                                "explanation": q_obj.get("explanation", ""),
+                                "skill_tested": q_obj.get("skill_tested", f"{domain} Fundamentals"),
+                                "difficulty": q_obj.get("difficulty", target_level or "Intermediate"),
+                                "selection_rationale": q_obj.get("selection_rationale", "Adaptive diagnostic verification"),
+                            },
                             "signature": sig,
                         }
-            except Exception as exc:
-                logger.warning("Dynamic AI turn generation fell back to structured adaptive generator: %s", exc)
+                    prefix = f"{quiz_feedback_note}\n\n" if quiz_feedback_note else ""
+                    msg_text = parsed["mentor_message"]
+                    if prefix and not msg_text.startswith(quiz_feedback_note):
+                        msg_text = f"{prefix}{msg_text}"
+                    return {
+                        "mentor_message": msg_text,
+                        "dimension": parsed.get("dimension") or next_dim,
+                        "quick_options": list(parsed.get("quick_options") or []),
+                        "allow_free_text": bool(parsed.get("allow_free_text", True)),
+                        "diagnostic_quiz": None,
+                        "signature": sig,
+                    }
 
         # Deterministic contextual fallback generator (adapts to domain, level, and never repeats)
         return self._contextual_fallback_turn(

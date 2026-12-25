@@ -16,11 +16,8 @@ from app.observability.tracing import llm_call_telemetry_scope, safe_trace, safe
 from app.schemas.rag import AppMode, EvidenceOutcome, RAGRequestContext
 from app.services.openrouter_service import openrouter_service
 from app.services.supabase_retrieval_service import SupabaseRetrievalService
-from app.graphs.state import (
-    RAGGraphState,
-    build_graph_config,
-    get_graph_configurable,
-)
+from app.core.graph_config import build_graph_config, get_graph_configurable
+from app.graphs.ai_state import RAGGraphState
 
 logger = logging.getLogger(__name__)
 

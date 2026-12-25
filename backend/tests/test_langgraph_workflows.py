@@ -556,7 +556,7 @@ async def test_chat_service_direct_send_stream_and_authorization(
         ),
     )
     monkeypatch.setattr(
-        "app.services.chat_service.gemini_service.generate_response",
+        "app.services.chat_service.openrouter_service.generate_response",
         AsyncMock(return_value="send response"),
     )
     user_msg, assistant_msg = await service.send_message(
@@ -1116,12 +1116,6 @@ async def test_tutor_graph_tool_bounds_identity_and_recursion(
 async def test_learning_graph_repair_fallback_and_recursion(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    learning_module = importlib.import_module("app.graphs.learning_graph")
-    monkeypatch.setattr(
-        learning_module,
-        "openrouter_service",
-        SimpleNamespace(is_configured=True),
-    )
     state = {
         "domain": "Python",
         "goal": "Learn asynchronous programming",
@@ -1229,8 +1223,8 @@ async def test_personalized_roadmap_tutor_trace_and_private_assessment_response(
     await db_session.commit()
 
     monkeypatch.setattr(
-        service.context_assembler,
-        "assemble_context",
+        service,
+        "assemble_learner_context",
         AsyncMock(return_value={}),
     )
     service.assessment_engine = _AssessmentEngineStub()
@@ -1252,7 +1246,7 @@ async def test_personalized_roadmap_tutor_trace_and_private_assessment_response(
     runs = langsmith_server.all_runs()
     root = _assert_trace(runs)
     assert root["end_time"] is not None
-    assert "edunova_tutor_graph" in _names(runs)
+    assert "EduNova AI Request" in _names(runs)
     assert not any(run.get("error") for run in runs)
     serialized_runs = json.dumps(runs, sort_keys=True)
     assert "tutor-student-message-canary" not in serialized_runs

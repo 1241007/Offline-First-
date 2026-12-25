@@ -6,9 +6,11 @@ from typing import Annotated, Any, Mapping, Optional
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool, tool
 
+from sqlalchemy import select
+
 from app.ai.retrievers import SupabaseRetriever
+from app.models.learner_context_projection import LearnerContextProjection
 from app.schemas.rag import AppMode, RAGRequestContext
-from app.services.learner_context_assembler import LearnerContextAssembler
 from app.services.memory_service import MemoryService
 from app.services.resource_retrieval_service import ResourceRetrievalService
 
@@ -155,16 +157,39 @@ async def assemble_learner_context(
     db: Annotated[Optional[Any], InjectedToolArg] = None,
     config: RunnableConfig = None,
 ) -> dict[str, Any]:
-    """Assemble authenticated learner skill evidence, pace metrics, and revision needs."""
+    """Assemble AI-owned learner projection and active memories without cross-domain DB access."""
+    cfg = _get_configurable(config)
+    preloaded = cfg.get("learner_context")
+    if isinstance(preloaded, Mapping):
+        return dict(preloaded)
+
     effective_user_id, effective_db = _resolve_user_and_db(
         user_id=user_id,
         db=db,
         config=config,
     )
-    return await LearnerContextAssembler(effective_db).assemble_context(
-        user_id=effective_user_id,
-        target_domain=target_domain,
+    proj = await effective_db.scalar(
+        select(LearnerContextProjection).where(
+            LearnerContextProjection.user_id == effective_user_id
+        )
     )
+    memories = await MemoryService(effective_db).repo.list_memories(
+        user_id=effective_user_id,
+        active_only=True,
+    )
+    return {
+        "user_id": effective_user_id,
+        "target_domain": target_domain,
+        "education_mode": proj.education_mode if proj else "general",
+        "board": proj.board if proj else None,
+        "class_grade": proj.class_grade if proj else None,
+        "subject": proj.subject if proj else None,
+        "preferred_language": proj.preferred_language if proj else "en",
+        "memory_snippets": [m.content for m in memories[:8]],
+        "verified_topic_mastery": [],
+        "weak_or_revision_skills": [],
+        "self_reported_skills": [],
+    }
 
 
 @tool

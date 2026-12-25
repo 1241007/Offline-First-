@@ -12,11 +12,8 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 
 from app.graphs.rag_graph import rag_graph
-from app.graphs.state import (
-    ChatGraphState,
-    build_graph_config,
-    get_graph_configurable,
-)
+from app.core.graph_config import build_graph_config, get_graph_configurable
+from app.graphs.ai_state import ChatGraphState
 from app.observability.redaction import redact_secrets
 from app.observability.tracing import llm_call_telemetry_scope, safe_trace, safe_update_run
 from app.schemas.rag import AppMode, RAGRequestContext, RouteDecision
@@ -291,8 +288,8 @@ async def generate_response_node(
     try:
         with llm_call_telemetry_scope() as call_slot:
             if state.get("mode") == "send":
-                service = configurable.get("gemini_service") or getattr(
-                    module, "gemini_service", openrouter_service
+                service = configurable.get("openrouter_service") or getattr(
+                    module, "openrouter_service", openrouter_service
                 )
                 gen_kwargs = {}
                 if state.get("memory_context"):

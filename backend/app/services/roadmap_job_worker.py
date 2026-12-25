@@ -11,14 +11,27 @@ from typing import Optional, Dict, Any
 from sqlalchemy import select, update, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.graphs import build_graph_config, run_learning_graph
-from app.core.database import get_session_factory
+from app.contracts.internal_ai import AIGenerationRequest, AIGenerationStatus
+from app.core.config import settings
+from app.core.database import get_domain_session_factory
+from app.core.errors import AuthException
+from app.core.graph_config import build_graph_config
+from app.graphs.learning_graph import run_learning_graph
 from app.models import RoadmapGenerationJob, RoadmapAssessmentSession, Roadmap, RoadmapItem
 from app.observability.langsmith_config import build_trace_metadata
-from app.observability.metrics import record_roadmap_worker_status
+from app.observability.metrics import (
+    record_roadmap_worker_status,
+    register_roadmap_worker_status_provider,
+)
 from app.observability.tracing import safe_trace, safe_update_run
 from app.repositories.roadmap_assessment_repository import RoadmapAssessmentRepository
 from app.repositories.roadmap_repository import RoadmapRepository
+from app.services.curriculum_coverage_evaluator import classify_objective_scope
+from app.services.roadmap_event_consumer import ensure_roadmap_account_active
+from app.services.roadmap_internal_clients import (
+    poll_internal_ai_generation_status,
+    submit_internal_ai_generation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +74,7 @@ class RoadmapJobWorker:
         self._task: Optional[asyncio.Task] = None
 
     def _get_factory(self):
-        return self._session_factory or get_session_factory()
+        return self._session_factory or get_domain_session_factory("roadmap")
 
     def notify(self) -> None:
         """Wakes up the background worker immediately when a job is queued."""
@@ -128,14 +141,173 @@ class RoadmapJobWorker:
         await db.commit()
         return int(res.rowcount or 0)
 
+    async def recover_stale_waiting_jobs(
+        self, db: AsyncSession, *, stale_seconds: float = 45.0
+    ) -> int:
+        """Bounded recovery via GET /internal/v1/generations/{id} when WAITING_FOR_AI stalls."""
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(seconds=stale_seconds)
+        waiting_rows = list(
+            (
+                await db.execute(
+                    select(RoadmapGenerationJob)
+                    .where(
+                        RoadmapGenerationJob.status == "WAITING_FOR_AI",
+                        RoadmapGenerationJob.updated_at < cutoff,
+                    )
+                    .limit(5)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        recovered = 0
+        for job in waiting_rows:
+            cp = dict(job.checkpoint_data or {})
+            gen_id = cp.get("ai_generation_id")
+            status_resp = (
+                await poll_internal_ai_generation_status(db, str(gen_id))
+                if gen_id
+                else None
+            )
+            if status_resp is not None and status_resp.status == AIGenerationStatus.COMPLETED:
+                res = dict(status_resp.result or {})
+                cp["ai_status"] = "COMPLETED"
+                cp["ai_result"] = res
+                if isinstance(res.get("blueprint"), dict):
+                    cp["ai_candidate"] = dict(res["blueprint"])
+                elif res.get("nodes"):
+                    cp["ai_candidate"] = dict(res)
+                cp.pop("ai_error", None)
+                job.checkpoint_data = cp
+                job.status = "QUEUED"
+                job.stage = "AI_READY"
+                job.stage_label = "Recovered AI curriculum candidate; validating..."
+                job.progress_pct = max(int(job.progress_pct or 0), 70)
+                job.worker_id = None
+                job.lease_expires_at = None
+                job.updated_at = now
+                recovered += 1
+            elif status_resp is not None and status_resp.status in (
+                AIGenerationStatus.FAILED,
+                AIGenerationStatus.CANCELLED,
+            ):
+                cp["ai_status"] = status_resp.status.value
+                cp["ai_error"] = {
+                    "error_code": status_resp.error_code or "AI_FAILED",
+                    "error_message": status_resp.error_message or "AI generation failed",
+                }
+                job.checkpoint_data = cp
+                job.status = "QUEUED"
+                job.stage = "FALLBACK_COMPOSING"
+                job.stage_label = "Switching to curated offline curriculum modules..."
+                job.progress_pct = max(int(job.progress_pct or 0), 65)
+                job.worker_id = None
+                job.lease_expires_at = None
+                job.updated_at = now
+                recovered += 1
+            else:
+                upd = (
+                    job.updated_at
+                    if (job.updated_at is None or job.updated_at.tzinfo)
+                    else job.updated_at.replace(tzinfo=timezone.utc)
+                )
+                if upd is not None and upd < now - timedelta(seconds=stale_seconds * 4):
+                    cp["ai_status"] = "TIMEOUT"
+                    cp["ai_error"] = {"error_code": "AI_POLL_TIMEOUT"}
+                    job.checkpoint_data = cp
+                    job.status = "QUEUED"
+                    job.stage = "FALLBACK_COMPOSING"
+                    job.stage_label = "AI request timed out; switching to curated curriculum..."
+                    job.progress_pct = max(int(job.progress_pct or 0), 65)
+                    job.worker_id = None
+                    job.lease_expires_at = None
+                    job.updated_at = now
+                    recovered += 1
+        if recovered:
+            await db.commit()
+        return recovered
+
+    async def _atomic_claim_job_row(
+        self,
+        db: AsyncSession,
+        job_id: str,
+        *,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """Atomically claim `job_id` when QUEUED or expired-RUNNING with remaining attempts."""
+        claim_now = now or datetime.now(timezone.utc)
+        lease_until = claim_now + timedelta(seconds=self.lease_seconds)
+        claim_stmt = (
+            update(RoadmapGenerationJob)
+            .where(
+                RoadmapGenerationJob.id == job_id,
+                or_(
+                    RoadmapGenerationJob.status == "QUEUED",
+                    and_(
+                        RoadmapGenerationJob.status == "RUNNING",
+                        RoadmapGenerationJob.lease_expires_at < claim_now,
+                    ),
+                ),
+                RoadmapGenerationJob.attempt_count < RoadmapGenerationJob.max_attempts,
+            )
+            .values(
+                status="RUNNING",
+                worker_id=self.worker_id,
+                lease_expires_at=lease_until,
+                heartbeat_at=claim_now,
+                attempt_count=RoadmapGenerationJob.attempt_count + 1,
+                updated_at=claim_now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        res = await db.execute(claim_stmt)
+        await db.commit()
+        if (res.rowcount or 0) == 1:
+            logger.info("Worker %s claimed generation job %s", self.worker_id, job_id)
+            return True
+        return False
+
+    async def claim_job_by_id(self, db: AsyncSession, job_id: str) -> bool:
+        """
+        Atomically claim a specific generation job by ID (targeted Cloud Task / HTTP trigger).
+        Never clobbers active leases or re-runs terminal/waiting jobs.
+        """
+        now = datetime.now(timezone.utc)
+        exhausted_stmt = (
+            update(RoadmapGenerationJob)
+            .where(
+                RoadmapGenerationJob.id == job_id,
+                RoadmapGenerationJob.status == "RUNNING",
+                RoadmapGenerationJob.lease_expires_at < now,
+                RoadmapGenerationJob.attempt_count >= RoadmapGenerationJob.max_attempts,
+            )
+            .values(
+                status="FAILED",
+                error_code="WORKER_LEASE_EXPIRED",
+                error_message="Generation worker interrupted repeatedly; click retry to resume from last checkpoint.",
+                is_retryable=True,
+                worker_id=None,
+                lease_expires_at=None,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        ex_res = await db.execute(exhausted_stmt)
+        if (ex_res.rowcount or 0) > 0:
+            await db.commit()
+            return False
+
+        return await self._atomic_claim_job_row(db, job_id, now=now)
+
     async def claim_next_job(self, db: AsyncSession) -> Optional[str]:
         """
         Atomically claims the oldest QUEUED job or stale RUNNING job (lease expired)
         with attempt_count < max_attempts. Returns claimed job_id or None.
         """
+        await self.recover_stale_waiting_jobs(db)
         await self.fail_exhausted_stale_jobs(db)
         now = datetime.now(timezone.utc)
-        lease_until = now + timedelta(seconds=self.lease_seconds)
 
         candidate_q = (
             select(RoadmapGenerationJob)
@@ -155,10 +327,93 @@ class RoadmapJobWorker:
         candidates = list((await db.execute(candidate_q)).scalars().all())
 
         for cand in candidates:
-            claim_stmt = (
-                update(RoadmapGenerationJob)
+            if await self._atomic_claim_job_row(db, cand.id, now=now):
+                return cand.id
+
+        return None
+
+    async def process_job_by_id(
+        self, job_id: str, *, use_ai: bool = True
+    ) -> Dict[str, Any]:
+        """Claim a single job by ID and execute it cleanly to checkpoint/completion."""
+        factory = self._get_factory()
+        async with factory() as db:
+            claimed = await self.claim_job_by_id(db, job_id)
+            if not claimed:
+                row = (
+                    await db.execute(
+                        select(RoadmapGenerationJob).where(
+                            RoadmapGenerationJob.id == job_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                if row is None:
+                    return {
+                        "job_id": job_id,
+                        "claimed": False,
+                        "status": "NOT_FOUND",
+                        "roadmap_id": None,
+                        "detail": "Generation job not found",
+                    }
+                status_val = (
+                    "ALREADY_RUNNING" if row.status == "RUNNING" else row.status
+                )
+                return {
+                    "job_id": job_id,
+                    "claimed": False,
+                    "status": status_val,
+                    "roadmap_id": row.roadmap_id,
+                    "detail": (
+                        f"Active lease held by {row.worker_id}"
+                        if row.status == "RUNNING"
+                        else f"Job in status {row.status}"
+                    ),
+                }
+
+        await self.execute_job(job_id, use_ai=use_ai)
+
+        async with factory() as read_db:
+            final_row = (
+                await read_db.execute(
+                    select(RoadmapGenerationJob)
+                    .where(RoadmapGenerationJob.id == job_id)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if final_row is None:
+                return {
+                    "job_id": job_id,
+                    "claimed": True,
+                    "status": "NOT_FOUND",
+                    "roadmap_id": None,
+                    "detail": None,
+                }
+            return {
+                "job_id": job_id,
+                "claimed": True,
+                "status": final_row.status,
+                "roadmap_id": final_row.roadmap_id,
+                "detail": final_row.error_code,
+            }
+
+    async def sweep_recovery(
+        self,
+        *,
+        limit: int = 10,
+        stale_waiting_seconds: float = 45.0,
+        use_ai: bool = True,
+    ) -> Dict[str, Any]:
+        """Bounded recovery sweep for WAITING_FOR_AI, expired RUNNING leases, and missed QUEUED jobs."""
+        factory = self._get_factory()
+        now = datetime.now(timezone.utc)
+        async with factory() as db:
+            recovered_waiting = await self.recover_stale_waiting_jobs(
+                db, stale_seconds=stale_waiting_seconds
+            )
+            failed_exhausted = await self.fail_exhausted_stale_jobs(db)
+            candidate_q = (
+                select(RoadmapGenerationJob.id)
                 .where(
-                    RoadmapGenerationJob.id == cand.id,
                     or_(
                         RoadmapGenerationJob.status == "QUEUED",
                         and_(
@@ -166,24 +421,25 @@ class RoadmapJobWorker:
                             RoadmapGenerationJob.lease_expires_at < now,
                         ),
                     ),
+                    RoadmapGenerationJob.attempt_count < RoadmapGenerationJob.max_attempts,
                 )
-                .values(
-                    status="RUNNING",
-                    worker_id=self.worker_id,
-                    lease_expires_at=lease_until,
-                    heartbeat_at=now,
-                    attempt_count=RoadmapGenerationJob.attempt_count + 1,
-                    updated_at=now,
-                )
-                .execution_options(synchronize_session=False)
+                .order_by(RoadmapGenerationJob.created_at.asc())
+                .limit(limit)
             )
-            res = await db.execute(claim_stmt)
-            await db.commit()
-            if (res.rowcount or 0) == 1:
-                logger.info("Worker %s claimed generation job %s", self.worker_id, cand.id)
-                return cand.id
+            candidate_ids = list((await db.execute(candidate_q)).scalars().all())
 
-        return None
+        triggered_ids: list[str] = []
+        for cand_id in candidate_ids:
+            res = await self.process_job_by_id(cand_id, use_ai=use_ai)
+            if res.get("claimed"):
+                triggered_ids.append(cand_id)
+
+        return {
+            "recovered_waiting": recovered_waiting,
+            "failed_exhausted": failed_exhausted,
+            "reclaimed_or_queued_triggered": len(triggered_ids),
+            "triggered_job_ids": triggered_ids,
+        }
 
     async def process_next_available_job(self, use_ai: bool = True) -> Optional[str]:
         factory = self._get_factory()
@@ -204,6 +460,8 @@ class RoadmapJobWorker:
             )
             job = job_res.scalar_one_or_none()
             if not job:
+                return
+            if job.status == "WAITING_FOR_AI":
                 return
             if job.status == "COMPLETED" and job.roadmap_id:
                 return
@@ -268,6 +526,18 @@ class RoadmapJobWorker:
                 return
 
             user_id = str(snapshot.get("user_id") or job.user_id)
+            try:
+                await ensure_roadmap_account_active(db, user_id)
+            except AuthException as auth_exc:
+                await self._mark_failed(
+                    db,
+                    job_id,
+                    auth_exc.code,
+                    auth_exc.auth_message,
+                    is_retryable=False,
+                )
+                return
+
             session_id = str(job.session_id)
             initial_checkpoint_data = dict(job.checkpoint_data or {})
             domain = str(snapshot.get("domain") or "Python")
@@ -290,6 +560,105 @@ class RoadmapJobWorker:
             if starting_level not in ("Beginner", "Intermediate", "Advanced", "All Levels"):
                 starting_level = "Beginner"
 
+            has_ai_result = bool(
+                initial_checkpoint_data.get("ai_candidate")
+                or initial_checkpoint_data.get("ai_result")
+                or initial_checkpoint_data.get("ai_error")
+            )
+            if (
+                use_ai
+                and not has_ai_result
+                and (
+                    settings.ai_service_internal_url
+                    or settings.roadmap_database_url
+                    or settings.service_domain
+                )
+            ):
+                scope = classify_objective_scope(domain, goal)
+                mastered_skills = [
+                    m["skill"]
+                    for m in (
+                        learner_context.get("verified_topic_mastery", [])
+                        + collected.get("assessment_demonstrated_skills", [])
+                    )
+                    if isinstance(m, dict)
+                    and m.get("skill")
+                    and float(m.get("confidence", 0.0)) >= 0.85
+                    and not m.get("is_outdated", False)
+                ] + list(collected.get("verified_mastery") or [])
+                weak_skills = [
+                    w["skill"]
+                    for w in learner_context.get("weak_or_revision_skills", [])
+                    if isinstance(w, dict) and w.get("skill")
+                ] + list(collected.get("skill_gaps") or [])
+
+                ai_req = AIGenerationRequest(
+                    requester_service="roadmap",
+                    requester_user_id=user_id,
+                    roadmap_job_id=job_id,
+                    capability_id="curriculum_full_compose",
+                    payload={
+                        "domain": domain,
+                        "goal": goal,
+                        "starting_level": starting_level,
+                        "weekly_hours": weekly_hours,
+                        "scope": scope,
+                        "learner_context": learner_context,
+                        "collected_profile": collected,
+                        "mastered_skills": mastered_skills,
+                        "weak_skills": weak_skills,
+                    },
+                )
+                try:
+                    accepted = await submit_internal_ai_generation(
+                        db,
+                        ai_req,
+                        idempotency_key=f"roadmap-job:{job_id}:v1",
+                    )
+                except AuthException as auth_exc:
+                    await self._mark_failed(
+                        db,
+                        job_id,
+                        auth_exc.code,
+                        auth_exc.auth_message,
+                        is_retryable=False,
+                    )
+                    return
+
+                if accepted is not None:
+                    now_wait = datetime.now(timezone.utc)
+                    cp_wait = dict(initial_checkpoint_data)
+                    cp_wait["ai_generation_id"] = accepted.generation_id
+                    cp_wait["ai_status"] = accepted.status.value
+                    cp_wait["waiting_since"] = now_wait.isoformat()
+                    wait_stmt = (
+                        update(RoadmapGenerationJob)
+                        .where(
+                            RoadmapGenerationJob.id == job_id,
+                            RoadmapGenerationJob.worker_id == self.worker_id,
+                            RoadmapGenerationJob.status == "RUNNING",
+                        )
+                        .values(
+                            status="WAITING_FOR_AI",
+                            stage="WAITING_FOR_AI",
+                            stage_label="Generating curriculum with AI service...",
+                            progress_pct=max(int(job.progress_pct or 0), 30),
+                            checkpoint_stage="WAITING_FOR_AI",
+                            checkpoint_data=cp_wait,
+                            worker_id=None,
+                            lease_expires_at=None,
+                            updated_at=now_wait,
+                        )
+                        .execution_options(synchronize_session=False)
+                    )
+                    await db.execute(wait_stmt)
+                    await db.commit()
+                    return
+
+            effective_use_ai = bool(
+                use_ai and not initial_checkpoint_data.get("ai_error")
+            )
+
             async def _checkpoint_cb(stage: str, cp_data: Dict[str, Any], pct: int, label: str) -> None:
                 await self._update_checkpoint(
                     db=db,
@@ -311,7 +680,7 @@ class RoadmapJobWorker:
                         "session_id": session_id,
                         "domain": domain,
                         "goal": goal,
-                        "use_ai": use_ai,
+                        "use_ai": effective_use_ai,
                     },
                     metadata=build_trace_metadata(
                         user_id=user_id,
@@ -334,7 +703,7 @@ class RoadmapJobWorker:
                             "learner_context": learner_context,
                             "collected_profile": collected,
                             "checkpoint_data": dict(initial_checkpoint_data),
-                            "use_ai": use_ai,
+                            "use_ai": effective_use_ai,
                         },
                         config=build_graph_config(
                             {
@@ -663,8 +1032,11 @@ class RoadmapJobWorker:
             logger.warning("Worker %s skipped _mark_failed on job %s: lease no longer owned", self.worker_id, job_id)
 
 
-# Global worker singleton used by FastAPI lifespan and API notification
+# Global worker singleton used by monolith FastAPI lifespan and worker status checks
 roadmap_job_worker = RoadmapJobWorker()
+register_roadmap_worker_status_provider(
+    lambda: roadmap_job_worker._task is not None and not roadmap_job_worker._task.done()
+)
 
 
 async def _main_cli() -> None:

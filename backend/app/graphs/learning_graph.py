@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Mapping
 from typing import Any, Optional
@@ -8,16 +9,14 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, StateGraph
 
-from app.graphs.state import (
-    LearningGraphState,
+from app.core.graph_config import (
     build_graph_config,
     get_graph_configurable,
     resolve_recursion_limit,
 )
+from app.graphs.learning_state import LearningGraphState
 from app.observability.redaction import redact_secrets
 from app.services.curriculum_composer import CurriculumComposer, normalize_curriculum_domain
-from app.services.learner_context_assembler import LearnerContextAssembler
-from app.services.openrouter_service import openrouter_service
 from app.services.roadmap_graph_validator import RoadmapGraphValidator
 from app.services.curriculum_coverage_evaluator import classify_objective_scope
 
@@ -26,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 def _resolve_composer(config: Optional[RunnableConfig]) -> CurriculumComposer:
     cfg = get_graph_configurable(config)
-    return cfg.get("composer") or CurriculumComposer(resource_service=cfg.get("resource_service"))
+    return cfg.get("composer") or CurriculumComposer()
 
 
 def _resolve_learner_context(
@@ -64,9 +63,9 @@ async def assemble_context_node(
 ) -> dict[str, Any]:
     cfg = get_graph_configurable(config)
     learner_context = state.get("learner_context")
-    if learner_context is None and cfg.get("db") is not None and cfg.get("user_id"):
-        learner_context = await LearnerContextAssembler(cfg["db"]).assemble_context(
-            user_id=cfg["user_id"],
+    if learner_context is None and callable(cfg.get("learner_context_loader")):
+        learner_context = await cfg["learner_context_loader"](
+            user_id=cfg.get("user_id"),
             target_domain=state.get("domain") or "Python",
         )
     assembled_state = {**state, "learner_context": learner_context or {}}
@@ -85,10 +84,12 @@ async def compose_roadmap_node(
 ) -> dict[str, Any]:
     cfg = get_graph_configurable(config)
     composer = _resolve_composer(config)
-    if not state.get("use_ai", True) or not openrouter_service.is_configured:
+    if not state.get("use_ai", True):
         return {"roadmap_struct": None, "ai_failed": False}
 
-    checkpoint_data = state.get("checkpoint_data") or {}
+    checkpoint_data = dict(state.get("checkpoint_data") or {})
+    if isinstance(cfg.get("precomputed_ai_candidate"), dict) and "ai_candidate" not in checkpoint_data:
+        checkpoint_data["ai_candidate"] = dict(cfg["precomputed_ai_candidate"])
     on_checkpoint = cfg.get("on_checkpoint")
     norm_domain = normalize_curriculum_domain(state.get("domain") or "Python")
     try:
@@ -117,16 +118,41 @@ async def validate_roadmap_node(
     config: Optional[RunnableConfig] = None,
 ) -> dict[str, Any]:
     cfg = get_graph_configurable(config)
+    composer = _resolve_composer(config)
     validator = cfg.get("validator") or RoadmapGraphValidator()
     roadmap = state.get("roadmap_struct") or {}
-    verdict = validator.evaluate_publishability(roadmap)
+    collected_profile = state.get("collected_profile") or {}
+    edu_ctx = collected_profile.get("education_context") or {}
+    edu_mode = (
+        edu_ctx.get("app_mode")
+        or edu_ctx.get("education_mode")
+        or collected_profile.get("app_mode")
+        or collected_profile.get("education_mode")
+        or (state.get("learner_context") or {}).get("education_mode")
+        or "general"
+    ).lower()
+    is_student_mode = edu_mode in ("student", "school")
+    sig_params = inspect.signature(validator.evaluate_publishability).parameters
+    if "enforce_coverage_gate" in sig_params:
+        verdict = validator.evaluate_publishability(
+            roadmap,
+            enforce_coverage_gate=not is_student_mode,
+        )
+    else:
+        verdict = validator.evaluate_publishability(roadmap)
     if verdict.get("publishable"):
         roadmap["validationMetadata"] = verdict.get("metadata") or {}
+    repair_available = state.get("ai_repair_available")
+    if repair_available is None and hasattr(composer, "is_ai_repair_available"):
+        repair_available = bool(composer.is_ai_repair_available())
+    elif repair_available is None:
+        repair_available = True
     return {
         "roadmap_struct": roadmap,
         "publishable": bool(verdict.get("publishable")),
         "validation_metadata": verdict.get("metadata") or {},
         "validation_errors": list(verdict.get("errors") or []),
+        "ai_repair_available": bool(repair_available),
     }
 
 
@@ -226,7 +252,7 @@ def decide_publish_or_repair(state: LearningGraphState) -> str:
     max_attempts = int(max_attempts_value if max_attempts_value is not None else 2)
     if (
         state.get("use_ai", True)
-        and openrouter_service.is_configured
+        and state.get("ai_repair_available", False)
         and int(state.get("repair_attempts") or 0) < max_attempts
     ):
         return "repair"
