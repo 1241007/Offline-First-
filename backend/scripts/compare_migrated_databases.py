@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -68,13 +69,20 @@ async def _table_count(engine, table: str) -> int:
         return int(res.scalar() or 0)
 
 
-async def compare_databases(source_url: str, domain_urls: Dict[str, str]) -> Dict[str, Any]:
-    norm_src = _normalize_url(source_url)
-    src_engine = create_async_engine(
-        norm_src,
-        pool_pre_ping=True,
-        connect_args={"statement_cache_size": 0} if "postgresql" in norm_src else {},
-    )
+async def compare_databases(
+    source_url: Optional[str],
+    domain_urls: Dict[str, str],
+    *,
+    baseline_counts: Optional[Dict[str, int]] = None,
+) -> Dict[str, Any]:
+    src_engine = None
+    if source_url:
+        norm_src = _normalize_url(source_url)
+        src_engine = create_async_engine(
+            norm_src,
+            pool_pre_ping=True,
+            connect_args={"statement_cache_size": 0} if "postgresql" in norm_src else {},
+        )
     dst_engines = {}
     for domain, url in domain_urls.items():
         norm_dst = _normalize_url(url)
@@ -91,8 +99,16 @@ async def compare_databases(source_url: str, domain_urls: Dict[str, str]) -> Dic
             dst_eng = dst_engines[domain]
             for tbl in tables:
                 try:
-                    src_cnt = await _table_count(src_engine, tbl)
                     dst_cnt = await _table_count(dst_eng, tbl)
+                    if src_engine is not None:
+                        src_cnt = await _table_count(src_engine, tbl)
+                    elif baseline_counts is not None:
+                        if tbl == "learner_context_projections":
+                            src_cnt = int(baseline_counts.get("user_profiles", 0))
+                        else:
+                            src_cnt = int(baseline_counts.get(tbl, 0))
+                    else:
+                        raise RuntimeError("Neither source_url nor baseline_counts provided")
                     match = src_cnt == dst_cnt
                     dom_report[tbl] = {
                         "source_count": src_cnt,
@@ -106,7 +122,8 @@ async def compare_databases(source_url: str, domain_urls: Dict[str, str]) -> Dic
                     report["all_match"] = False
             report["domains"][domain] = dom_report
     finally:
-        await src_engine.dispose()
+        if src_engine is not None:
+            await src_engine.dispose()
         for eng in dst_engines.values():
             await eng.dispose()
 
@@ -114,10 +131,33 @@ async def compare_databases(source_url: str, domain_urls: Dict[str, str]) -> Dic
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Compare migrated domain database row counts against monolith source or verified baseline export."
+    )
+    parser.add_argument(
+        "--baseline-json",
+        default=os.environ.get("SOURCE_BASELINE_JSON"),
+        help="Optional path to verified export JSON containing baseline counts (e.g. when legacy DB is paused).",
+    )
+    args = parser.parse_args()
+
     src_url = os.environ.get("SOURCE_DATABASE_URL") or os.environ.get("DATABASE_URL")
-    if not src_url:
-        print("SOURCE_DATABASE_URL or DATABASE_URL is required.", file=sys.stderr)
+    baseline_counts: Optional[Dict[str, int]] = None
+    if args.baseline_json:
+        baseline_payload = json.loads(Path(args.baseline_json).read_text(encoding="utf-8"))
+        baseline_counts = {
+            k: int(v) for k, v in (baseline_payload.get("counts") or {}).items()
+        }
+        if not baseline_counts and "tables" in baseline_payload:
+            baseline_counts = {
+                k: len(v) for k, v in baseline_payload["tables"].items()
+            }
+        # Baseline covers migrated data tables; fresh domain outbox/inbox start at 0
+        src_url = None
+    elif not src_url:
+        print("SOURCE_DATABASE_URL, DATABASE_URL, or --baseline-json is required.", file=sys.stderr)
         sys.exit(2)
+
     domain_urls = {
         "auth": os.environ.get(
             "AUTH_DATABASE_URL",
@@ -136,7 +176,9 @@ def main() -> None:
             "postgresql+asyncpg://edunova_roadmap_runtime:edunova_roadmap_runtime_dev@localhost:5436/edunova_roadmap",
         ),
     }
-    report = asyncio.run(compare_databases(src_url, domain_urls))
+    report = asyncio.run(
+        compare_databases(src_url, domain_urls, baseline_counts=baseline_counts)
+    )
     print(json.dumps(report, indent=2))
     if not report["all_match"]:
         sys.exit(1)

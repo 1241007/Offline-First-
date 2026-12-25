@@ -21,7 +21,7 @@ BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.database import build_async_engine
 from app.services.ai_event_consumer import upsert_learner_context_projection
 
@@ -110,8 +110,8 @@ async def _run_cli(args: argparse.Namespace) -> Dict[str, Any]:
             or settings.get_domain_database_url("ai", direct=True)
         )
 
-    learning_engine = build_async_engine(learning_url)
-    ai_engine = build_async_engine(ai_url)
+    learning_engine = build_async_engine(Settings._normalize_async_database_url(learning_url))
+    ai_engine = build_async_engine(Settings._normalize_async_database_url(ai_url))
     try:
         learning_factory = async_sessionmaker(learning_engine, expire_on_commit=False)
         ai_factory = async_sessionmaker(ai_engine, expire_on_commit=False)
