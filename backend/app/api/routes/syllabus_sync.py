@@ -9,15 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import get_current_user_id, get_db
+from app.core.database import get_ai_db
+from app.core.deps import get_current_user_id
 from app.core.curriculum_manifest import curriculum_manifest_registry, canonical_subject_name
+from app.core.outbox import register_domain_event_handler
+from app.services.ai_event_consumer import handle_ai_event
+from app.services.learner_context_resolver import LearnerContextResolver
 from app.services.local_e5_service import (
     DEFAULT_MODEL_NAME,
     EMBEDDING_DIM,
     EMBEDDING_PIPELINE_FINGERPRINT,
     MODEL_VERSION,
 )
-from app.repositories.profile_repository import ProfileRepository
 from app.schemas.syllabus_sync import (
     SyllabusChunkDTO,
     SyllabusChunksResponse,
@@ -29,6 +32,16 @@ from app.schemas.syllabus_sync import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/syllabus", tags=["Syllabus Sync"])
+
+# Register AI domain inbox handler whenever syllabus routes are mounted.
+register_domain_event_handler("ai", handle_ai_event)
+
+
+def _normalize_grade(grade: Optional[str]) -> str:
+    if not grade:
+        return ""
+    digits = "".join(c for c in grade if c.isdigit())
+    return digits if digits else grade.lower().strip()
 
 
 def format_pack_id(board: str, class_grade: str, subject: str) -> str:
@@ -54,15 +67,14 @@ def parse_vector_string(val: Any) -> Optional[List[float]]:
 @router.get("/packs", response_model=SyllabusPackListResponse)
 async def list_available_packs(
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ) -> SyllabusPackListResponse:
     """
-    Lists available syllabus curriculum packs stored in the Supabase knowledge base.
+    Lists available syllabus curriculum packs stored in the AI knowledge base.
     Restricted strictly to authorized educational curriculum documents (cbseacademic.nic.in).
     Copyrighted NCERT textbooks remain gated and are excluded from downloadable packs.
     """
-    profile_repo = ProfileRepository(db)
-    profile = await profile_repo.get_by_user_id(user_id)
+    context = await LearnerContextResolver(db).resolve_curriculum_context(user_id)
 
     # Join syllabus_documents to ensure only authorized curriculum documents are packaged
     sql = """
@@ -139,34 +151,30 @@ async def list_available_packs(
             )
     packs = list(packs_map.values())
 
-    # Enforce trusted curriculum profile gating
-    if profile and profile.education_mode == "school":
-        # Missing profile metadata in school mode never broadens query across unrelated curricula
-        if not profile.board or not profile.class_grade:
+    # Enforce fail-closed trusted learner context projection gating
+    if context.education_mode == "school":
+        # Missing metadata in school mode never broadens query across unrelated curricula
+        if not context.board or not context.class_grade:
             return SyllabusPackListResponse(packs=[], total_count=0)
 
-        def norm_grade(g: Optional[str]) -> str:
-            if not g:
-                return ""
-            digits = "".join([c for c in g if c.isdigit()])
-            return digits if digits else g.lower().strip()
-
+        target_grade = _normalize_grade(context.class_grade)
         # Strictly restrict to student's enrolled board and class grade
         filtered_packs = [
-            p for p in packs
-            if p.board.lower() == profile.board.lower()
-            and norm_grade(p.class_grade) == norm_grade(profile.class_grade)
+            p
+            for p in packs
+            if p.board.lower() == context.board.lower()
+            and _normalize_grade(p.class_grade) == target_grade
         ]
         packs = filtered_packs
-    elif profile:
-        # General mode or unconstrained profile: prioritize matching packs
+    else:
+        # Verified general-mode learner projection: prioritize matching packs
         def pack_priority(p: SyllabusPackSummary) -> int:
             score = 0
-            if profile.board and p.board.lower() == profile.board.lower():
+            if context.board and p.board.lower() == context.board.lower():
                 score += 4
-            if profile.class_grade and p.class_grade.lower() == profile.class_grade.lower():
+            if context.class_grade and p.class_grade.lower() == context.class_grade.lower():
                 score += 2
-            if profile.subject and p.subject.lower() in profile.subject.lower():
+            if context.subject and p.subject.lower() in context.subject.lower():
                 score += 1
             return -score
 
@@ -176,35 +184,35 @@ async def list_available_packs(
 
 
 def verify_pack_authorization(
-    profile: Optional[Any],
+    context: Optional[Any],
     board: str,
     class_grade: str,
     subject: str,
     pack_id: str,
 ) -> None:
-    """Verifies that the requested pack is authorized for the student's profile."""
-    if not profile or getattr(profile, "education_mode", None) != "school":
+    """Fail-closed check verifying the requested pack is authorized for the learner context."""
+    if not context or getattr(context, "account_status", "active") != "active":
+        raise HTTPException(
+            status_code=403,
+            detail="Access forbidden: Learner curriculum context unavailable or inactive.",
+        )
+
+    if getattr(context, "education_mode", None) != "school":
         return
 
-    # In school mode, missing profile curriculum metadata prevents access
-    p_board = getattr(profile, "board", None)
-    p_class = getattr(profile, "class_grade", None)
-    if not p_board or not p_class:
+    # In school mode, missing curriculum metadata prevents access
+    c_board = getattr(context, "board", None)
+    c_class = getattr(context, "class_grade", None)
+    if not c_board or not c_class:
         raise HTTPException(
             status_code=403,
             detail="Access forbidden: Curriculum profile metadata incomplete.",
         )
 
-    def norm_grade(g: Optional[str]) -> str:
-        if not g:
-            return ""
-        digits = "".join([c for c in g if c.isdigit()])
-        return digits if digits else g.lower().strip()
-
-    if board.lower() != p_board.lower() or norm_grade(class_grade) != norm_grade(p_class):
+    if board.lower() != c_board.lower() or _normalize_grade(class_grade) != _normalize_grade(c_class):
         raise HTTPException(
             status_code=403,
-            detail=f"Access forbidden: Pack '{pack_id}' is outside your authorized curriculum profile ({p_board} Class {p_class}).",
+            detail=f"Access forbidden: Pack '{pack_id}' is outside your authorized curriculum profile ({c_board} Class {c_class}).",
         )
 
 
@@ -212,12 +220,13 @@ def verify_pack_authorization(
 async def get_pack_manifest(
     pack_id: str,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ) -> SyllabusManifestResponse:
     """
     Returns the pack manifest including chunk count, model version, embedding configuration,
     and cryptographic pack content hash for client integrity validation.
     """
+    context = await LearnerContextResolver(db).resolve_curriculum_context(user_id)
     sql = """
         SELECT sc.board, sc.class_grade, sc.subject, sc.language, sc.corpus_version,
                sc.embedding_model, sc.embedding_version,
@@ -260,10 +269,8 @@ async def get_pack_manifest(
     total_chunk_count = sum(r.chunk_count for r in matched_rows)
     latest_update = max((r.last_updated for r in matched_rows if r.last_updated), default=matched_row.last_updated)
 
-    # Enforce trusted curriculum profile authorization
-    profile_repo = ProfileRepository(db)
-    profile = await profile_repo.get_by_user_id(user_id)
-    verify_pack_authorization(profile, matched_row.board, matched_row.class_grade, matched_row.subject, pack_id)
+    # Enforce fail-closed curriculum context authorization
+    verify_pack_authorization(context, matched_row.board, matched_row.class_grade, matched_row.subject, pack_id)
 
     # Compute deterministic SHA-256 content hash across all authorized chunks in pack
     hash_sql = """
@@ -321,12 +328,13 @@ async def get_pack_chunks(
     cursor: Optional[str] = Query(None, description="Cursor for pagination (chunk id)"),
     limit: int = Query(200, ge=1, le=1000, description="Max chunks to return per page"),
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ) -> SyllabusChunksResponse:
     """
     Paginated retrieval of authorized syllabus chunks including precomputed 384-dimensional
     embeddings for on-device vector search.
     """
+    context = await LearnerContextResolver(db).resolve_curriculum_context(user_id)
     # Find matching curriculum parameters
     manifest_sql = """
         SELECT sc.board, sc.class_grade, sc.subject, sc.corpus_version, sc.embedding_model, sc.embedding_version,
@@ -368,10 +376,8 @@ async def get_pack_chunks(
     total_chunks = sum(r.total for r in matched_rows)
     authorized_subjects = list(dict.fromkeys(r.subject for r in matched_rows))
 
-    # Enforce trusted curriculum profile authorization
-    profile_repo = ProfileRepository(db)
-    profile = await profile_repo.get_by_user_id(user_id)
-    verify_pack_authorization(profile, matched.board, matched.class_grade, matched.subject, pack_id)
+    # Enforce fail-closed curriculum context authorization
+    verify_pack_authorization(context, matched.board, matched.class_grade, matched.subject, pack_id)
 
     # Query chunks with cursor pagination, filtering authorized documents before slicing limit
     subject_placeholders = ", ".join(f":subj_{idx}" for idx in range(len(authorized_subjects)))

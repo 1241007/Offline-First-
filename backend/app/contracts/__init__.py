@@ -14,6 +14,7 @@ from .events import (
     LearnerProfileUpdatedPayload,
     LearningProgressUpdatedPayload,
     RoadmapGenerationCompletedPayload,
+    normalize_iso_language,
 )
 from .internal_ai import (
     AIGenerationAcceptedResponse,
@@ -56,6 +57,7 @@ __all__ = [
     "AIGenerationCompletedPayload",
     "AIGenerationFailedPayload",
     "RoadmapGenerationCompletedPayload",
+    "normalize_iso_language",
     "ProfileProvisioningPendingResponse",
     "LearnerCurriculumContextResponse",
     "LearnerContextResponse",

@@ -4,6 +4,7 @@ from typing import Optional, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.memory_repository import MemoryRepository
 from app.models.memory import UserMemory
+from app.services.learner_context_resolver import LearnerContextResolver
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,7 @@ _EXTRACTION_RULES = [
 class MemoryService:
     def __init__(self, db: AsyncSession):
         self.repo = MemoryRepository(db)
+        self.context_resolver = LearnerContextResolver(db)
 
     async def extract_and_save_memories(
         self,
@@ -99,6 +101,7 @@ class MemoryService:
         return "\n".join(lines)
 
     async def list_user_memories(self, user_id: str) -> List[UserMemory]:
+        await self.context_resolver.ensure_account_active(user_id)
         return await self.repo.list_memories(user_id=user_id, active_only=False)
 
     async def create_user_memory(
@@ -110,6 +113,7 @@ class MemoryService:
         confidence: float = 1.0,
         source_conversation_id: Optional[str] = None,
     ) -> UserMemory:
+        await self.context_resolver.ensure_account_active(user_id)
         return await self.repo.create_memory(
             user_id=user_id,
             category=category,
@@ -128,6 +132,7 @@ class MemoryService:
         confidence: Optional[float] = None,
         active: Optional[bool] = None,
     ) -> Optional[UserMemory]:
+        await self.context_resolver.ensure_account_active(user_id)
         return await self.repo.update_memory(
             memory_id=memory_id,
             user_id=user_id,
@@ -138,7 +143,9 @@ class MemoryService:
         )
 
     async def delete_user_memory(self, memory_id: str, user_id: str) -> bool:
+        await self.context_resolver.ensure_account_active(user_id)
         return await self.repo.delete_memory(memory_id=memory_id, user_id=user_id)
 
     async def clear_all_user_memories(self, user_id: str) -> int:
+        await self.context_resolver.ensure_account_active(user_id)
         return await self.repo.clear_all_memories(user_id=user_id)

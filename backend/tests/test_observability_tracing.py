@@ -29,8 +29,8 @@ from app.core.deps import get_current_user_id
 from app.main import app
 from app.middleware.correlation import correlation_id_var
 from app.models.conversation import Conversation
+from app.models.learner_context_projection import LearnerContextProjection
 from app.models.message import Message
-from app.models.profile import UserProfile
 from app.observability import langsmith_config
 from app.observability.langsmith_config import (
     configure_langsmith,
@@ -574,6 +574,19 @@ async def test_single_root_trace_and_hierarchical_tree_stream_rag_and_missing(
 ) -> None:
     _patch_local_e5(monkeypatch)
     monkeypatch.setattr(openrouter_service, "_api_key", "sk-or-v1-test-stream-rag")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
 
     with recording_langsmith_server() as ls_server:
         _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=True)
@@ -800,20 +813,19 @@ async def test_single_root_trace_chat_send_message_and_retrieve_endpoint(
         assert len(persistence) == 1 and persistence[0]["parent_run_id"] == send_root["id"]
         assert len(title_gen) == 1 and title_gen[0]["parent_run_id"] == persistence[0]["id"]
 
-        # Part B: POST /api/v1/retrieve with real SQLite UserProfile lookup
+        # Part B: POST /api/v1/retrieve with real SQLite LearnerContextProjection lookup
         ls_server.clear()
-        profile = UserProfile(
+        profile = LearnerContextProjection(
             user_id="test-user-id",
-            full_name="Test Learner",
-            email="test-retrieve@edunova.local",
-            level="Class 10",
+            context_version=2,
             education_mode="school",
             board="CBSE",
             class_grade="10",
             subject="Science",
             preferred_language="en",
+            account_status="active",
         )
-        db_session.add(profile)
+        await db_session.merge(profile)
         await db_session.commit()
 
         try:
@@ -837,7 +849,18 @@ async def test_single_root_trace_chat_send_message_and_retrieve_endpoint(
             assert ret_body["evidence_outcome"] == "SUFFICIENT"
             assert len(ret_body["chunks"]) == 1
         finally:
-            await db_session.delete(profile)
+            await db_session.merge(
+                LearnerContextProjection(
+                    user_id="test-user-id",
+                    context_version=3,
+                    education_mode="general",
+                    board=None,
+                    class_grade=None,
+                    subject=None,
+                    preferred_language="en",
+                    account_status="active",
+                )
+            )
             await db_session.commit()
 
         flush_langsmith(timeout_seconds=3.0)
@@ -1001,6 +1024,19 @@ async def test_sse_trace_lifecycle_normal_upstream_error_disconnect_and_early_ro
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(openrouter_service, "_api_key", "sk-or-v1-test-lifecycle")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
 
     with recording_langsmith_server() as ls_server:
         _configure_recording_langsmith(monkeypatch, ls_server.endpoint, capture_content=True)
@@ -1276,7 +1312,9 @@ async def test_concurrent_isolation_across_parallel_http_streams(
     conv_ids: list[str] = []
     async with conc_factory() as seed_session:
         for idx in range(num_requests):
-            conv = Conversation(user_id=f"conc-user-{idx}", title="New Conversation")
+            uid = f"conc-user-{idx}"
+            seed_session.add(LearnerContextProjection(user_id=uid, education_mode="general", account_status="active"))
+            conv = Conversation(user_id=uid, title="New Conversation")
             seed_session.add(conv)
             await seed_session.flush()
             conv_ids.append(conv.id)
@@ -1383,6 +1421,19 @@ async def test_privacy_redaction_capture_content_false_and_single_rate_sampling(
 ) -> None:
     _patch_local_e5(monkeypatch)
     monkeypatch.setattr(openrouter_service, "_api_key", "sk-or-v1-test-privacy")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
 
     prompt_canary = "SECRET_PROMPT_CANARY_8192"
     chunk_canary = "SECRET_CHUNK_CANARY_5512"
@@ -1608,6 +1659,18 @@ async def test_fail_open_resilience_when_langsmith_errors_or_disabled(
     db_session: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     conv = Conversation(user_id="test-user-id", title="New Conversation")
     db_session.add(conv)
     await db_session.commit()
@@ -1658,6 +1721,18 @@ async def test_chat_service_sync_and_sse_fail_open_403_unreachable_timeout_and_d
     from app.services.chat_service import ChatService
     from app.services.openrouter_service import openrouter_service
 
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     conv = Conversation(user_id="test-user-id", title="New Conversation")
     db_session.add(conv)
     await db_session.commit()

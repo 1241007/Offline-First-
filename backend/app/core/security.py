@@ -87,6 +87,11 @@ def _resolve_signing_material(
         return private_key, public_key, inferred_alg, kid
 
     private_key = _get_or_create_dev_private_key(alg, kid)
+    if settings.environment != "development":
+        raise RuntimeError(
+            f"JWT_PRIVATE_KEY_PEM must be configured for {alg} signing in "
+            f"non-development environment ({settings.environment!r})"
+        )
     return private_key, private_key.public_key(), alg, kid
 
 
@@ -108,7 +113,9 @@ def _collect_verification_entries() -> List[Tuple[str, str, Any, Dict[str, Any]]
         alg = _infer_key_alg(pub_key, signing_alg if signing_alg in SUPPORTED_ASYMMETRIC_ALGS else None)
         entries.append((active_kid, alg, pub_key, _public_key_to_jwk(pub_key, active_kid, alg)))
         seen_kids.add(active_kid)
-    elif signing_alg in SUPPORTED_ASYMMETRIC_ALGS:
+    elif signing_alg in SUPPORTED_ASYMMETRIC_ALGS and (
+        settings.environment == "development" or bool(_normalize_pem(settings.jwt_private_key_pem))
+    ):
         _, pub_key, alg, kid = _resolve_signing_material()
         entries.append((kid, alg, pub_key, _public_key_to_jwk(pub_key, kid, alg)))
         seen_kids.add(kid)
@@ -145,6 +152,33 @@ def _collect_verification_entries() -> List[Tuple[str, str, Any, Dict[str, Any]]
                 seen_kids.add(item_kid)
 
     return entries
+
+
+def validate_jwt_configuration(*, require_signing_key: bool = True) -> None:
+    """Fail closed at startup if non-development deployments lack explicit JWT/JWKS keys."""
+    if settings.environment == "development":
+        return
+
+    alg = (settings.jwt_signing_algorithm or "RS256").strip().upper()
+    if alg == "HS256":
+        return
+    if alg not in SUPPORTED_ASYMMETRIC_ALGS:
+        raise RuntimeError(f"Unsupported jwt_signing_algorithm: {alg!r}")
+
+    priv_pem = _normalize_pem(settings.jwt_private_key_pem)
+    if require_signing_key:
+        if not priv_pem:
+            raise RuntimeError(
+                f"JWT_PRIVATE_KEY_PEM must be set in {settings.environment!r} environment"
+            )
+        serialization.load_pem_private_key(priv_pem.encode("utf-8"), password=None)
+        return
+
+    has_jwks = bool(settings.jwt_jwks_url and settings.jwt_jwks_url.strip())
+    if not has_jwks and not _collect_verification_entries():
+        raise RuntimeError(
+            f"Explicit public keys or JWT_JWKS_URL must be configured in {settings.environment!r} environment"
+        )
 
 
 def get_jwks_document() -> Dict[str, Any]:

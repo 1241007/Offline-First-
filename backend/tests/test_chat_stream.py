@@ -1,9 +1,23 @@
 import pytest
 from httpx import AsyncClient
 from unittest.mock import patch
+from app.models.learner_context_projection import LearnerContextProjection
 
 @pytest.mark.asyncio
-async def test_stream_message_sse(client: AsyncClient):
+async def test_stream_message_sse(client: AsyncClient, db_session):
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
     # 1. Create a conversation
     create_resp = await client.post("/api/v1/chat/conversations")
     assert create_resp.status_code == 201
@@ -52,8 +66,21 @@ async def test_stream_message_sse(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_stream_message_interrupted_persists_partial(client: AsyncClient):
+async def test_stream_message_interrupted_persists_partial(client: AsyncClient, db_session):
     """Verifies Stop Generation saves partial output."""
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
     create_resp = await client.post("/api/v1/chat/conversations")
     assert create_resp.status_code == 201
     conv_id = create_resp.json()["id"]

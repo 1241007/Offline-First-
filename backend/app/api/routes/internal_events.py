@@ -1,7 +1,6 @@
 """Service-authenticated internal domain event delivery and outbox sweep endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.contracts.outbox import (
     EVENT_TARGET_DOMAINS,
@@ -10,12 +9,14 @@ from app.contracts.outbox import (
     OutboxSweepRequest,
     OutboxSweepResponse,
 )
-from app.core.database import get_db
+from app.core.database import get_db, open_domain_or_override_session
 from app.core.deps import require_internal_service_auth
 from app.core.outbox import (
     get_registered_domain_handlers,
     sweep_pending_outbox_events,
 )
+
+SUPPORTED_DOMAINS = ("auth", "learning", "ai", "roadmap")
 
 router = APIRouter(
     prefix="/internal/v1",
@@ -27,9 +28,9 @@ router = APIRouter(
 @router.post("/events/deliver", response_model=EventDeliveryResponse)
 async def deliver_internal_event(
     payload: EventDeliveryRequest,
-    db: AsyncSession = Depends(get_db),
+    request: Request,
 ):
-    """Deliver a committed domain event to this service's inbox consumer(s)."""
+    """Deliver a committed domain event to this service's domain DB & inbox consumer(s)."""
     envelope = payload.envelope or {}
     event_id = str(envelope.get("event_id") or "")
     event_type = str(envelope.get("event_type") or "")
@@ -40,7 +41,7 @@ async def deliver_internal_event(
         )
 
     handlers = get_registered_domain_handlers()
-    target_domain = payload.target_domain
+    target_domain = (payload.target_domain or "").strip().lower() or None
     if not target_domain:
         candidates = EVENT_TARGET_DOMAINS.get(event_type, ())
         for dom in candidates:
@@ -53,7 +54,9 @@ async def deliver_internal_event(
             detail=f"No local consumer registered for domain={target_domain!r} event_type={event_type!r}",
         )
 
-    processed = await handlers[target_domain](db, envelope)
+    async with open_domain_or_override_session(request, target_domain) as target_db:
+        processed = await handlers[target_domain](target_db, envelope)
+
     return EventDeliveryResponse(
         event_id=event_id,
         event_type=event_type,
@@ -66,13 +69,23 @@ async def deliver_internal_event(
 
 @router.post("/outbox/sweep", response_model=OutboxSweepResponse)
 async def sweep_internal_outbox(
+    request: Request,
     payload: OutboxSweepRequest = OutboxSweepRequest(),
-    db: AsyncSession = Depends(get_db),
 ):
-    """Bounded recovery sweep for pending outbox rows (15-60m Cloud Scheduler trigger)."""
-    return await sweep_pending_outbox_events(
-        db,
-        domain=payload.domain,
-        limit=payload.limit,
-        monolith_db=db,
-    )
+    """Bounded recovery sweep for pending outbox rows scoped to `payload.domain`."""
+    domain = (payload.domain or "").strip().lower()
+    if domain not in SUPPORTED_DOMAINS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported domain {payload.domain!r}; expected one of {SUPPORTED_DOMAINS}",
+        )
+
+    overrides = getattr(request.app, "dependency_overrides", {}) or {}
+    is_monolith_override = overrides.get(get_db) is not None
+    async with open_domain_or_override_session(request, domain) as domain_db:
+        return await sweep_pending_outbox_events(
+            domain_db,
+            domain=domain,
+            limit=payload.limit,
+            monolith_db=domain_db if is_monolith_override else None,
+        )

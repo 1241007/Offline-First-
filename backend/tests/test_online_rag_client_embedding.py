@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.core.query_normalizer import normalize_query
 from app.models.chat_generation_request import ChatGenerationRequest
 from app.models.conversation import Conversation
+from app.models.learner_context_projection import LearnerContextProjection
 from app.models.message import Message
 from app.observability.langsmith_config import configure_langsmith, flush_langsmith, reset_langsmith_state
 from app.schemas.chat import StreamMessageRequest
@@ -279,6 +280,18 @@ async def test_langsmith_zero_vector_and_embedding_query_leakage(
     monkeypatch: pytest.MonkeyPatch,
 ):
     conv = Conversation(id=str(uuid.uuid4()), user_id="ls-user", title="New Conversation")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="ls-user",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     db_session.add(conv)
     await db_session.commit()
 
@@ -323,6 +336,18 @@ async def test_long_client_message_id_and_409_fingerprint_mismatch(
     monkeypatch: pytest.MonkeyPatch,
 ):
     conv = Conversation(id=str(uuid.uuid4()), user_id="test-user-id", title="New Conversation")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     db_session.add(conv)
     await db_session.commit()
 
@@ -413,6 +438,18 @@ async def test_concurrent_duplicate_idempotency_and_completed_replay(
     monkeypatch: pytest.MonkeyPatch,
 ):
     conv = Conversation(id=str(uuid.uuid4()), user_id="test-user-id", title="New Conversation")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     db_session.add(conv)
     await db_session.commit()
 
@@ -469,6 +506,18 @@ async def test_concurrent_duplicate_idempotency_and_completed_replay(
 @pytest.mark.asyncio
 async def test_stale_attempt_fencing_and_reset_sse_event(db_session):
     conv = Conversation(id=str(uuid.uuid4()), user_id="fence-user", title="New Conversation")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="fence-user",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     db_session.add(conv)
     await db_session.commit()
 
@@ -559,6 +608,18 @@ async def test_cross_instance_stop_and_cancellation_aware_reclaim(
     monkeypatch: pytest.MonkeyPatch,
 ):
     conv = Conversation(id=str(uuid.uuid4()), user_id="test-user-id", title="New Conversation")
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     db_session.add(conv)
     await db_session.commit()
 

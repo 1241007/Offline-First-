@@ -10,6 +10,7 @@ from .profile import UserProfile
 from .user import User, RefreshToken, PasswordResetToken
 from .memory import UserMemory
 from .syllabus import SyllabusDocument, SyllabusChunk
+from .learner_context_projection import LearnerContextProjection
 from .outbox import OutboxEvent, InboxEvent
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "UserMemory",
     "SyllabusDocument",
     "SyllabusChunk",
+    "LearnerContextProjection",
     "OutboxEvent",
     "InboxEvent",
 ]

@@ -11,7 +11,7 @@ from app.contracts.internal_learning import (
     LearnerProgressSummaryResponse,
     ProfileProvisioningPendingResponse,
 )
-from app.core.database import get_db
+from app.core.database import get_learning_db
 from app.core.deps import require_internal_service_auth
 from app.services.learning_service import LearningService
 
@@ -29,7 +29,7 @@ router = APIRouter(
 async def get_internal_learner_context(
     user_id: str,
     target_domain: str = Query("Python"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """Authoritative learner profile + learning progress snapshot for Roadmap."""
     service = LearningService(db)
@@ -43,7 +43,7 @@ async def get_internal_learner_context(
 )
 async def get_internal_learner_curriculum_context(
     user_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """Minimal authoritative curriculum gating projection for AI failsafe fallback."""
     service = LearningService(db)
@@ -64,7 +64,7 @@ async def get_internal_learner_curriculum_context(
 )
 async def get_internal_learner_progress(
     user_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """Authoritative learner course/lesson progress and revision queue."""
     service = LearningService(db)
@@ -77,7 +77,7 @@ async def get_internal_learner_progress(
 )
 async def get_internal_course_detail(
     course_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """Course metadata and syllabus outline for cross-service course references."""
     service = LearningService(db)

@@ -16,7 +16,7 @@ from langgraph.errors import GraphRecursionError
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
-from app.core.database import get_session_factory
+from app.core.database import get_domain_session_factory
 from app.graphs import build_graph_config, chat_graph, run_chat_graph
 from app.observability.langsmith_config import build_trace_metadata
 from app.observability.redaction import redact_secrets
@@ -26,7 +26,7 @@ from app.observability.tracing import (
     safe_update_run,
 )
 from app.repositories.chat_repository import ChatRepository
-from app.repositories.profile_repository import ProfileRepository
+from app.services.learner_context_resolver import LearnerContextResolver
 from app.services.openrouter_service import (
     openrouter_service,
     clean_fallback_title,
@@ -170,6 +170,7 @@ class ChatService:
         self.db = db
         self.repo = ChatRepository(db)
         self.memory_service = MemoryService(db)
+        self.context_resolver = LearnerContextResolver(db)
 
     async def create_conversation(
         self,
@@ -177,6 +178,7 @@ class ChatService:
         title: str = "New Conversation",
         conversation_id: Optional[str] = None
     ) -> Conversation:
+        await self.context_resolver.ensure_account_active(user_id)
         return await self.repo.create_conversation(
             user_id=user_id,
             title=title,
@@ -191,6 +193,7 @@ class ChatService:
         search: Optional[str] = None,
         include_archived: bool = False,
     ):
+        await self.context_resolver.ensure_account_active(user_id)
         cursor_dt = None
         if cursor:
             try:
@@ -207,6 +210,7 @@ class ChatService:
         )
 
     async def get_conversation(self, conversation_id: str, user_id: str) -> Conversation:
+        await self.context_resolver.ensure_account_active(user_id)
         conv = await self.repo.get_conversation(conversation_id)
         if not conv:
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -215,8 +219,15 @@ class ChatService:
         return conv
 
     async def get_or_create_conversation(
-        self, conversation_id: str, user_id: str, title: str = "New Conversation"
+        self,
+        conversation_id: str,
+        user_id: str,
+        title: str = "New Conversation",
+        *,
+        verify_active: bool = True,
     ) -> Conversation:
+        if verify_active:
+            await self.context_resolver.ensure_account_active(user_id)
         conv = await self.repo.get_conversation(conversation_id)
         if not conv:
             return await self.repo.create_conversation(
@@ -501,7 +512,7 @@ class ChatService:
         bind = getattr(self.db, "bind", None)
         if isinstance(bind, AsyncEngine):
             return async_sessionmaker(bind, expire_on_commit=False)
-        return get_session_factory()
+        return get_domain_session_factory("ai")
 
     async def _fenced_generation_update(
         self,
@@ -553,30 +564,25 @@ class ChatService:
         and perform a short atomic claim/lookup on ChatGenerationRequest before SSE starts.
         Raises HTTP 409 if client_message_id is reused with a mismatched fingerprint.
         """
-        conv = await self.get_or_create_conversation(conversation_id, user_id)
+        resolved = await self.context_resolver.resolve_curriculum_context(user_id)
+        conv = await self.get_or_create_conversation(
+            conversation_id, user_id, verify_active=False
+        )
         initial_title = conv.title
 
-        profile_repo = ProfileRepository(self.db)
-        profile = await profile_repo.get_by_user_id(user_id)
-
-        eff_mode_str = app_mode or (
-            "student" if profile and profile.education_mode == "school" else "general"
+        (
+            eff_app_mode,
+            eff_board,
+            eff_class,
+            eff_subject,
+            eff_language,
+        ) = resolved.resolve_stream_rag_params(
+            requested_app_mode=app_mode,
+            board=board,
+            class_grade=class_grade,
+            subject=subject,
+            language=language,
         )
-        eff_app_mode = (
-            AppMode.STUDENT
-            if eff_mode_str.lower() in ("student", "school")
-            else AppMode.GENERAL
-        )
-        if profile and profile.education_mode == "school":
-            eff_board = profile.board or board
-            eff_class = profile.class_grade or class_grade
-            eff_subject = profile.subject or subject
-            eff_language = profile.preferred_language or language or "en"
-        else:
-            eff_board = board or (profile.board if profile else None)
-            eff_class = class_grade or (profile.class_grade if profile else None)
-            eff_subject = subject or (profile.subject if profile else None)
-            eff_language = language or (profile.preferred_language if profile else "en")
 
         await self.memory_service.extract_and_save_memories(
             user_id=user_id,
@@ -1437,6 +1443,7 @@ class ChatService:
         )
 
     async def delete_conversation(self, conversation_id: str, user_id: str) -> None:
+        await self.context_resolver.ensure_account_active(user_id)
         deleted = await self.repo.delete_conversation(conversation_id, user_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -1450,6 +1457,7 @@ class ChatService:
         Idempotent offline-first sync handler for batches of messages.
         Ensures local messages are safely committed remotely without duplicates.
         """
+        await self.context_resolver.ensure_account_active(user_id)
         synced_ids = []
         for item in messages:
             try:

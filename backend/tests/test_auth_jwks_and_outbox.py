@@ -16,13 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.database import Base, get_db
 from app.core.rate_limit import limiter
 from app.core.security import (
     clear_jwt_caches,
     create_access_token,
     decode_access_token,
+    get_jwks_document,
+    validate_jwt_configuration,
 )
 from app.main import app
 from app.models.outbox import OutboxEvent
@@ -276,3 +278,41 @@ async def test_auth_disable_and_delete_emit_outbox_events(isolated_db: AsyncSess
         )
         assert del_event is not None
         assert await db_session.scalar(select(User).where(User.id == uid2)) is None
+
+
+@pytest.mark.asyncio
+async def test_non_development_rejects_ephemeral_jwt_keys_and_fails_closed():
+    # 1. Settings constructor fails closed in non-development without asymmetric keys
+    with pytest.raises(ValueError, match="JWT_PRIVATE_KEY_PEM"):
+        Settings(
+            environment="production",
+            database_url="sqlite+aiosqlite:///:memory:",
+            jwt_secret_key="prod-secret-key-at-least-32-bytes-long-value",
+        )
+
+    # Verify-only service succeeds in non-development with JWKS URL or public key
+    verify_only_cfg = Settings(
+        environment="production",
+        service_domain="learning",
+        database_url="sqlite+aiosqlite:///:memory:",
+        jwt_secret_key="prod-secret-key-at-least-32-bytes-long-value",
+        jwt_jwks_url="https://auth.internal/.well-known/jwks.json",
+    )
+    assert verify_only_cfg.jwt_jwks_url == "https://auth.internal/.well-known/jwks.json"
+
+    # 2. Runtime helpers never generate _EPHEMERAL_DEV_KEYS outside development
+    with (
+        patch.object(settings, "environment", "production"),
+        patch.object(settings, "jwt_signing_algorithm", "RS256"),
+        patch.object(settings, "jwt_private_key_pem", None),
+        patch.object(settings, "jwt_public_key_pem", None),
+        patch.object(settings, "jwt_additional_public_keys_json", None),
+        patch.object(settings, "jwt_jwks_url", None),
+    ):
+        with pytest.raises(RuntimeError, match="JWT_PRIVATE_KEY_PEM"):
+            validate_jwt_configuration(require_signing_key=True)
+        with pytest.raises(RuntimeError, match="JWT_JWKS_URL"):
+            validate_jwt_configuration(require_signing_key=False)
+        with pytest.raises(RuntimeError, match="JWT_PRIVATE_KEY_PEM"):
+            create_access_token(user_id="prod-user", email="prod@example.com")
+        assert get_jwks_document() == {"keys": []}

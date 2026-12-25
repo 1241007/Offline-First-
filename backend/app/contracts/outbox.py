@@ -24,7 +24,7 @@ EVENT_TARGET_DOMAINS: Dict[str, Tuple[str, ...]] = {
     "IDENTITY_USER_CREATED": ("learning",),
     "IDENTITY_USER_DISABLED": ("learning", "ai", "roadmap"),
     "IDENTITY_USER_DELETED": ("learning", "ai", "roadmap"),
-    "LEARNER_PROFILE_UPDATED": ("ai", "roadmap"),
+    "LEARNER_PROFILE_UPDATED": ("ai",),
     "LEARNING_PROGRESS_UPDATED": ("ai", "roadmap"),
     "AI_GENERATION_COMPLETED": ("roadmap",),
     "AI_GENERATION_FAILED": ("roadmap",),

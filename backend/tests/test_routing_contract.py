@@ -39,7 +39,6 @@ from app.services.supabase_retrieval_service import (
     RRF_MAX_SCORE,
 )
 from app.services.chat_service import ChatService
-from app.models.profile import UserProfile
 from app.models.conversation import Conversation
 
 
@@ -93,18 +92,18 @@ async def test_route_003_student_mode_profile_propagation(db_session):
     service = ChatService(db_session)
     user_id = f"test-user-{uuid.uuid4()}"
 
-    # Seed student profile in test SQLite database
-    profile = UserProfile(
-        id=str(uuid.uuid4()),
+    # Seed student context projection in test SQLite database
+    from app.models.learner_context_projection import LearnerContextProjection
+
+    profile = LearnerContextProjection(
         user_id=user_id,
-        full_name="Student Test",
-        email="student@test.com",
-        level="Grade 10",
+        context_version=1,
         education_mode="school",
         board="CBSE",
         class_grade="10",
         subject="Science",
         preferred_language="en",
+        account_status="active",
     )
     db_session.add(profile)
     await db_session.commit()
@@ -235,6 +234,19 @@ async def test_route_008_rag_route_invokes_retrieval(db_session):
     """Verify that selecting RAG route invokes SupabaseRetrievalService.retrieve."""
     service = ChatService(db_session)
     user_id = f"test-user-{uuid.uuid4()}"
+    from app.models.learner_context_projection import LearnerContextProjection
+
+    db_session.add(
+        LearnerContextProjection(
+            user_id=user_id,
+            education_mode="school",
+            board="CBSE",
+            class_grade="10",
+            subject="Science",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
     conv = await service.create_conversation(user_id=user_id, title="RAG Call Test")
 
     mock_retrieve_response = RetrieveResponse(
@@ -300,6 +312,19 @@ async def test_route_009_empty_evidence_abstains_without_llm_hallucination(db_se
     """Verify empty retrieval evidence emits abstention and DOES NOT invoke generative LLM."""
     service = ChatService(db_session)
     user_id = f"test-user-{uuid.uuid4()}"
+    from app.models.learner_context_projection import LearnerContextProjection
+
+    db_session.add(
+        LearnerContextProjection(
+            user_id=user_id,
+            education_mode="school",
+            board="CBSE",
+            class_grade="10",
+            subject="Science",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
     conv = await service.create_conversation(user_id=user_id, title="Empty Evidence Test")
 
     mock_empty_response = RetrieveResponse(
@@ -388,18 +413,18 @@ async def test_route_012_request_cannot_override_trusted_profile(db_session):
     service = ChatService(db_session)
     user_id = f"test-user-{uuid.uuid4()}"
 
-    # Trusted profile: CBSE Class 10 Science
-    trusted_profile = UserProfile(
-        id=str(uuid.uuid4()),
+    # Trusted projection: CBSE Class 10 Science
+    from app.models.learner_context_projection import LearnerContextProjection
+
+    trusted_profile = LearnerContextProjection(
         user_id=user_id,
-        full_name="Enrolled Student",
-        email="student@school.edu",
-        level="Grade 10",
+        context_version=1,
         education_mode="school",
         board="CBSE",
         class_grade="10",
         subject="Science",
         preferred_language="en",
+        account_status="active",
     )
     db_session.add(trusted_profile)
     await db_session.commit()

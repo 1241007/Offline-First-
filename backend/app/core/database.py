@@ -1,6 +1,9 @@
+import contextlib
+import inspect
 import logging
 import time
 
+from fastapi import Request
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
@@ -142,6 +145,58 @@ def get_domain_session_factory(domain: str):
 async def get_domain_db(domain: str) -> AsyncGenerator[AsyncSession, None]:
     async with get_domain_session_factory(domain)() as session:
         yield session
+
+
+@contextlib.asynccontextmanager
+async def open_domain_or_override_session(
+    request: Request,
+    domain: str,
+) -> AsyncGenerator[AsyncSession, None]:
+    """
+    Open a domain-scoped AsyncSession, while honoring legacy test overrides of `get_db`.
+    When per-domain URLs are unset, `get_domain_session_factory(domain)` falls back to `DATABASE_URL`.
+    """
+    overrides = getattr(request.app, "dependency_overrides", {}) or {}
+    override = overrides.get(get_db)
+    if override is not None:
+        result = override()
+        if inspect.isasyncgen(result):
+            try:
+                yield await result.__anext__()
+            finally:
+                await result.aclose()
+            return
+        if inspect.isgenerator(result):
+            try:
+                yield next(result)
+            finally:
+                result.close()
+            return
+        if inspect.isawaitable(result):
+            yield await result
+            return
+        yield result
+        return
+
+    async with get_domain_session_factory(domain)() as session:
+        yield session
+
+
+def make_domain_db_dependency(domain: str):
+    """Build a FastAPI dependency yielding a session for a specific domain DB."""
+
+    async def _domain_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
+        async with open_domain_or_override_session(request, domain) as session:
+            yield session
+
+    _domain_db.__name__ = f"get_{domain}_db"
+    return _domain_db
+
+
+get_auth_db = make_domain_db_dependency("auth")
+get_learning_db = make_domain_db_dependency("learning")
+get_ai_db = make_domain_db_dependency("ai")
+get_roadmap_db = make_domain_db_dependency("roadmap")
 
 
 async def dispose_all_domain_engines() -> None:

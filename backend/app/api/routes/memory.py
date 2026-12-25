@@ -2,7 +2,7 @@ import logging
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db
+from app.core.database import get_ai_db
 from app.core.deps import get_current_user_id
 from app.services.memory_service import MemoryService
 from app.schemas.memory import (
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/v1/memory", tags=["memory"])
 @router.get("", response_model=MemoryListResponse)
 async def list_memories(
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = MemoryService(db)
     memories = await service.list_user_memories(user_id=user_id)
@@ -47,7 +47,7 @@ async def list_memories(
 async def create_memory(
     request: MemoryCreateRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     if not request.content.strip():
         raise HTTPException(status_code=400, detail="Memory content cannot be empty")
@@ -81,7 +81,7 @@ async def update_memory(
     memory_id: str,
     request: MemoryUpdateRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = MemoryService(db)
     m = await service.update_user_memory(
@@ -114,7 +114,7 @@ async def update_memory(
 async def delete_memory(
     memory_id: str,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = MemoryService(db)
     success = await service.delete_user_memory(memory_id=memory_id, user_id=user_id)
@@ -126,7 +126,7 @@ async def delete_memory(
 @router.delete("", response_model=dict)
 async def clear_all_memories(
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = MemoryService(db)
     count = await service.clear_all_user_memories(user_id=user_id)

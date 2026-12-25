@@ -81,6 +81,16 @@ async def test_syllabus_sync_packs_unauthenticated():
 async def test_syllabus_sync_packs_authenticated(db_session):
     """Verify GET /api/v1/syllabus/packs succeeds with authenticated user."""
     from app.core.database import get_db
+    from app.models.learner_context_projection import LearnerContextProjection
+
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-sync-123",
+            education_mode="general",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
 
     token = create_access_token(user_id="test-user-sync-123", email="test@example.com")
 

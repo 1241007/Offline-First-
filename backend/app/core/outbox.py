@@ -312,7 +312,15 @@ async def _deliver_to_single_domain(
 
     base_url = _resolve_target_url(target_domain)
     if not base_url:
-        # No target service or local handler wired yet (e.g. Phase 3 AI or Phase 4 Roadmap)
+        if settings.outbox_dispatch_mode in ("http", "cloud_tasks"):
+            raise RuntimeError(
+                f"No internal delivery URL or local handler configured for target domain {target_domain!r}"
+            )
+        logger.debug(
+            "Skipping inprocess delivery for unmounted domain %r in mode=%s",
+            target_domain,
+            settings.outbox_dispatch_mode,
+        )
         return True
 
     token = settings.get_internal_service_token()

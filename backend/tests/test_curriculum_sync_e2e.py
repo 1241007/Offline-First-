@@ -24,7 +24,7 @@ from sqlalchemy import text
 from app.main import app
 from app.core.database import get_db
 from app.core.security import create_access_token
-from app.models.profile import UserProfile
+from app.models.learner_context_projection import LearnerContextProjection
 from app.models.syllabus import SyllabusDocument, SyllabusChunk
 from app.api.routes.syllabus_sync import format_pack_id
 
@@ -42,7 +42,7 @@ async def sync_test_setup(db_session):
     # Clear existing records
     await db_session.execute(text("DELETE FROM syllabus_chunks"))
     await db_session.execute(text("DELETE FROM syllabus_documents"))
-    await db_session.execute(text("DELETE FROM user_profiles"))
+    await db_session.execute(text("DELETE FROM learner_context_projections"))
     await db_session.commit()
 
     # 1. Authorized CBSE Class 10 Science Document
@@ -228,21 +228,20 @@ async def test_001_unauthenticated_requests_rejected():
 @pytest.mark.asyncio
 async def test_002_authenticated_users_receive_allowed_packs_only(db_session, sync_test_setup):
     user_id = f"student-user-{uuid.uuid4()}"
-    profile = UserProfile(
-        id=str(uuid.uuid4()),
+    profile = LearnerContextProjection(
         user_id=user_id,
-        full_name="Enrolled Class 10 Student",
-        email="student10@school.edu",
-        level="Grade 10",
+        context_version=1,
         education_mode="school",
         board="CBSE",
         class_grade="10",
         subject="Science",
+        preferred_language="en",
+        account_status="active",
     )
     db_session.add(profile)
     await db_session.commit()
 
-    token = create_access_token(user_id=user_id, email=profile.email)
+    token = create_access_token(user_id=user_id, email="student10@school.edu")
 
     async def override_get_db():
         yield db_session
@@ -275,21 +274,20 @@ async def test_002_authenticated_users_receive_allowed_packs_only(db_session, sy
 @pytest.mark.asyncio
 async def test_003_client_cannot_bypass_restrictions_via_query_params(db_session, sync_test_setup):
     user_id = f"student-tamper-{uuid.uuid4()}"
-    profile = UserProfile(
-        id=str(uuid.uuid4()),
+    profile = LearnerContextProjection(
         user_id=user_id,
-        full_name="Student",
-        email="tamper@school.edu",
-        level="Grade 10",
+        context_version=1,
         education_mode="school",
         board="CBSE",
         class_grade="10",
         subject="Science",
+        preferred_language="en",
+        account_status="active",
     )
     db_session.add(profile)
     await db_session.commit()
 
-    token = create_access_token(user_id=user_id, email=profile.email)
+    token = create_access_token(user_id=user_id, email="tamper@school.edu")
 
     async def override_get_db():
         yield db_session
@@ -318,6 +316,8 @@ async def test_003_client_cannot_bypass_restrictions_via_query_params(db_session
 @pytest.mark.asyncio
 async def test_004_manifest_metadata_integrity(db_session, sync_test_setup):
     user_id = f"user-manifest-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     token = create_access_token(user_id=user_id, email="manifest@school.edu")
 
     async def override_get_db():
@@ -354,6 +354,8 @@ async def test_004_manifest_metadata_integrity(db_session, sync_test_setup):
 @pytest.mark.asyncio
 async def test_005_chunk_pagination_no_duplicates_or_omissions(db_session, sync_test_setup):
     user_id = f"user-page-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     token = create_access_token(user_id=user_id, email="page@school.edu")
 
     async def override_get_db():
@@ -399,6 +401,8 @@ async def test_005_chunk_pagination_no_duplicates_or_omissions(db_session, sync_
 @pytest.mark.asyncio
 async def test_006_stable_chunk_ids_and_content_hashes(db_session, sync_test_setup):
     user_id = f"user-stable-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     token = create_access_token(user_id=user_id, email="stable@school.edu")
 
     async def override_get_db():
@@ -424,6 +428,8 @@ async def test_006_stable_chunk_ids_and_content_hashes(db_session, sync_test_set
 @pytest.mark.asyncio
 async def test_007_changed_chunks_identification(db_session, sync_test_setup):
     user_id = f"user-changed-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     token = create_access_token(user_id=user_id, email="changed@school.edu")
 
     async def override_get_db():
@@ -457,6 +463,8 @@ async def test_007_changed_chunks_identification(db_session, sync_test_setup):
 @pytest.mark.asyncio
 async def test_008_deleted_chunks_reconciled_safely(db_session, sync_test_setup):
     user_id = f"user-del-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     token = create_access_token(user_id=user_id, email="del@school.edu")
 
     async def override_get_db():
@@ -487,20 +495,18 @@ async def test_008_deleted_chunks_reconciled_safely(db_session, sync_test_setup)
 async def test_009_missing_profile_metadata_never_broadens_query(db_session, sync_test_setup):
     user_id = f"student-empty-{uuid.uuid4()}"
     # Student in school mode but missing board and class_grade
-    profile = UserProfile(
-        id=str(uuid.uuid4()),
+    profile = LearnerContextProjection(
         user_id=user_id,
-        full_name="Unconfigured Student",
-        email="unconfigured@school.edu",
-        level="Grade 10",
+        context_version=1,
         education_mode="school",
         board=None,       # Missing metadata
         class_grade=None, # Missing metadata
+        account_status="active",
     )
     db_session.add(profile)
     await db_session.commit()
 
-    token = create_access_token(user_id=user_id, email=profile.email)
+    token = create_access_token(user_id=user_id, email="unconfigured@school.edu")
 
     async def override_get_db():
         yield db_session
@@ -528,21 +534,19 @@ async def test_009_missing_profile_metadata_never_broadens_query(db_session, syn
 @pytest.mark.asyncio
 async def test_010_invalid_or_unauthorized_pack_ids_cannot_bypass_authorization(db_session, sync_test_setup):
     user_id = f"student-auth-{uuid.uuid4()}"
-    profile = UserProfile(
-        id=str(uuid.uuid4()),
+    profile = LearnerContextProjection(
         user_id=user_id,
-        full_name="Class 10 Student",
-        email="class10@school.edu",
-        level="Grade 10",
+        context_version=1,
         education_mode="school",
         board="CBSE",
         class_grade="10",
         subject="Science",
+        account_status="active",
     )
     db_session.add(profile)
     await db_session.commit()
 
-    token = create_access_token(user_id=user_id, email=profile.email)
+    token = create_access_token(user_id=user_id, email="class10@school.edu")
 
     async def override_get_db():
         yield db_session
@@ -596,6 +600,8 @@ async def test_011_error_responses_preserve_client_state():
 @pytest.mark.asyncio
 async def test_012_only_source_verified_syllabus_content_synchronized(db_session, sync_test_setup):
     user_id = f"user-general-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     token = create_access_token(user_id=user_id, email="general@school.edu")
 
     async def override_get_db():

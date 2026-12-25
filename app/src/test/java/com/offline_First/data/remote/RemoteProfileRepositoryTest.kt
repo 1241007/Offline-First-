@@ -187,4 +187,38 @@ class RemoteProfileRepositoryTest {
         assertEquals(500, (res500.exceptionOrNull() as ProfileHttpException).statusCode)
         assertTrue(delays.isEmpty())
     }
+
+    @Test
+    fun getProfile_404_clears_stale_cache_and_rethrows() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""
+                    {
+                        "fullName": "Cached User",
+                        "email": "cached@example.com",
+                        "level": "Beginner",
+                        "educationMode": "general"
+                    }
+                """.trimIndent())
+        )
+
+        val repo = RemoteProfileRepository(
+            context = null,
+            authenticatedApiClient = authenticatedApiClient,
+            baseUrl = baseUrl,
+            sleepFn = {}
+        )
+        assertTrue(repo.getUserProfile().isSuccess)
+        assertEquals("Cached User", repo.currentProfile?.fullName)
+
+        // Deleted profile on server returns 404 -> must clear cached profile and fail loudly
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"detail":"Profile not found"}"""))
+        val deletedRes = repo.getUserProfile()
+        assertTrue(deletedRes.isFailure)
+        assertTrue(deletedRes.exceptionOrNull() is ProfileHttpException)
+        assertEquals(404, (deletedRes.exceptionOrNull() as ProfileHttpException).statusCode)
+        assertNull(repo.currentProfile)
+        assertNull(repo.provisioningState.value)
+    }
 }

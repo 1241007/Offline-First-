@@ -20,7 +20,10 @@ from app.api.routes.retrieve import router as retrieve_router
 from app.api.routes.syllabus_sync import router as syllabus_sync_router
 from app.core.config import settings
 from app.core.errors import AuthException
+from app.core.outbox import register_domain_event_handler
+from app.services.ai_event_consumer import handle_ai_event
 from app.core.rate_limit import limiter
+from app.core.security import validate_jwt_configuration
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware, correlation_id_var
@@ -53,6 +56,7 @@ def _get_correlation_id(request: Request) -> str:
 async def lifespan(app: FastAPI):
     logger.info("EduNova Backend API started")
     logger.info(f"Environment: {settings.environment}")
+    validate_jwt_configuration(require_signing_key=True)
     if settings.allow_dev_user_id:
         logger.warning("⚠️  DEVELOPMENT MODE: user_id query parameter is ENABLED")
         logger.warning("⚠️  This is INSECURE and should NEVER be used in production!")

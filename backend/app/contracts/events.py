@@ -98,3 +98,31 @@ class RoadmapGenerationCompletedPayload(BaseModel):
     user_id: str
     roadmap_id: str
     status: str = "COMPLETED"
+
+
+_LANGUAGE_ISO_MAP = {
+    "english": "en",
+    "hindi": "hi",
+    "spanish": "es",
+    "french": "fr",
+    "german": "de",
+    "marathi": "mr",
+    "tamil": "ta",
+    "telugu": "te",
+    "bengali": "bn",
+    "kannada": "kn",
+}
+
+
+def normalize_iso_language(raw_language: Optional[str]) -> str:
+    """Normalize display language labels into compact ISO codes (e.g. 'en')."""
+    if not raw_language or not raw_language.strip():
+        return "en"
+    cleaned = raw_language.strip().lower()
+    if cleaned in _LANGUAGE_ISO_MAP:
+        return _LANGUAGE_ISO_MAP[cleaned]
+    if "-" in cleaned:
+        cleaned = cleaned.split("-", 1)[0]
+    if len(cleaned) <= 5 and cleaned.isalpha():
+        return cleaned
+    return "en"

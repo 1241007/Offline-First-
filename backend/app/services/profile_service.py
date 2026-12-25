@@ -10,6 +10,7 @@ from app.contracts.events import (
     DomainEventEnvelope,
     EventType,
     LearnerProfileUpdatedPayload,
+    normalize_iso_language,
 )
 from app.core.errors import ACCOUNT_DISABLED, AuthException
 from app.core.outbox import (
@@ -21,32 +22,41 @@ from app.middleware.correlation import correlation_id_var
 from app.repositories.profile_repository import ProfileRepository
 from app.schemas.profile import ProfileResponse, ProfileUpdateRequest
 
-_LANGUAGE_ISO_MAP = {
-    "english": "en",
-    "hindi": "hi",
-    "spanish": "es",
-    "french": "fr",
-    "german": "de",
-    "marathi": "mr",
-    "tamil": "ta",
-    "telugu": "te",
-    "bengali": "bn",
-    "kannada": "kn",
-}
+# Re-exported from app.contracts.events for backwards compatibility
 
 
-def normalize_iso_language(raw_language: Optional[str]) -> str:
-    """Normalize display language labels into compact ISO codes (e.g. 'en')."""
-    if not raw_language or not raw_language.strip():
-        return "en"
-    cleaned = raw_language.strip().lower()
-    if cleaned in _LANGUAGE_ISO_MAP:
-        return _LANGUAGE_ISO_MAP[cleaned]
-    if "-" in cleaned:
-        cleaned = cleaned.split("-", 1)[0]
-    if len(cleaned) <= 5 and cleaned.isalpha():
-        return cleaned
-    return "en"
+async def ensure_learner_account_active(
+    db: AsyncSession,
+    user_id: str,
+    *,
+    profile: Optional[object] = None,
+) -> None:
+    """Reject disabled or deleted learner accounts consistently across Learning routes."""
+    if profile is None:
+        profile = await ProfileRepository(db).get_by_user_id(user_id)
+    if profile is not None:
+        if getattr(profile, "account_status", "active") != "active":
+            raise AuthException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code=ACCOUNT_DISABLED,
+                message="User account is inactive",
+            )
+        return
+
+    if await has_inbox_event_for_aggregate(
+        db,
+        aggregate_id=user_id,
+        event_type=EventType.IDENTITY_USER_DELETED.value,
+    ) or await has_inbox_event_for_aggregate(
+        db,
+        aggregate_id=user_id,
+        event_type=EventType.IDENTITY_USER_DISABLED.value,
+    ):
+        raise AuthException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code=ACCOUNT_DISABLED,
+            message="User account is inactive",
+        )
 
 
 class ProfileService:

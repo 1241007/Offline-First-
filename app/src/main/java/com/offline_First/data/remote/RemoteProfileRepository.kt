@@ -204,11 +204,14 @@ class RemoteProfileRepository(
             @Suppress("UNREACHABLE_CODE")
             throw IllegalStateException("Unreachable profile fetch state")
         }.recoverCatching { error ->
-            // Do not mask pending provisioning or explicit HTTP auth rejections with stale cache
+            // Do not mask pending provisioning, explicit HTTP auth rejections, or deleted profiles (404)
             if (error is ProfileProvisioningPendingException) {
                 throw error
             }
-            if (error is ProfileHttpException && (error.statusCode == 401 || error.statusCode == 403)) {
+            if (error is ProfileHttpException && error.statusCode in setOf(401, 403, 404)) {
+                if (error.statusCode == 404) {
+                    clearCachedProfile()
+                }
                 throw error
             }
             val cached = _profileState.value ?: loadCachedProfile()

@@ -79,6 +79,7 @@ async def test_syllabus_sync_packs_exclude_restricted_ncert_chapters(client: Asy
     strictly exclude restricted NCERT chapters from downloadable offline packs,
     even when both authorized CBSE frameworks and restricted NCERT chapters coexist in the DB.
     """
+    from app.models.learner_context_projection import LearnerContextProjection
     from app.models.syllabus import SyllabusDocument, SyllabusChunk
 
     # Ensure embedding column exists on syllabus_chunks in SQLite
@@ -89,6 +90,18 @@ async def test_syllabus_sync_packs_exclude_restricted_ncert_chapters(client: Asy
 
     await db_session.execute(text("DELETE FROM syllabus_chunks"))
     await db_session.execute(text("DELETE FROM syllabus_documents"))
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="school",
+            board="CBSE",
+            class_grade="10",
+            subject="Science",
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     await db_session.commit()
 
     # Insert 1 authorized CBSE curriculum document and 1 restricted NCERT chapter

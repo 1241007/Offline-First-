@@ -3,7 +3,7 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db
+from app.core.database import get_learning_db
 from app.core.deps import get_current_user_id
 from app.services.learning_service import LearningService
 from app.schemas.learning import LearningCourseResponse, EnrollmentResponse, LessonCompleteResponse
@@ -16,7 +16,7 @@ async def get_in_progress_courses(
     limit: Optional[int] = Query(None, ge=1, le=100, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_learning_db)
 ):
     """
     Get user's in-progress courses with optional pagination.
@@ -32,7 +32,7 @@ async def get_completed_courses(
     limit: Optional[int] = Query(None, ge=1, le=100, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_learning_db)
 ):
     """
     Get user's completed courses with optional pagination.
@@ -47,7 +47,7 @@ async def get_completed_courses(
 async def enroll_in_course(
     course_id: str,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_learning_db)
 ):
     """
     Enroll user in a course.
@@ -67,7 +67,7 @@ async def enroll_in_course(
 async def complete_lesson(
     lesson_id: str,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_learning_db)
 ):
     """
     Mark a lesson as complete and update course progress.

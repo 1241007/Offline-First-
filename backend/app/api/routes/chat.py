@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db
+from app.core.database import get_ai_db
 from app.schemas.chat import (
     ConversationCreateResponse,
     ConversationSummary,
@@ -52,7 +52,7 @@ def _msg_to_response(msg) -> MessageResponse:
 @router.post("/conversations", response_model=ConversationCreateResponse, status_code=201)
 async def create_conversation(
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = ChatService(db)
     conv = await service.create_conversation(user_id=user_id)
@@ -68,7 +68,7 @@ async def list_conversations(
     search: Optional[str] = Query(None, description="Filter conversation titles"),
     include_archived: bool = Query(False, description="Include archived conversations"),
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = ChatService(db)
     items, next_cursor, has_more = await service.list_conversations(
@@ -99,7 +99,7 @@ async def list_conversations(
 async def get_conversation(
     conversation_id: str,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = ChatService(db)
     conv = await service.get_conversation(conversation_id, user_id=user_id)
@@ -122,7 +122,7 @@ async def get_messages(
     limit: int = Query(30, ge=1, le=100, description="Page limit"),
     before_timestamp: Optional[str] = Query(None, description="Cursor timestamp for earlier messages"),
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = ChatService(db)
     items, next_cursor, has_more = await service.get_messages_paginated(
@@ -146,7 +146,7 @@ async def send_message(
     conversation_id: str,
     request: SendMessageRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     if not request.content.strip():
         raise HTTPException(status_code=400, detail="Message content cannot be empty")
@@ -173,7 +173,7 @@ async def stream_message(
     conversation_id: str,
     request: StreamMessageRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     """
     Server-Sent Events (SSE) AI generation streaming endpoint.
@@ -222,7 +222,7 @@ async def stop_generation(
     conversation_id: str,
     client_message_id: str,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     """Durably request cancellation of an active SSE generation across any instance."""
     service = ChatService(db)
@@ -238,7 +238,7 @@ async def update_conversation(
     conversation_id: str,
     request: UpdateConversationRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = ChatService(db)
     await service.update_conversation(
@@ -256,7 +256,7 @@ async def update_conversation(
 async def delete_conversation(
     conversation_id: str,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     service = ChatService(db)
     await service.delete_conversation(conversation_id, user_id=user_id)
@@ -267,7 +267,7 @@ async def delete_conversation(
 async def sync_messages(
     request: SyncMessagesRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_ai_db),
 ):
     """
     Idempotent offline-first sync endpoint for uploading local messages created while offline.

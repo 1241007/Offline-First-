@@ -185,11 +185,32 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_secrets(self) -> "Settings":
-        if self.environment != "development" and self.jwt_secret_key == _DEV_PLACEHOLDER:
-            raise ValueError(
-                "JWT_SECRET_KEY must be changed from the development placeholder "
-                "before running in production"
-            )
+        if self.environment != "development":
+            if self.jwt_secret_key == _DEV_PLACEHOLDER:
+                raise ValueError(
+                    "JWT_SECRET_KEY must be changed from the development placeholder "
+                    "before running in production"
+                )
+            signing_alg = (self.jwt_signing_algorithm or "RS256").strip().upper()
+            if signing_alg in ("RS256", "ES256"):
+                requires_signing = (self.service_domain or "").strip().lower() in ("", "auth", "core")
+                has_private = bool(self.jwt_private_key_pem and self.jwt_private_key_pem.strip())
+                has_verify_key = bool(
+                    has_private
+                    or (self.jwt_public_key_pem and self.jwt_public_key_pem.strip())
+                    or (self.jwt_additional_public_keys_json and self.jwt_additional_public_keys_json.strip())
+                    or (self.jwt_jwks_url and self.jwt_jwks_url.strip())
+                )
+                if requires_signing and not has_private:
+                    raise ValueError(
+                        "JWT_PRIVATE_KEY_PEM must be set in non-development environments "
+                        "for asymmetric token signing"
+                    )
+                if not requires_signing and not has_verify_key:
+                    raise ValueError(
+                        "One of JWT_PUBLIC_KEY_PEM, JWT_ADDITIONAL_PUBLIC_KEYS_JSON, or "
+                        "JWT_JWKS_URL must be set in non-development environments"
+                    )
         return self
 
     @staticmethod

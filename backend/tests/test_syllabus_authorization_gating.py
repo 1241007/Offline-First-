@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 from unittest.mock import AsyncMock, patch
 
-from app.models.profile import UserProfile
+from app.models.learner_context_projection import LearnerContextProjection
 from app.models.syllabus import SyllabusChunk, SyllabusDocument
 from app.schemas.rag import (
     AppMode,
@@ -47,6 +47,18 @@ async def test_online_rag_cannot_retrieve_unauthorized_legacy_ncert_documents(db
     """
     await db_session.execute(text("DELETE FROM syllabus_chunks"))
     await db_session.execute(text("DELETE FROM syllabus_documents"))
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="school",
+            board="CBSE",
+            class_grade="10",
+            subject="Science",
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     await db_session.commit()
 
     # 1. Seed 1 authorized CBSE curriculum document
@@ -165,24 +177,23 @@ async def test_offline_sync_excludes_unauthorized_legacy_ncert_documents(client,
     """
     await db_session.execute(text("DELETE FROM syllabus_chunks"))
     await db_session.execute(text("DELETE FROM syllabus_documents"))
-    await db_session.execute(text("DELETE FROM user_profiles"))
+    await db_session.execute(text("DELETE FROM learner_context_projections"))
     await db_session.commit()
 
-    # Create enrolled student profile
+    # Create enrolled student context projection
     user_id = "test-user-id"
-    profile = UserProfile(
-        id=str(uuid.uuid4()),
-        user_id=user_id,
-        full_name="Student",
-        email="student@school.edu",
-        level="Grade 10",
-        education_mode="school",
-        board="CBSE",
-        class_grade="10",
-        subject="Science",
-        preferred_language="en",
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id=user_id,
+            context_version=1,
+            education_mode="school",
+            board="CBSE",
+            class_grade="10",
+            subject="Science",
+            preferred_language="en",
+            account_status="active",
+        )
     )
-    db_session.add(profile)
 
     # 1. Authorized CBSE Science Curriculum Document
     auth_doc = SyllabusDocument(
@@ -287,6 +298,18 @@ async def test_authorization_negative_cases_unauthorized_domains_null_sources_in
     """
     await db_session.execute(text("DELETE FROM syllabus_chunks"))
     await db_session.execute(text("DELETE FROM syllabus_documents"))
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="school",
+            board="CBSE",
+            class_grade="10",
+            subject="Science",
+            preferred_language="en",
+            account_status="active",
+        )
+    )
     await db_session.commit()
 
     # 1. Null source_url document

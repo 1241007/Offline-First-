@@ -54,6 +54,8 @@ MODULE_DOMAIN: Dict[str, str] = {
     "app.services.routing_service": "ai",
     "app.services.domain_policy": "ai",
     "app.services.memory_service": "ai",
+    "app.services.ai_event_consumer": "ai",
+    "app.services.learner_context_resolver": "ai",
     "app.services.resource_retrieval_service": "ai",
     "app.services.route_header_parser": "ai",
     "app.repositories.chat_repository": "ai",
@@ -63,6 +65,7 @@ MODULE_DOMAIN: Dict[str, str] = {
     "app.models.memory": "ai",
     "app.models.chat_generation_request": "ai",
     "app.models.syllabus": "ai",
+    "app.models.learner_context_projection": "ai",
     "app.graphs.chat_graph": "ai",
     "app.graphs.rag_graph": "ai",
     "app.graphs.tutor_graph": "ai",
@@ -95,10 +98,6 @@ MODULE_DOMAIN: Dict[str, str] = {
 # Explicit Phase 0 baseline of known cross-domain imports in monolith files.
 # Every entry here must be removed as Phases 2-4 complete; NO NEW entries may be added.
 BASELINE_CROSS_DOMAIN_IMPORTS: Set[Tuple[str, str]] = {
-    # Phase 3 removals (AI -> Learning)
-    ("app.api.routes.syllabus_sync", "app.repositories.profile_repository"),
-    ("app.api.routes.retrieve", "app.repositories.profile_repository"),
-    ("app.services.chat_service", "app.repositories.profile_repository"),
     # Phase 4 removals (Roadmap <-> AI / Learning / Auth / Mixed)
     ("app.services.personalized_roadmap_service", "app.models.user"),
     ("app.services.personalized_roadmap_service", "app.repositories.course_repository"),
@@ -219,6 +218,7 @@ def _resolve_target_domain(imported: str) -> str | None:
             "ChatGenerationRequest": "ai",
             "SyllabusDocument": "ai",
             "SyllabusChunk": "ai",
+            "LearnerContextProjection": "ai",
             "Roadmap": "roadmap",
             "RoadmapItem": "roadmap",
             "UserSavedRoadmap": "roadmap",
@@ -293,7 +293,19 @@ def test_no_new_cross_domain_imports_in_legacy_modules():
                             if "Progress" in imp or "Revision" in imp
                             else "app.models.course"
                         ),
-                        "ai": "app.models.memory" if "Memory" in imp else "app.models.chat_generation_request",
+                        "ai": (
+                            "app.models.memory"
+                            if "Memory" in imp
+                            else "app.models.conversation"
+                            if "Conversation" in imp
+                            else "app.models.message"
+                            if "Message" in imp
+                            else "app.models.syllabus"
+                            if "Syllabus" in imp
+                            else "app.models.learner_context_projection"
+                            if "LearnerContextProjection" in imp
+                            else "app.models.chat_generation_request"
+                        ),
                         "roadmap": "app.models.roadmap",
                     }
                     norm_imp = model_file_map.get(dst_domain, imp)

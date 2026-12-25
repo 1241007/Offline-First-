@@ -9,7 +9,11 @@ from app.api.routes.memory import router as memory_router
 from app.api.routes.retrieve import router as retrieve_router
 from app.api.routes.syllabus_sync import router as syllabus_sync_router
 from app.core.config import settings
+from app.core.outbox import register_domain_event_handler
 from app.runtime.service_app import create_service_app
+from app.services.ai_event_consumer import handle_ai_event
+
+register_domain_event_handler("ai", handle_ai_event)
 
 logger = logging.getLogger(__name__)
 

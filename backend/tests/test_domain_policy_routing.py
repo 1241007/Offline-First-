@@ -18,7 +18,7 @@ from app.schemas.rag import AppMode, EvidenceOutcome, RAGRequestContext, RouteDe
 from app.services.domain_policy import DomainIntent, DomainPolicyService, domain_policy_service
 from app.services.routing_service import RoutingService
 from app.services.chat_service import ChatService
-from app.models.profile import UserProfile
+from app.models.learner_context_projection import LearnerContextProjection
 
 
 # ==============================================================================
@@ -152,6 +152,8 @@ async def test_stream_message_prohibited_ood_refusal(db_session):
     """Verify SSE stream emits polite refusal and terminates without external calls."""
     service = ChatService(db_session)
     user_id = f"test-user-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     conv = await service.create_conversation(user_id=user_id, title="Test Conv")
 
     events = []
@@ -172,6 +174,8 @@ async def test_stream_message_ambiguous_clarification(db_session):
     """Verify SSE stream emits clarification question for ambiguous queries."""
     service = ChatService(db_session)
     user_id = f"test-user-{uuid.uuid4()}"
+    db_session.add(LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active"))
+    await db_session.commit()
     conv = await service.create_conversation(user_id=user_id, title="Test Conv")
 
     events = []
@@ -195,6 +199,17 @@ async def test_missing_evidence_not_misclassified_as_ood(db_session):
     """
     service = ChatService(db_session)
     user_id = f"test-user-{uuid.uuid4()}"
+    db_session.add(
+        LearnerContextProjection(
+            user_id=user_id,
+            education_mode="school",
+            board="CBSE",
+            class_grade="10",
+            subject="Science",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
     conv = await service.create_conversation(user_id=user_id, title="Test Conv")
 
     # Mock retrieval service to return EvidenceOutcome.MISSING

@@ -3,7 +3,7 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.database import get_db
+from app.core.database import get_learning_db
 from app.core.deps import get_current_user_id
 from app.services.course_service import CourseService
 from app.schemas.course import (
@@ -23,7 +23,7 @@ async def get_courses(
     category: Optional[str] = Query(None, description="Filter by category slug"),
     limit: Optional[int] = Query(None, ge=1, le=100, description="Page limit"),
     offset: int = Query(0, ge=0, description="Page offset"),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_learning_db)
 ):
     """
     Get active courses with optional filtering and pagination.
@@ -41,7 +41,7 @@ async def get_courses(
 @router.get("/courses/saved", response_model=List[SavedCourseResponse])
 async def get_saved_courses(
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """
     List all saved courses for the authenticated user.
@@ -54,7 +54,7 @@ async def get_saved_courses(
 async def save_course(
     course_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """
     Save a course for offline access (idempotent).
@@ -67,7 +67,7 @@ async def save_course(
 async def unsave_course(
     course_id: str,
     current_user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """
     Unsave a course for the authenticated user (idempotent).
@@ -79,7 +79,7 @@ async def unsave_course(
 @router.get("/courses/{course_id}", response_model=CourseDetailResponse)
 async def get_course_detail(
     course_id: str,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_learning_db)
 ):
     """
     Get course details with modules and lessons.

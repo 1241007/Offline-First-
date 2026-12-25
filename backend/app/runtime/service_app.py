@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.core.database import dispose_all_domain_engines, get_domain_session_factory
 from app.core.errors import AuthException
 from app.core.rate_limit import limiter
+from app.core.security import validate_jwt_configuration
 from app.middleware.correlation import CorrelationIdMiddleware, correlation_id_var
 from app.observability.langsmith_config import (
     configure_langsmith,
@@ -68,6 +69,8 @@ def create_service_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info("%s started (env=%s)", service_name, settings.environment)
+        requires_signing = "auth" in configured_domains
+        validate_jwt_configuration(require_signing_key=requires_signing)
         configure_langsmith()
         configure_otel(app)
         start_redis_health_monitor()

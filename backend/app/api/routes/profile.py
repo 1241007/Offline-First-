@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.contracts.internal_learning import ProfileProvisioningPendingResponse
-from app.core.database import get_db
+from app.core.database import get_learning_db
 from app.core.deps import get_current_user_id
 from app.core.outbox import register_domain_event_handler
 from app.schemas.profile import ProfileResponse, ProfileUpdateRequest
@@ -30,7 +30,7 @@ register_domain_event_handler("learning", handle_learning_event)
 )
 async def get_profile(
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """
     Get user profile. Returns HTTP 202 PROFILE_PROVISIONING while eventual profile
@@ -54,7 +54,7 @@ async def get_profile(
 async def update_profile(
     data: ProfileUpdateRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_learning_db),
 ):
     """Update or create user profile in Core Learning DB."""
     service = ProfileService(db)

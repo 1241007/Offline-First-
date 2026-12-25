@@ -41,7 +41,10 @@ from app.repositories.course_repository import CourseRepository
 from app.repositories.learning_repository import LearningRepository
 from app.repositories.profile_repository import ProfileRepository
 from app.schemas.learning import LearningCourseResponse
-from app.services.profile_service import normalize_iso_language
+from app.services.profile_service import (
+    ensure_learner_account_active,
+    normalize_iso_language,
+)
 
 
 class LearningService:
@@ -60,6 +63,7 @@ class LearningService:
         offset: int = 0,
     ) -> List[LearningCourseResponse]:
         """Get user's in-progress courses with optional pagination."""
+        await ensure_learner_account_active(self.db, user_id)
         progress_records = await self.repo.get_user_course_progress(
             user_id=user_id,
             status="in_progress",
@@ -102,6 +106,7 @@ class LearningService:
         offset: int = 0,
     ) -> List[LearningCourseResponse]:
         """Get user's completed courses with optional pagination."""
+        await ensure_learner_account_active(self.db, user_id)
         progress_records = await self.repo.get_user_course_progress(
             user_id=user_id,
             status="completed",
@@ -121,6 +126,7 @@ class LearningService:
 
     async def enroll_in_course(self, user_id: str, course_id: str) -> bool:
         """Enroll user in a course and emit LEARNING_PROGRESS_UPDATED."""
+        await ensure_learner_account_active(self.db, user_id)
         course = await self.course_repo.get_course_by_id(course_id)
         if not course:
             return False
@@ -154,6 +160,7 @@ class LearningService:
 
     async def complete_lesson(self, user_id: str, lesson_id: str) -> bool:
         """Mark lesson complete, update course progress, and emit LEARNING_PROGRESS_UPDATED."""
+        await ensure_learner_account_active(self.db, user_id)
         query = select(Lesson).where(Lesson.id == lesson_id)
         lesson = (await self.db.execute(query)).scalar_one_or_none()
         if not lesson:

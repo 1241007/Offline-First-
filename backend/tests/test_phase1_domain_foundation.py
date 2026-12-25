@@ -45,6 +45,7 @@ EXPECTED_DOMAIN_TABLES = {
         "chat_generation_requests",
         "syllabus_documents",
         "syllabus_chunks",
+        "learner_context_projections",
         "outbox_events",
         "inbox_events",
     },

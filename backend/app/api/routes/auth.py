@@ -5,7 +5,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import get_auth_db
 from app.core.deps import get_current_user
 from app.core.rate_limit import limiter
 from app.core.security import get_jwks_document
@@ -42,7 +42,7 @@ async def get_jwks():
 async def register(
     request: Request,
     data: RegisterRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_auth_db),
 ):
     """Register a new user account with full name, email, mobile, and password."""
     service = AuthService(db)
@@ -54,7 +54,7 @@ async def register(
 async def login(
     request: Request,
     data: LoginRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_auth_db),
 ):
     """Authenticate with email or mobile number and password."""
     service = AuthService(db)
@@ -66,7 +66,7 @@ async def login(
 async def refresh_tokens(
     request: Request,
     data: RefreshTokenRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_auth_db),
 ):
     """Exchange a valid refresh token for a new access token and rotated refresh token."""
     service = AuthService(db)
@@ -76,7 +76,7 @@ async def refresh_tokens(
 @router.get("/me", response_model=UserMeResponse, status_code=status.HTTP_200_OK)
 async def get_me(
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_auth_db),
 ):
     """Retrieve identity details for the currently logged-in user."""
     service = AuthService(db)
@@ -87,7 +87,7 @@ async def get_me(
 async def logout(
     data: LogoutRequest = LogoutRequest(),
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_auth_db),
 ):
     """Revoke refresh tokens for the current user (single session or all sessions)."""
     service = AuthService(db)
@@ -102,7 +102,7 @@ from app.core.config import settings
 async def forgot_password(
     request: Request,
     data: ForgotPasswordRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_auth_db),
 ):
     """Request a password reset link/token."""
     service = AuthService(db)
@@ -228,7 +228,7 @@ async def reset_password_page(token: str = ""):
 async def reset_password(
     request: Request,
     data: ResetPasswordRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_auth_db),
 ):
     """Reset account password using a valid reset token."""
     service = AuthService(db)

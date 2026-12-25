@@ -4,6 +4,7 @@ from typing import List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 from app.repositories.course_repository import CourseRepository
+from app.services.profile_service import ensure_learner_account_active
 from app.schemas.course import (
     CourseListResponse,
     CourseDetailResponse,
@@ -18,6 +19,7 @@ class CourseService:
     """Service for course-related business logic"""
     
     def __init__(self, db: AsyncSession):
+        self.db = db
         self.repo = CourseRepository(db)
     
     async def get_courses(
@@ -115,6 +117,7 @@ class CourseService:
 
     async def get_saved_courses(self, user_id: str) -> List[SavedCourseResponse]:
         """Get all saved courses for the authenticated user"""
+        await ensure_learner_account_active(self.db, user_id)
         records = await self.repo.get_saved_courses_for_user(user_id)
         results = []
         for rec in records:
@@ -164,6 +167,7 @@ class CourseService:
 
     async def save_course(self, user_id: str, course_id: str) -> SavedCourseResponse:
         """Save a course for authenticated user (idempotent)"""
+        await ensure_learner_account_active(self.db, user_id)
         course = await self.repo.get_course_by_id(course_id)
         if not course:
             raise HTTPException(status_code=404, detail="Course not found")
@@ -209,6 +213,7 @@ class CourseService:
 
     async def unsave_course(self, user_id: str, course_id: str) -> SavedCourseActionResponse:
         """Unsave a course for authenticated user (idempotent)"""
+        await ensure_learner_account_active(self.db, user_id)
         course = await self.repo.get_course_by_id(course_id)
         if not course:
             raise HTTPException(status_code=404, detail="Course not found")

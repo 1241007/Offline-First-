@@ -82,6 +82,7 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             "syllabus_chunks_class_11",
             "syllabus_chunks_class_12",
             "syllabus_chunk_id_registry",
+            "learner_context_projections",
             "outbox_events",
             "inbox_events",
             "alembic_version_ai",
@@ -157,6 +158,31 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             )
         ).scalar()
         assert dist is not None and float(dist) < 1e-5
+        # Verify ai_0004 non-owner DML privileges on learner_context_projections
+        proj_uid = str(uuid.uuid4())
+        await conn.execute(
+            text(
+                "INSERT INTO learner_context_projections "
+                "(user_id, context_version, education_mode, board, class_grade, subject, preferred_language, account_status, updated_at) "
+                "VALUES (:uid, 1, 'school', 'CBSE', '10', 'Science', 'en', 'active', NOW())"
+            ),
+            {"uid": proj_uid},
+        )
+        got_ver = (
+            await conn.execute(
+                text("SELECT context_version FROM learner_context_projections WHERE user_id = :uid"),
+                {"uid": proj_uid},
+            )
+        ).scalar()
+        assert got_ver == 1
+        await conn.execute(
+            text("UPDATE learner_context_projections SET context_version = 2 WHERE user_id = :uid"),
+            {"uid": proj_uid},
+        )
+        await conn.execute(
+            text("DELETE FROM learner_context_projections WHERE user_id = :uid"),
+            {"uid": proj_uid},
+        )
         await conn.execute(text("DELETE FROM syllabus_chunks WHERE id = :id"), {"id": chunk_id})
         await conn.execute(text("DELETE FROM syllabus_documents WHERE id = :id"), {"id": doc_id})
     await ai_rt_eng.dispose()
@@ -180,43 +206,261 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             assert r_ai.status_code == 200
             assert r_ai.json()["checks"]["db:ai"]["ok"] is True
 
-        # 6. Phase 2: Split-DB Auth -> Learning outbox/inbox provisioning across separate PostgreSQL instances
-        from app.core.outbox import sweep_pending_outbox_events
+        # 6. Phase 2: Split-DB Auth -> Learning HTTP + outbox/inbox provisioning across separate PostgreSQL instances
         from app.core.database import get_domain_session_factory
-        from app.services.auth_service import AuthService
-        from app.services.profile_service import ProfileService
-        from app.schemas.auth import RegisterRequest
-        import app.api.routes.profile  # noqa: F401 - ensures learning inbox handler is registered
+        from app.core.rate_limit import limiter
 
         auth_factory = get_domain_session_factory("auth")
         learning_factory = get_domain_session_factory("learning")
         probe_email = f"phase2_split_{uuid.uuid4().hex[:8]}@example.com"
         probe_user_id = None
-        with patch.object(settings, "outbox_inline_dispatch", False):
-            async with auth_factory() as auth_sess:
-                reg = await AuthService(auth_sess).register(
-                    RegisterRequest(
-                        fullName="Split PG Learner",
-                        email=probe_email,
-                        password="Password123!",
+        internal_token = settings.get_internal_service_token()
+        assert internal_token is not None
+
+        prev_limiter = limiter.enabled
+        limiter.enabled = False
+        try:
+            with patch.object(settings, "outbox_inline_dispatch", False):
+                async with AsyncClient(
+                    transport=ASGITransport(app=core_app), base_url="http://test"
+                ) as core_c:
+                    reg_resp = await core_c.post(
+                        "/api/v1/auth/register",
+                        json={
+                            "fullName": "Split PG Learner",
+                            "email": probe_email,
+                            "password": "Password123!",
+                        },
                     )
-                )
-                probe_user_id = reg.user.id
+                    assert reg_resp.status_code == 201, reg_resp.text
+                    probe_user_id = reg_resp.json()["user"]["id"]
+                    token = reg_resp.json()["accessToken"]
 
-            # Before outbox sweep, Learning DB has no profile -> get_profile returns None (202 pending)
+                    # Identity-only /api/v1/auth/me succeeds from Auth DB
+                    me_resp = await core_c.get(
+                        "/api/v1/auth/me",
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                    assert me_resp.status_code == 200
+                    assert me_resp.json()["fullName"] == "Split PG Learner"
+
+                    # Before outbox sweep, GET /api/v1/profile against Learning DB returns 202
+                    p_pending = await core_c.get(
+                        "/api/v1/profile",
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                    assert p_pending.status_code == 202
+                    assert p_pending.json()["code"] == "PROFILE_PROVISIONING"
+
+                    # Sweep Auth outbox via HTTP -> delivers IDENTITY_USER_CREATED to Learning PostgreSQL DB
+                    sweep_resp = await core_c.post(
+                        "/internal/v1/outbox/sweep",
+                        json={"domain": "auth", "limit": 20},
+                        headers={"X-Internal-Service-Token": internal_token},
+                    )
+                    assert sweep_resp.status_code == 200
+                    assert sweep_resp.json()["domain"] == "auth"
+                    assert sweep_resp.json()["published"] >= 1
+
+                    # GET /api/v1/profile now returns 200 from Learning DB
+                    p_ready = await core_c.get(
+                        "/api/v1/profile",
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                    assert p_ready.status_code == 200
+                    assert p_ready.json()["fullName"] == "Split PG Learner"
+
+                    # 7. Phase 3: Core API -> AI API cross-DB HTTP outbox sync + fail-closed checks
+                    import httpx as _httpx
+                    from app.core import outbox as _outbox_mod
+
+                    # Simulate isolated processes: Core sweep only sees learning handler locally,
+                    # so delivery to AI must use HTTP -> ai_app /internal/v1/events/deliver.
+                    saved_ai_handler = _outbox_mod._DOMAIN_HANDLERS.get("ai")
+                    real_async_client = _httpx.AsyncClient
+
+                    class _SplitServiceHttpClient:
+                        def __init__(self, *args, **kwargs):
+                            self._timeout = kwargs.get("timeout", 5.0)
+
+                        async def __aenter__(self):
+                            return self
+
+                        async def __aexit__(self, exc_type, exc, tb):
+                            return False
+
+                        async def _dispatch(self, method: str, url: str, **kwargs):
+                            if url.startswith("http://ai-internal.local"):
+                                path = url[len("http://ai-internal.local") :]
+                                async with real_async_client(
+                                    transport=ASGITransport(app=ai_app),
+                                    base_url="http://ai-internal.local",
+                                    timeout=self._timeout,
+                                ) as c:
+                                    return await c.request(method, path, **kwargs)
+                            if url.startswith("http://learning-internal.local"):
+                                path = url[len("http://learning-internal.local") :]
+                                async with real_async_client(
+                                    transport=ASGITransport(app=core_app),
+                                    base_url="http://learning-internal.local",
+                                    timeout=self._timeout,
+                                ) as c:
+                                    return await c.request(method, path, **kwargs)
+                            raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+                        async def post(self, url: str, **kwargs):
+                            return await self._dispatch("POST", url, **kwargs)
+
+                        async def get(self, url: str, **kwargs):
+                            return await self._dispatch("GET", url, **kwargs)
+
+                    # Fail closed with 503 before Learning URL is reachable and before projection exists
+                    async with AsyncClient(transport=ASGITransport(app=ai_app), base_url="http://test") as ai_c:
+                        r_unavail = await ai_c.get(
+                            "/api/v1/syllabus/packs",
+                            headers={"Authorization": f"Bearer {token}"},
+                        )
+                        assert r_unavail.status_code == 503
+                        assert r_unavail.json()["code"] == "LEARNER_CONTEXT_UNAVAILABLE"
+
+                    # Fail closed with 409 when Learning HTTP returns 202 for an unprovisioned user
+                    unprov_uid = str(uuid.uuid4())
+                    unprov_token = reg_resp.json()["accessToken"]
+                    from app.core.security import create_access_token
+                    unprov_jwt = create_access_token(user_id=unprov_uid, email=f"{unprov_uid}@example.com")
+                    with (
+                        patch.object(settings, "learning_service_internal_url", "http://learning-internal.local"),
+                        patch("app.services.learner_context_resolver.httpx.AsyncClient", _SplitServiceHttpClient),
+                    ):
+                        async with AsyncClient(transport=ASGITransport(app=ai_app), base_url="http://test") as ai_c:
+                            r_pending = await ai_c.get(
+                                "/api/v1/syllabus/packs",
+                                headers={"Authorization": f"Bearer {unprov_jwt}"},
+                            )
+                            assert r_pending.status_code == 409
+                            assert r_pending.json()["code"] == "PROFILE_CONTEXT_PENDING"
+
+                    # Seed CBSE Class 10 Science and Class 12 Physics chunks in AI Postgres DB
+                    ai_factory = get_domain_session_factory("ai")
+                    doc10_id = str(uuid.uuid4())
+                    doc12_id = str(uuid.uuid4())
+                    chunk10_id = str(uuid.uuid4())
+                    chunk12_id = str(uuid.uuid4())
+                    async with ai_factory() as ai_sess:
+                        await ai_sess.execute(
+                            text(
+                                "INSERT INTO syllabus_documents (id, title, board, class_grade, subject, source_url, ingestion_status, chunk_count) "
+                                "VALUES (:d10, 'CBSE Class 10 Science Curriculum 2026-27', 'CBSE', '10', 'Science', 'https://cbseacademic.nic.in/curriculum_2026/sec_science.pdf', 'completed', 1), "
+                                "(:d12, 'CBSE Class 12 Physics Curriculum 2026-27', 'CBSE', '12', 'Physics', 'https://cbseacademic.nic.in/curriculum_2026/sr_physics.pdf', 'completed', 1)"
+                            ),
+                            {"d10": doc10_id, "d12": doc12_id},
+                        )
+                        await ai_sess.execute(
+                            text(
+                                "INSERT INTO syllabus_chunks (id, document_id, content, chunk_index, board, class_grade, subject, content_hash, corpus_version) "
+                                "VALUES (:c10, :d10, 'CBSE Class 10 Science passage.', 0, 'CBSE', '10', 'Science', 'h10', '1.0'), "
+                                "(:c12, :d12, 'CBSE Class 12 Physics passage.', 0, 'CBSE', '12', 'Physics', 'h12', '1.0')"
+                            ),
+                            {"c10": chunk10_id, "d10": doc10_id, "c12": chunk12_id, "d12": doc12_id},
+                        )
+                        await ai_sess.commit()
+
+                    try:
+                        # Update profile on core_api and deliver LEARNER_PROFILE_UPDATED over HTTP to ai_api
+                        with (
+                            patch.object(settings, "outbox_dispatch_mode", "http"),
+                            patch.object(settings, "ai_service_internal_url", "http://ai-internal.local"),
+                            patch.object(settings, "outbox_inline_dispatch", False),
+                            patch("app.core.outbox.httpx.AsyncClient", _SplitServiceHttpClient),
+                        ):
+                            put_resp = await core_c.put(
+                                "/api/v1/profile",
+                                headers={"Authorization": f"Bearer {token}"},
+                                json={
+                                    "full_name": "Split PG Learner",
+                                    "email": probe_email,
+                                    "interests": "Science",
+                                    "level": "Class 10",
+                                    "education_mode": "school",
+                                    "board": "CBSE",
+                                    "class_grade": "10",
+                                    "subject": "Science",
+                                    "preferred_language": "en",
+                                },
+                            )
+                            assert put_resp.status_code == 200
+
+                            # Remove local AI handler during Core sweep so HTTP delivery path runs
+                            _outbox_mod._DOMAIN_HANDLERS.pop("ai", None)
+                            http_deliveries = []
+                            try:
+                                # Restore AI handler only while ai_app handles the incoming HTTP POST
+                                class _AiHttpClient(_SplitServiceHttpClient):
+                                    async def _dispatch(self, method: str, url: str, **kwargs):
+                                        http_deliveries.append((method, url))
+                                        if saved_ai_handler is not None:
+                                            _outbox_mod._DOMAIN_HANDLERS["ai"] = saved_ai_handler
+                                        try:
+                                            return await super()._dispatch(method, url, **kwargs)
+                                        finally:
+                                            _outbox_mod._DOMAIN_HANDLERS.pop("ai", None)
+
+                                with patch("app.core.outbox.httpx.AsyncClient", _AiHttpClient):
+                                    learn_sweep = await core_c.post(
+                                        "/internal/v1/outbox/sweep",
+                                        json={"domain": "learning", "limit": 20},
+                                        headers={"X-Internal-Service-Token": internal_token},
+                                    )
+                                    assert learn_sweep.status_code == 200
+                                    assert learn_sweep.json()["published"] >= 1
+                                    assert any(
+                                        u.endswith("/internal/v1/events/deliver")
+                                        for _, u in http_deliveries
+                                    )
+                            finally:
+                                if saved_ai_handler is not None:
+                                    _outbox_mod._DOMAIN_HANDLERS["ai"] = saved_ai_handler
+
+                        # ai_api now enforces school CBSE Class 10 projection from AI DB
+                        async with AsyncClient(transport=ASGITransport(app=ai_app), base_url="http://test") as ai_c:
+                            r_packs = await ai_c.get(
+                                "/api/v1/syllabus/packs",
+                                headers={"Authorization": f"Bearer {token}"},
+                            )
+                            assert r_packs.status_code == 200
+                            pack_ids = [p["pack_id"] for p in r_packs.json()["packs"]]
+                            assert "cbse-10-science" in pack_ids
+                            assert "cbse-12-physics" not in pack_ids
+
+                            r_forbid = await ai_c.get(
+                                "/api/v1/syllabus/packs/cbse-12-physics/manifest",
+                                headers={"Authorization": f"Bearer {token}"},
+                            )
+                            assert r_forbid.status_code == 403
+                    finally:
+                        async with ai_factory() as ai_sess:
+                            await ai_sess.execute(
+                                text("DELETE FROM syllabus_chunks WHERE id IN (:c10, :c12)"),
+                                {"c10": chunk10_id, "c12": chunk12_id},
+                            )
+                            await ai_sess.execute(
+                                text("DELETE FROM syllabus_documents WHERE id IN (:d10, :d12)"),
+                                {"d10": doc10_id, "d12": doc12_id},
+                            )
+                            await ai_sess.execute(
+                                text("DELETE FROM learner_context_projections WHERE user_id = :uid"),
+                                {"uid": probe_user_id},
+                            )
+                            await ai_sess.execute(
+                                text("DELETE FROM inbox_events WHERE aggregate_id = :uid"),
+                                {"uid": probe_user_id},
+                            )
+                            await ai_sess.commit()
+        finally:
+            limiter.enabled = prev_limiter
+
+        if probe_user_id:
             async with learning_factory() as learn_sess:
-                assert await ProfileService(learn_sess).get_profile(probe_user_id) is None
-
-            # Sweep Auth outbox -> delivers IDENTITY_USER_CREATED to Learning PostgreSQL DB
-            async with auth_factory() as auth_sess:
-                sweep = await sweep_pending_outbox_events(auth_sess, domain="auth", limit=20)
-                assert sweep.published >= 1
-
-            async with learning_factory() as learn_sess:
-                prof = await ProfileService(learn_sess).get_profile(probe_user_id)
-                assert prof is not None
-                assert prof.full_name == "Split PG Learner"
-                # Cleanup test rows across both isolated Postgres DBs
                 await learn_sess.execute(
                     text("DELETE FROM user_profiles WHERE user_id = :uid"),
                     {"uid": probe_user_id},

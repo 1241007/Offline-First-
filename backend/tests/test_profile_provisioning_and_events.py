@@ -331,3 +331,89 @@ async def test_profile_update_emits_monotonic_events_and_does_not_mutate_auth_mo
             ).status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_domain_db_routing_uses_domain_urls_without_get_db_override(tmp_path):
+    """Verify HTTP routes and /internal/v1/outbox/sweep target distinct auth/learning DBs."""
+    from app.core.database import dispose_all_domain_engines
+    from app.services_entrypoints.core_api import app as core_app
+    from scripts.run_domain_migrations import run_domain_command
+
+    auth_db_path = tmp_path / "split_auth.db"
+    learn_db_path = tmp_path / "split_learning.db"
+    auth_url = f"sqlite:///{auth_db_path.as_posix()}"
+    learn_url = f"sqlite:///{learn_db_path.as_posix()}"
+
+    run_domain_command("auth", "upgrade", "head", url=auth_url)
+    run_domain_command("learning", "upgrade", "head", url=learn_url)
+
+    await dispose_all_domain_engines()
+    internal_token = settings.get_internal_service_token()
+    assert internal_token is not None
+    core_app.dependency_overrides.clear()
+
+    with (
+        patch.object(settings, "auth_database_url", f"sqlite+aiosqlite:///{auth_db_path.as_posix()}"),
+        patch.object(settings, "learning_database_url", f"sqlite+aiosqlite:///{learn_db_path.as_posix()}"),
+        patch.object(settings, "outbox_inline_dispatch", False),
+    ):
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=core_app), base_url="http://test"
+            ) as client:
+                reg = await client.post(
+                    "/api/v1/auth/register",
+                    json={
+                        "fullName": "Split Route User",
+                        "email": "split_route@example.com",
+                        "password": "Password123!",
+                    },
+                )
+                assert reg.status_code == 201, reg.text
+                token = reg.json()["accessToken"]
+                user_id = reg.json()["user"]["id"]
+
+                # Auth /me reads Auth DB directly -> succeeds immediately
+                me_resp = await client.get(
+                    "/api/v1/auth/me",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert me_resp.status_code == 200
+                assert me_resp.json()["fullName"] == "Split Route User"
+
+                # Learning /profile reads separate Learning DB -> 202 before sweep
+                p_pending = await client.get(
+                    "/api/v1/profile",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert p_pending.status_code == 202
+
+                # Sweep Auth DB outbox -> delivers IDENTITY_USER_CREATED into Learning DB
+                sweep_resp = await client.post(
+                    "/internal/v1/outbox/sweep",
+                    json={"domain": "auth", "limit": 20},
+                    headers={"X-Internal-Service-Token": internal_token},
+                )
+                assert sweep_resp.status_code == 200
+                assert sweep_resp.json()["domain"] == "auth"
+                assert sweep_resp.json()["published"] >= 1
+
+                # Learning /profile now reads created row from Learning DB -> 200
+                p_ready = await client.get(
+                    "/api/v1/profile",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                assert p_ready.status_code == 200
+                assert p_ready.json()["fullName"] == "Split Route User"
+                assert p_ready.json()["email"] == "split_route@example.com"
+
+                # Internal Learning endpoint reads Learning DB directly
+                ctx_resp = await client.get(
+                    f"/internal/v1/learners/{user_id}/curriculum-context",
+                    headers={"X-Internal-Service-Token": internal_token},
+                )
+                assert ctx_resp.status_code == 200
+                assert ctx_resp.json()["context_version"] == 1
+        finally:
+            await dispose_all_domain_engines()

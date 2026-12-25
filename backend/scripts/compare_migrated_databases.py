@@ -34,6 +34,7 @@ DOMAIN_TABLES: Dict[str, tuple[str, ...]] = {
         "syllabus_documents",
         "syllabus_chunks",
         "syllabus_chunk_id_registry",
+        "learner_context_projections",
         "outbox_events",
         "inbox_events",
     ),

@@ -28,7 +28,7 @@ from app.graphs import (
     run_rag_graph,
     run_tutor_graph,
 )
-from app.models import Message, Roadmap, RoadmapAssessmentSession, RoadmapGenerationJob
+from app.models import LearnerContextProjection, Message, Roadmap, RoadmapAssessmentSession, RoadmapGenerationJob
 from app.middleware.correlation import correlation_id_var
 from app.observability.langsmith_config import reset_langsmith_state
 from app.schemas.rag import AppMode, EvidenceOutcome, RAGRequestContext, RouteDecision
@@ -236,6 +236,19 @@ async def test_chat_graph_routing_and_named_conditional_spans(
         service.memory_service, "get_relevant_memory_context", AsyncMock(return_value="")
     )
     monkeypatch.setattr(service_cls, "_generate_title", AsyncMock(return_value="Workflow test"))
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
     conversation = await service.create_conversation(user_id="test-user-id")
 
     async def route_query(query: str, context: RAGRequestContext):
@@ -348,9 +361,23 @@ async def test_chat_graph_routing_and_named_conditional_spans(
 @pytest.mark.asyncio
 async def test_chat_and_rag_graph_state_redaction_preserves_diagnostics(
     client: Any,
+    db_session: Any,
     monkeypatch: pytest.MonkeyPatch,
     langsmith_server: _RecordingLangSmithServer,
 ):
+    await db_session.merge(
+        LearnerContextProjection(
+            user_id="test-user-id",
+            context_version=1,
+            education_mode="general",
+            board=None,
+            class_grade=None,
+            subject=None,
+            preferred_language="en",
+            account_status="active",
+        )
+    )
+    await db_session.commit()
     monkeypatch.setattr(settings, "langsmith_capture_content", False)
     monkeypatch.setattr(
         "app.services.memory_service.MemoryService.extract_and_save_memories",
@@ -504,6 +531,10 @@ async def test_chat_service_direct_send_stream_and_authorization(
     service = ChatService(db_session)
     service_module = importlib.import_module("app.services.chat_service")
     user_id = "workflow-direct-user"
+    await db_session.merge(
+        LearnerContextProjection(user_id=user_id, education_mode="general", account_status="active")
+    )
+    await db_session.commit()
     conversation = await service.create_conversation(user_id=user_id)
     original_run_chat_graph = service_module.run_chat_graph
     graph_calls = AsyncMock(wraps=original_run_chat_graph)
