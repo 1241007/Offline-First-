@@ -1,7 +1,61 @@
 package com.offline_First.data.remote
 
+import com.offline_First.data.staging.LearningPathItem
+import com.offline_First.data.staging.LessonPackItem
+import com.offline_First.data.staging.RoadmapFaqItem
+import com.offline_First.data.staging.RoadmapModuleData
+import com.offline_First.data.staging.RoadmapProjectItem
+import com.offline_First.data.staging.VisualRoadmapNode
+import com.offline_First.domain.model.PythonModule
+import com.offline_First.domain.model.StaticRoadmapCatalog
+import com.offline_First.domain.model.StaticRoadmapTrack
+import com.offline_First.domain.model.WebDevNode
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+
+@Serializable
+data class StaticCatalogDto(
+    val roleBasedCourses: List<String> = emptyList(),
+    val skillBasedCourses: List<String> = emptyList(),
+    val learningPaths: List<LearningPathItem> = emptyList(),
+    val lessonPacks: List<LessonPackItem> = emptyList(),
+    val projects: List<RoadmapProjectItem> = emptyList()
+) {
+    fun toDomain(): StaticRoadmapCatalog = StaticRoadmapCatalog(
+        roleBasedCourses = roleBasedCourses,
+        skillBasedCourses = skillBasedCourses,
+        learningPaths = learningPaths,
+        lessonPacks = lessonPacks,
+        projects = projects
+    )
+}
+
+@Serializable
+data class StaticRoadmapTrackDto(
+    val slug: String,
+    val title: String,
+    val description: String = "",
+    val category: String = "Skill-based",
+    val visualNodes: List<VisualRoadmapNode> = emptyList(),
+    val stagingModules: List<RoadmapModuleData> = emptyList(),
+    val studyModules: List<PythonModule> = emptyList(),
+    val webdevNodes: List<WebDevNode> = emptyList(),
+    val faqs: List<RoadmapFaqItem> = emptyList(),
+    val projects: List<RoadmapProjectItem> = emptyList()
+) {
+    fun toDomain(): StaticRoadmapTrack = StaticRoadmapTrack(
+        slug = slug,
+        title = title,
+        description = description,
+        category = category,
+        visualNodes = visualNodes,
+        stagingModules = stagingModules,
+        studyModules = studyModules,
+        webdevNodes = webdevNodes,
+        faqs = faqs,
+        projects = projects
+    )
+}
 
 @Serializable
 data class RoadmapDto(

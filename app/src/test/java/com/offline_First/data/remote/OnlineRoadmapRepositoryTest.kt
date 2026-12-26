@@ -850,5 +850,89 @@ class OnlineRoadmapRepositoryTest {
         assertEquals("Cloud Engineer Roadmap", savedRes.getOrThrow().title)
         assertEquals(0, server.requestCount)
     }
+
+    @Test
+    fun getStaticCatalogAndTrack_neverAutomaticallyCacheOffline_untilUserExplicitlySaves() = runBlocking {
+        val testDb = com.offline_First.data.local.InMemoryChatCacheDatabase()
+        var isOnline = true
+        val repo = OnlineRoadmapRepository(
+            context = null,
+            userIdProvider = { "user-static" },
+            cacheDb = testDb,
+            isOnlineProvider = { isOnline }
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "roleBasedCourses": ["Frontend Development"],
+                      "skillBasedCourses": ["Python Programming"],
+                      "learningPaths": [],
+                      "lessonPacks": [],
+                      "projects": []
+                    }
+                    """.trimIndent()
+                )
+        )
+        val catOnline = repo.getStaticCatalog()
+        assertTrue(catOnline.isSuccess)
+        assertEquals(listOf("Frontend Development"), catOnline.getOrThrow().roleBasedCourses)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "slug": "python",
+                      "title": "Python Programming",
+                      "description": "Python track",
+                      "category": "Skill-based",
+                      "visualNodes": [{"id":"basics_center","title":"Learn the Basics","section":"Basics","isMajor":true}],
+                      "stagingModules": [],
+                      "studyModules": [],
+                      "webdevNodes": [],
+                      "faqs": [],
+                      "projects": []
+                    }
+                    """.trimIndent()
+                )
+        )
+        val pyOnline = repo.getStaticRoadmap("python")
+        assertTrue(pyOnline.isSuccess)
+        assertEquals(1, pyOnline.getOrThrow().visualNodes.size)
+        // Must NOT auto-cache unsaved static track in SQLite
+        assertNull(testDb.getSavedStaticRoadmapPayload("user-static", "python"))
+
+        // Switching offline when unsaved must fail cleanly for both catalog and track
+        isOnline = false
+        assertTrue(repo.getStaticCatalog().isFailure)
+        assertTrue(repo.getStaticRoadmap("python").isFailure)
+
+        // Switching online and explicitly bookmarking persists static payload for offline viewing
+        isOnline = true
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"id":"python-developer","title":"Python Programming","category":"Skill-based","description":"Python","level":"All Levels","duration":"12 weeks","stages":1,"icon":"code","accentTheme":"primary","items":[]}""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"slug":"python","title":"Python Programming","description":"Python","category":"Skill-based","visualNodes":[{"id":"basics_center","title":"Learn the Basics","section":"Basics","isMajor":true}],"stagingModules":[],"studyModules":[],"webdevNodes":[],"faqs":[],"projects":[]}""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"id":"saved-1","userId":"user-static","roadmapId":"python-developer","roadmapType":"system","savedAt":"2026-12-26T00:00:00Z","title":"Python Programming","category":"Skill-based","description":"Python","skills":[],"level":"All Levels","duration":"12 weeks","stages":1,"icon":"code","accentTheme":"primary"}""")
+        )
+        assertTrue(repo.saveRoadmap("python-developer").isSuccess)
+
+        isOnline = false
+        val pyOfflineAfterSave = repo.getStaticRoadmap("python")
+        assertTrue(pyOfflineAfterSave.isSuccess)
+        assertEquals("basics_center", pyOfflineAfterSave.getOrThrow().visualNodes.first().id)
+
+        // Unsave removes offline static payload cleanly
+        assertTrue(repo.unsaveRoadmap("python-developer").isSuccess)
+        assertTrue(repo.getStaticRoadmap("python").isFailure)
+    }
 }
 

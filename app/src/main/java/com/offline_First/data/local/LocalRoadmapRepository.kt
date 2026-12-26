@@ -7,6 +7,8 @@ import com.offline_First.domain.model.PersonalizedRoadmapDetail
 import com.offline_First.domain.model.RoadmapAccentTheme
 import com.offline_First.domain.model.RoadmapDetail
 import com.offline_First.domain.model.RoadmapOption
+import com.offline_First.domain.model.StaticRoadmapCatalog
+import com.offline_First.domain.model.StaticRoadmapTrack
 import com.offline_First.domain.model.TopicLearningContent
 import com.offline_First.domain.model.TopicReviewResult
 import com.offline_First.domain.model.TopicAssessmentResult
@@ -28,7 +30,9 @@ class LocalRoadmapRepository(
         } catch (_: Throwable) {
             null
         }
-    }
+    },
+    private val staticCatalog: StaticRoadmapCatalog? = null,
+    private val staticTracks: Map<String, StaticRoadmapTrack> = emptyMap()
 ) : RoadmapRepository {
 
     private val categories = listOf(
@@ -192,6 +196,19 @@ class LocalRoadmapRepository(
                 items = emptyList()
             )
         )
+    }
+
+    override suspend fun getStaticCatalog(): Result<StaticRoadmapCatalog> {
+        return staticCatalog?.let { Result.success(it) }
+            ?: Result.failure(UnsupportedOperationException("Offline local roadmap repository has no static catalog"))
+    }
+
+    override suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrack> {
+        val key = slug.trim().lowercase()
+        val match = staticTracks[key]
+            ?: staticTracks.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+        return match?.let { Result.success(it) }
+            ?: Result.failure(NoSuchElementException("Static roadmap '$slug' not available in local test fixtures"))
     }
 
     override suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>> =

@@ -22,7 +22,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.offline_First.data.staging.PythonRoadmapStagingData
 import com.offline_First.data.staging.VisualRoadmapNode
 import com.offline_First.ui.theme.*
 
@@ -33,11 +32,15 @@ import com.offline_First.ui.theme.*
  */
 @Composable
 fun EduNovaPythonVisualRoadmapDiagram(
+    nodes: List<VisualRoadmapNode>,
     selectedNodeId: String?,
     completedTopicIds: Set<String>,
     onSelectNode: (VisualRoadmapNode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val nodesById = remember(nodes) { nodes.associateBy { it.id } }
+    fun node(id: String): VisualRoadmapNode =
+        nodesById[id] ?: VisualRoadmapNode(id = id, title = id, section = "")
     val canvasWidth = 640.dp
     var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val nodeCoords = remember { mutableStateMapOf<String, LayoutCoordinates>() }
@@ -125,7 +128,7 @@ fun EduNovaPythonVisualRoadmapDiagram(
 
             // Top Header: Root "Python" -> Learn the Basics
             val rootPillB = getBounds("python_root_pill")
-            val basicsB = getBounds(PythonRoadmapStagingData.BASICS_CENTER_NODE.id)
+            val basicsB = getBounds(node("basics_center").id)
             if (rootPillB != null && basicsB != null) {
                 drawStraightLine(Offset(rootPillB.center.x, rootPillB.bottom), Offset(basicsB.center.x, basicsB.top))
             }
@@ -134,12 +137,12 @@ fun EduNovaPythonVisualRoadmapDiagram(
             basicsB?.let { b ->
                 val leftAnchor = Offset(b.left, b.center.y)
                 listOf(
-                    PythonRoadmapStagingData.NODE_SYNTAX.id,
-                    PythonRoadmapStagingData.NODE_VARIABLES.id,
-                    PythonRoadmapStagingData.NODE_OPERATORS.id,
-                    PythonRoadmapStagingData.NODE_STRINGS.id,
-                    PythonRoadmapStagingData.NODE_CONDITIONALS.id,
-                    PythonRoadmapStagingData.NODE_LOOPS.id
+                    node("node_syntax").id,
+                    node("node_variables").id,
+                    node("node_operators").id,
+                    node("node_strings").id,
+                    node("node_conditionals").id,
+                    node("node_loops").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(leftAnchor, Offset(targetB.right, targetB.center.y), isLeft = true)
@@ -148,8 +151,8 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // Operators -> Operators @
-            val opB = getBounds(PythonRoadmapStagingData.NODE_OPERATORS.id)
-            val opAtB = getBounds(PythonRoadmapStagingData.NODE_OPERATORS_AT.id)
+            val opB = getBounds(node("node_operators").id)
+            val opAtB = getBounds(node("node_operators_at").id)
             if (opB != null && opAtB != null) {
                 drawStraightLine(Offset(opB.right, opB.center.y), Offset(opAtB.left, opAtB.center.y), isDashed = true)
             }
@@ -158,12 +161,12 @@ fun EduNovaPythonVisualRoadmapDiagram(
             basicsB?.let { b ->
                 val rightAnchor = Offset(b.right, b.center.y)
                 listOf(
-                    PythonRoadmapStagingData.NODE_LISTS.id,
-                    PythonRoadmapStagingData.NODE_DICTS.id,
-                    PythonRoadmapStagingData.NODE_CASTING.id,
-                    PythonRoadmapStagingData.NODE_FUNCTIONS.id,
-                    PythonRoadmapStagingData.NODE_EXCEPTIONS.id,
-                    PythonRoadmapStagingData.NODE_COMMENTS.id
+                    node("node_lists").id,
+                    node("node_dicts").id,
+                    node("node_casting").id,
+                    node("node_functions").id,
+                    node("node_exceptions").id,
+                    node("node_comments").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(rightAnchor, Offset(targetB.left, targetB.center.y), isLeft = false)
@@ -172,9 +175,9 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // Lists -> Tuples -> Sets
-            val listsB = getBounds(PythonRoadmapStagingData.NODE_LISTS.id)
-            val tuplesB = getBounds(PythonRoadmapStagingData.NODE_TUPLES.id)
-            val setsB = getBounds(PythonRoadmapStagingData.NODE_SETS.id)
+            val listsB = getBounds(node("node_lists").id)
+            val tuplesB = getBounds(node("node_tuples").id)
+            val setsB = getBounds(node("node_sets").id)
             if (listsB != null && tuplesB != null) {
                 drawStraightLine(Offset(listsB.right, listsB.center.y), Offset(tuplesB.left, tuplesB.center.y), isDashed = true)
             }
@@ -183,14 +186,14 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // Comments -> Type Annot.
-            val commentsB = getBounds(PythonRoadmapStagingData.NODE_COMMENTS.id)
-            val annotB = getBounds(PythonRoadmapStagingData.NODE_SCOPE_ANNOT.id)
+            val commentsB = getBounds(node("node_comments").id)
+            val annotB = getBounds(node("node_scope_annot").id)
             if (commentsB != null && annotB != null) {
                 drawStraightLine(Offset(commentsB.right, commentsB.center.y), Offset(annotB.left, annotB.center.y), isDashed = true)
             }
 
             // Basics -> DSA Center
-            val dsaB = getBounds(PythonRoadmapStagingData.DSA_CENTER_NODE.id)
+            val dsaB = getBounds(node("dsa_center").id)
             if (basicsB != null && dsaB != null) {
                 drawStraightLine(Offset(basicsB.center.x, basicsB.bottom), Offset(dsaB.center.x, dsaB.top))
             }
@@ -198,12 +201,12 @@ fun EduNovaPythonVisualRoadmapDiagram(
             // DSA -> Subtopics Column (Arrays, HashMaps, Heaps/Stacks, BST, Recursion, Sorting)
             dsaB?.let { b ->
                 val dsaSubtopics = listOf(
-                    PythonRoadmapStagingData.NODE_ARRAYS_LISTS.id,
-                    PythonRoadmapStagingData.NODE_HASH_MAPS.id,
-                    PythonRoadmapStagingData.NODE_STACKS_QUEUES.id,
-                    PythonRoadmapStagingData.NODE_BST.id,
-                    PythonRoadmapStagingData.NODE_RECURSION.id,
-                    PythonRoadmapStagingData.NODE_SORTING_SEARCHING.id
+                    node("node_arrays_lists").id,
+                    node("node_hash_maps").id,
+                    node("node_stacks_queues").id,
+                    node("node_bst").id,
+                    node("node_recursion").id,
+                    node("node_sorting_searching").id
                 )
                 var prevAnchor = Offset(b.center.x, b.bottom)
                 dsaSubtopics.forEach { id ->
@@ -215,7 +218,7 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // DSA -> Package Managers (Left Branch)
-            val pkgMgrB = getBounds(PythonRoadmapStagingData.NODE_PKG_MANAGERS.id)
+            val pkgMgrB = getBounds(node("node_pkg_managers").id)
             if (dsaB != null && pkgMgrB != null) {
                 drawOrthogonalPath(Offset(dsaB.left, dsaB.center.y), Offset(pkgMgrB.right, pkgMgrB.center.y))
             }
@@ -223,7 +226,7 @@ fun EduNovaPythonVisualRoadmapDiagram(
             // Package Managers -> Top Grid (PyPI, Pip, Conda, UV, Poetry, PDM)
             pkgMgrB?.let { b ->
                 val topAnchor = Offset(b.center.x, b.top)
-                getBounds(PythonRoadmapStagingData.NODE_POETRY.id)?.let { pB ->
+                getBounds(node("node_poetry").id)?.let { pB ->
                     drawStraightLine(topAnchor, Offset(pB.center.x, pB.bottom), isDashed = true)
                 }
             }
@@ -231,17 +234,17 @@ fun EduNovaPythonVisualRoadmapDiagram(
             // Package Managers -> Bottom Chain (Common Packages, pyproject, Comprehensions, etc.)
             pkgMgrB?.let { b ->
                 val bottomAnchor = Offset(b.center.x, b.bottom)
-                getBounds(PythonRoadmapStagingData.NODE_COMMON_PACKAGES.id)?.let { cB ->
+                getBounds(node("node_common_packages").id)?.let { cB ->
                     drawStraightLine(bottomAnchor, Offset(cB.center.x, cB.top))
                 }
             }
             val pkgSubChain = listOf(
-                PythonRoadmapStagingData.NODE_COMMON_PACKAGES.id,
-                PythonRoadmapStagingData.NODE_PYPROJECT.id,
-                PythonRoadmapStagingData.NODE_COMPREHENSIONS.id,
-                PythonRoadmapStagingData.NODE_GENERATOR_EXPRESSIONS.id,
-                PythonRoadmapStagingData.NODE_PARADIGMS.id,
-                PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS.id
+                node("node_common_packages").id,
+                node("node_pyproject").id,
+                node("node_comprehensions").id,
+                node("node_generator_expressions").id,
+                node("node_paradigms").id,
+                node("node_context_managers").id
             )
             for (i in 0 until pkgSubChain.size - 1) {
                 val curB = getBounds(pkgSubChain[i])
@@ -252,30 +255,30 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // DSA -> Modules (Right Branch)
-            val modulesB = getBounds(PythonRoadmapStagingData.NODE_MODULES.id)
+            val modulesB = getBounds(node("node_modules").id)
             if (dsaB != null && modulesB != null) {
                 drawOrthogonalPath(Offset(dsaB.right, dsaB.center.y), Offset(modulesB.left, modulesB.center.y))
             }
 
             // Builtin / Custom -> Modules
-            val builtinB = getBounds(PythonRoadmapStagingData.NODE_BUILTIN.id)
+            val builtinB = getBounds(node("node_builtin").id)
             if (builtinB != null && modulesB != null) {
                 drawStraightLine(Offset(builtinB.center.x, builtinB.bottom), Offset(builtinB.center.x, modulesB.top), isDashed = true)
             }
-            val customB = getBounds(PythonRoadmapStagingData.NODE_CUSTOM.id)
+            val customB = getBounds(node("node_custom").id)
             if (customB != null && modulesB != null) {
                 drawStraightLine(Offset(customB.center.x, customB.bottom), Offset(customB.center.x, modulesB.top), isDashed = true)
             }
 
             // Modules Chain (Modules -> Error Handling -> Lambdas -> Decorators -> Iterators -> Regex -> Variable Scope)
             val modulesChain = listOf(
-                PythonRoadmapStagingData.NODE_MODULES.id,
-                PythonRoadmapStagingData.NODE_ERROR_HANDLING.id,
-                PythonRoadmapStagingData.NODE_LAMBDAS.id,
-                PythonRoadmapStagingData.NODE_DECORATORS.id,
-                PythonRoadmapStagingData.NODE_ITERATORS.id,
-                PythonRoadmapStagingData.NODE_REGEX.id,
-                PythonRoadmapStagingData.NODE_VARIABLE_SCOPE.id
+                node("node_modules").id,
+                node("node_error_handling").id,
+                node("node_lambdas").id,
+                node("node_decorators").id,
+                node("node_iterators").id,
+                node("node_regex").id,
+                node("node_variable_scope").id
             )
             for (i in 0 until modulesChain.size - 1) {
                 val curB = getBounds(modulesChain[i])
@@ -286,8 +289,8 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // DSA Subtopics Bottom -> OOP Center
-            val sortingB = getBounds(PythonRoadmapStagingData.NODE_SORTING_SEARCHING.id)
-            val oopB = getBounds(PythonRoadmapStagingData.OOP_CENTER_NODE.id)
+            val sortingB = getBounds(node("node_sorting_searching").id)
+            val oopB = getBounds(node("oop_center").id)
             if (sortingB != null && oopB != null) {
                 drawStraightLine(Offset(sortingB.center.x, sortingB.bottom), Offset(oopB.center.x, oopB.top))
             }
@@ -295,13 +298,13 @@ fun EduNovaPythonVisualRoadmapDiagram(
             // OOP Center -> OOP Subtopics (Classes, Methods, Inheritance, Encapsulation)
             oopB?.let { b ->
                 val oopSubAnchor = Offset(b.center.x, b.bottom)
-                getBounds(PythonRoadmapStagingData.NODE_CLASSES.id)?.let { cB ->
+                getBounds(node("node_classes").id)?.let { cB ->
                     drawStraightLine(oopSubAnchor, Offset(cB.center.x, cB.top), isDashed = true)
                 }
             }
 
             // OOP -> Right Branch to Environments and Static Typing
-            val staticTypingB = getBounds(PythonRoadmapStagingData.NODE_STATIC_TYPING.id)
+            val staticTypingB = getBounds(node("node_static_typing").id)
             if (oopB != null && staticTypingB != null) {
                 drawOrthogonalPath(Offset(oopB.right, oopB.center.y), Offset(staticTypingB.left, staticTypingB.center.y))
             }
@@ -309,12 +312,12 @@ fun EduNovaPythonVisualRoadmapDiagram(
             // Static Typing -> Subtopics (typing, mypy, pyright, pyre, pydantic)
             staticTypingB?.let { b ->
                 val typingChain = listOf(
-                    PythonRoadmapStagingData.NODE_STATIC_TYPING.id,
-                    PythonRoadmapStagingData.NODE_TYPING.id,
-                    PythonRoadmapStagingData.NODE_MYPY.id,
-                    PythonRoadmapStagingData.NODE_PYRIGHT.id,
-                    PythonRoadmapStagingData.NODE_PYRE.id,
-                    PythonRoadmapStagingData.NODE_PYDANTIC.id
+                    node("node_static_typing").id,
+                    node("node_typing").id,
+                    node("node_mypy").id,
+                    node("node_pyright").id,
+                    node("node_pyre").id,
+                    node("node_pydantic").id
                 )
                 for (i in 0 until typingChain.size - 1) {
                     val curB = getBounds(typingChain[i])
@@ -326,8 +329,8 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // OOP Subtopics Bottom -> Concurrency Center
-            val inheritanceB = getBounds(PythonRoadmapStagingData.NODE_INHERITANCE.id)
-            val concurrencyB = getBounds(PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE.id)
+            val inheritanceB = getBounds(node("node_inheritance").id)
+            val concurrencyB = getBounds(node("concurrency_center").id)
             if (inheritanceB != null && concurrencyB != null) {
                 drawStraightLine(Offset(concurrencyB.center.x, inheritanceB.bottom + 8f), Offset(concurrencyB.center.x, concurrencyB.top))
             }
@@ -335,12 +338,12 @@ fun EduNovaPythonVisualRoadmapDiagram(
             // Concurrency -> Subtopics (Multiprocessing, Asynchrony, GIL, Threading, glob)
             concurrencyB?.let { b ->
                 val concChain = listOf(
-                    PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE.id,
-                    PythonRoadmapStagingData.NODE_MULTIPROCESSING.id,
-                    PythonRoadmapStagingData.NODE_ASYNCHRONY.id,
-                    PythonRoadmapStagingData.NODE_GIL.id,
-                    PythonRoadmapStagingData.NODE_THREADING.id,
-                    PythonRoadmapStagingData.NODE_GLOB.id
+                    node("concurrency_center").id,
+                    node("node_multiprocessing").id,
+                    node("node_asynchrony").id,
+                    node("node_gil").id,
+                    node("node_threading").id,
+                    node("node_glob").id
                 )
                 for (i in 0 until concChain.size - 1) {
                     val curB = getBounds(concChain[i])
@@ -352,14 +355,14 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // Context Managers -> Learn a Framework (Left Branch)
-            val ctxMgrB = getBounds(PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS.id)
-            val frameworkB = getBounds(PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK.id)
+            val ctxMgrB = getBounds(node("node_context_managers").id)
+            val frameworkB = getBounds(node("node_learn_framework").id)
             if (ctxMgrB != null && frameworkB != null) {
                 drawStraightLine(Offset(ctxMgrB.center.x, ctxMgrB.bottom), Offset(frameworkB.center.x, frameworkB.top))
             }
 
             // Concurrency -> Code Formatting (Right Branch)
-            val codeFormatB = getBounds(PythonRoadmapStagingData.NODE_CODE_FORMATTING.id)
+            val codeFormatB = getBounds(node("node_code_formatting").id)
             if (concurrencyB != null && codeFormatB != null) {
                 drawOrthogonalPath(Offset(concurrencyB.right, concurrencyB.center.y), Offset(codeFormatB.left, codeFormatB.center.y))
             }
@@ -368,9 +371,9 @@ fun EduNovaPythonVisualRoadmapDiagram(
             codeFormatB?.let { b ->
                 val leftAnchor = Offset(b.left, b.center.y)
                 listOf(
-                    PythonRoadmapStagingData.NODE_YAPF.id,
-                    PythonRoadmapStagingData.NODE_BLACK.id,
-                    PythonRoadmapStagingData.NODE_RUFF.id
+                    node("node_yapf").id,
+                    node("node_black").id,
+                    node("node_ruff").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(leftAnchor, Offset(targetB.right, targetB.center.y), isLeft = true)
@@ -379,12 +382,12 @@ fun EduNovaPythonVisualRoadmapDiagram(
             }
 
             // Code Formatting -> File Handling -> Testing
-            val fileHandlingB = getBounds(PythonRoadmapStagingData.NODE_FILE_HANDLING.id)
+            val fileHandlingB = getBounds(node("node_file_handling").id)
             if (codeFormatB != null && fileHandlingB != null) {
                 drawStraightLine(Offset(codeFormatB.center.x, codeFormatB.bottom), Offset(fileHandlingB.center.x, fileHandlingB.top))
             }
 
-            val testingB = getBounds(PythonRoadmapStagingData.TESTING_CENTER_NODE.id)
+            val testingB = getBounds(node("testing_center").id)
             if (fileHandlingB != null && testingB != null) {
                 drawStraightLine(Offset(fileHandlingB.center.x, fileHandlingB.bottom), Offset(testingB.center.x, testingB.top))
             }
@@ -393,10 +396,10 @@ fun EduNovaPythonVisualRoadmapDiagram(
             testingB?.let { b ->
                 val rightAnchor = Offset(b.right, b.center.y)
                 listOf(
-                    PythonRoadmapStagingData.NODE_TOX.id,
-                    PythonRoadmapStagingData.NODE_UNITTEST.id,
-                    PythonRoadmapStagingData.NODE_DOCTEST.id,
-                    PythonRoadmapStagingData.NODE_PYTEST.id
+                    node("node_tox").id,
+                    node("node_unittest").id,
+                    node("node_doctest").id,
+                    node("node_pytest").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(rightAnchor, Offset(targetB.left, targetB.center.y), isLeft = false)
@@ -531,85 +534,85 @@ fun EduNovaPythonVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.End
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_SYNTAX,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SYNTAX.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SYNTAX.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SYNTAX) },
+                        node = node("node_syntax"),
+                        isSelected = selectedNodeId == node("node_syntax").id,
+                        isCompleted = completedTopicIds.contains(node("node_syntax").id),
+                        onClick = { onSelectNode(node("node_syntax")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_SYNTAX.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_syntax").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_VARIABLES,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_VARIABLES.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_VARIABLES.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_VARIABLES) },
+                        node = node("node_variables"),
+                        isSelected = selectedNodeId == node("node_variables").id,
+                        isCompleted = completedTopicIds.contains(node("node_variables").id),
+                        onClick = { onSelectNode(node("node_variables")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_VARIABLES.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_variables").id] = it }
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_OPERATORS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_OPERATORS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_OPERATORS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_OPERATORS) },
+                            node = node("node_operators"),
+                            isSelected = selectedNodeId == node("node_operators").id,
+                            isCompleted = completedTopicIds.contains(node("node_operators").id),
+                            onClick = { onSelectNode(node("node_operators")) },
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_OPERATORS.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_operators").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_OPERATORS_AT,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_OPERATORS_AT.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_OPERATORS_AT.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_OPERATORS_AT) },
+                            node = node("node_operators_at"),
+                            isSelected = selectedNodeId == node("node_operators_at").id,
+                            isCompleted = completedTopicIds.contains(node("node_operators_at").id),
+                            onClick = { onSelectNode(node("node_operators_at")) },
                             compact = true,
                             modifier = Modifier
                                 .width(36.dp)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_OPERATORS_AT.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_operators_at").id] = it }
                         )
                     }
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_STRINGS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_STRINGS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_STRINGS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_STRINGS) },
+                        node = node("node_strings"),
+                        isSelected = selectedNodeId == node("node_strings").id,
+                        isCompleted = completedTopicIds.contains(node("node_strings").id),
+                        onClick = { onSelectNode(node("node_strings")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_STRINGS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_strings").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_CONDITIONALS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CONDITIONALS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CONDITIONALS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CONDITIONALS) },
+                        node = node("node_conditionals"),
+                        isSelected = selectedNodeId == node("node_conditionals").id,
+                        isCompleted = completedTopicIds.contains(node("node_conditionals").id),
+                        onClick = { onSelectNode(node("node_conditionals")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_CONDITIONALS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_conditionals").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_LOOPS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_LOOPS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_LOOPS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_LOOPS) },
+                        node = node("node_loops"),
+                        isSelected = selectedNodeId == node("node_loops").id,
+                        isCompleted = completedTopicIds.contains(node("node_loops").id),
+                        onClick = { onSelectNode(node("node_loops")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_LOOPS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_loops").id] = it }
                     )
                 }
 
                 // Center Milestone: Learn the Basics
                 EduNovaRoadmapNodeBox(
-                    node = PythonRoadmapStagingData.BASICS_CENTER_NODE,
-                    isSelected = selectedNodeId == PythonRoadmapStagingData.BASICS_CENTER_NODE.id,
-                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.BASICS_CENTER_NODE.id),
-                    onClick = { onSelectNode(PythonRoadmapStagingData.BASICS_CENTER_NODE) },
+                    node = node("basics_center"),
+                    isSelected = selectedNodeId == node("basics_center").id,
+                    isCompleted = completedTopicIds.contains(node("basics_center").id),
+                    onClick = { onSelectNode(node("basics_center")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.BASICS_CENTER_NODE.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("basics_center").id] = it }
                 )
 
                 // Right Branch: Data Types & Control
@@ -623,95 +626,95 @@ fun EduNovaPythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_LISTS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_LISTS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_LISTS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_LISTS) },
+                            node = node("node_lists"),
+                            isSelected = selectedNodeId == node("node_lists").id,
+                            isCompleted = completedTopicIds.contains(node("node_lists").id),
+                            onClick = { onSelectNode(node("node_lists")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_LISTS.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_lists").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_TUPLES,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_TUPLES.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_TUPLES.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_TUPLES) },
+                            node = node("node_tuples"),
+                            isSelected = selectedNodeId == node("node_tuples").id,
+                            isCompleted = completedTopicIds.contains(node("node_tuples").id),
+                            onClick = { onSelectNode(node("node_tuples")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_TUPLES.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_tuples").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_SETS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SETS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SETS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SETS) },
+                            node = node("node_sets"),
+                            isSelected = selectedNodeId == node("node_sets").id,
+                            isCompleted = completedTopicIds.contains(node("node_sets").id),
+                            onClick = { onSelectNode(node("node_sets")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_SETS.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_sets").id] = it }
                         )
                     }
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_DICTS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_DICTS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_DICTS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_DICTS) },
+                        node = node("node_dicts"),
+                        isSelected = selectedNodeId == node("node_dicts").id,
+                        isCompleted = completedTopicIds.contains(node("node_dicts").id),
+                        onClick = { onSelectNode(node("node_dicts")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_DICTS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_dicts").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_CASTING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CASTING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CASTING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CASTING) },
+                        node = node("node_casting"),
+                        isSelected = selectedNodeId == node("node_casting").id,
+                        isCompleted = completedTopicIds.contains(node("node_casting").id),
+                        onClick = { onSelectNode(node("node_casting")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_CASTING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_casting").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_FUNCTIONS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FUNCTIONS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FUNCTIONS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FUNCTIONS) },
+                        node = node("node_functions"),
+                        isSelected = selectedNodeId == node("node_functions").id,
+                        isCompleted = completedTopicIds.contains(node("node_functions").id),
+                        onClick = { onSelectNode(node("node_functions")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_FUNCTIONS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_functions").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_EXCEPTIONS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_EXCEPTIONS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_EXCEPTIONS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_EXCEPTIONS) },
+                        node = node("node_exceptions"),
+                        isSelected = selectedNodeId == node("node_exceptions").id,
+                        isCompleted = completedTopicIds.contains(node("node_exceptions").id),
+                        onClick = { onSelectNode(node("node_exceptions")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_EXCEPTIONS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_exceptions").id] = it }
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_COMMENTS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_COMMENTS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_COMMENTS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_COMMENTS) },
+                            node = node("node_comments"),
+                            isSelected = selectedNodeId == node("node_comments").id,
+                            isCompleted = completedTopicIds.contains(node("node_comments").id),
+                            onClick = { onSelectNode(node("node_comments")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_COMMENTS.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_comments").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_SCOPE_ANNOT,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SCOPE_ANNOT.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SCOPE_ANNOT.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SCOPE_ANNOT) },
+                            node = node("node_scope_annot"),
+                            isSelected = selectedNodeId == node("node_scope_annot").id,
+                            isCompleted = completedTopicIds.contains(node("node_scope_annot").id),
+                            onClick = { onSelectNode(node("node_scope_annot")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1.1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_SCOPE_ANNOT.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_scope_annot").id] = it }
                         )
                     }
                 }
@@ -721,13 +724,13 @@ fun EduNovaPythonVisualRoadmapDiagram(
 
             // MILESTONE 2: Data Structures & Algorithms
             EduNovaRoadmapNodeBox(
-                node = PythonRoadmapStagingData.DSA_CENTER_NODE,
-                isSelected = selectedNodeId == PythonRoadmapStagingData.DSA_CENTER_NODE.id,
-                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.DSA_CENTER_NODE.id),
-                onClick = { onSelectNode(PythonRoadmapStagingData.DSA_CENTER_NODE) },
+                node = node("dsa_center"),
+                isSelected = selectedNodeId == node("dsa_center").id,
+                isCompleted = completedTopicIds.contains(node("dsa_center").id),
+                onClick = { onSelectNode(node("dsa_center")) },
                 modifier = Modifier
                     .width(220.dp)
-                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.DSA_CENTER_NODE.id] = it }
+                    .onGloballyPositioned { nodeCoords[node("dsa_center").id] = it }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -751,137 +754,137 @@ fun EduNovaPythonVisualRoadmapDiagram(
                     ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_PYPI,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYPI.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYPI.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYPI) },
+                                node = node("node_pypi"),
+                                isSelected = selectedNodeId == node("node_pypi").id,
+                                isCompleted = completedTopicIds.contains(node("node_pypi").id),
+                                onClick = { onSelectNode(node("node_pypi")) },
                                 compact = true,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYPI.id] = it }
+                                    .onGloballyPositioned { nodeCoords[node("node_pypi").id] = it }
                             )
                             EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_PIP,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PIP.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PIP.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PIP) },
+                                node = node("node_pip"),
+                                isSelected = selectedNodeId == node("node_pip").id,
+                                isCompleted = completedTopicIds.contains(node("node_pip").id),
+                                onClick = { onSelectNode(node("node_pip")) },
                                 compact = true,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PIP.id] = it }
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_CONDA,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CONDA.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CONDA.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CONDA) },
-                                compact = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_CONDA.id] = it }
-                            )
-                            EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_UV,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_UV.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_UV.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_UV) },
-                                compact = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_UV.id] = it }
+                                    .onGloballyPositioned { nodeCoords[node("node_pip").id] = it }
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_POETRY,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_POETRY.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_POETRY.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_POETRY) },
+                                node = node("node_conda"),
+                                isSelected = selectedNodeId == node("node_conda").id,
+                                isCompleted = completedTopicIds.contains(node("node_conda").id),
+                                onClick = { onSelectNode(node("node_conda")) },
                                 compact = true,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_POETRY.id] = it }
+                                    .onGloballyPositioned { nodeCoords[node("node_conda").id] = it }
                             )
                             EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_PDM,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PDM.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PDM.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PDM) },
+                                node = node("node_uv"),
+                                isSelected = selectedNodeId == node("node_uv").id,
+                                isCompleted = completedTopicIds.contains(node("node_uv").id),
+                                onClick = { onSelectNode(node("node_uv")) },
                                 compact = true,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PDM.id] = it }
+                                    .onGloballyPositioned { nodeCoords[node("node_uv").id] = it }
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            EduNovaRoadmapNodeBox(
+                                node = node("node_poetry"),
+                                isSelected = selectedNodeId == node("node_poetry").id,
+                                isCompleted = completedTopicIds.contains(node("node_poetry").id),
+                                onClick = { onSelectNode(node("node_poetry")) },
+                                compact = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onGloballyPositioned { nodeCoords[node("node_poetry").id] = it }
+                            )
+                            EduNovaRoadmapNodeBox(
+                                node = node("node_pdm"),
+                                isSelected = selectedNodeId == node("node_pdm").id,
+                                isCompleted = completedTopicIds.contains(node("node_pdm").id),
+                                onClick = { onSelectNode(node("node_pdm")) },
+                                compact = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onGloballyPositioned { nodeCoords[node("node_pdm").id] = it }
                             )
                         }
                     }
 
                     // Package Managers Milestone Node
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_PKG_MANAGERS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PKG_MANAGERS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PKG_MANAGERS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PKG_MANAGERS) },
+                        node = node("node_pkg_managers"),
+                        isSelected = selectedNodeId == node("node_pkg_managers").id,
+                        isCompleted = completedTopicIds.contains(node("node_pkg_managers").id),
+                        onClick = { onSelectNode(node("node_pkg_managers")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PKG_MANAGERS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_pkg_managers").id] = it }
                     )
 
                     // Packaging & Language Features Sub-chain
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_COMMON_PACKAGES,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_COMMON_PACKAGES.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_COMMON_PACKAGES.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_COMMON_PACKAGES) },
+                        node = node("node_common_packages"),
+                        isSelected = selectedNodeId == node("node_common_packages").id,
+                        isCompleted = completedTopicIds.contains(node("node_common_packages").id),
+                        onClick = { onSelectNode(node("node_common_packages")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_COMMON_PACKAGES.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_common_packages").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_PYPROJECT,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYPROJECT.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYPROJECT.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYPROJECT) },
+                        node = node("node_pyproject"),
+                        isSelected = selectedNodeId == node("node_pyproject").id,
+                        isCompleted = completedTopicIds.contains(node("node_pyproject").id),
+                        onClick = { onSelectNode(node("node_pyproject")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYPROJECT.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_pyproject").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_COMPREHENSIONS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_COMPREHENSIONS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_COMPREHENSIONS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_COMPREHENSIONS) },
+                        node = node("node_comprehensions"),
+                        isSelected = selectedNodeId == node("node_comprehensions").id,
+                        isCompleted = completedTopicIds.contains(node("node_comprehensions").id),
+                        onClick = { onSelectNode(node("node_comprehensions")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_COMPREHENSIONS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_comprehensions").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_GENERATOR_EXPRESSIONS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_GENERATOR_EXPRESSIONS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_GENERATOR_EXPRESSIONS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_GENERATOR_EXPRESSIONS) },
+                        node = node("node_generator_expressions"),
+                        isSelected = selectedNodeId == node("node_generator_expressions").id,
+                        isCompleted = completedTopicIds.contains(node("node_generator_expressions").id),
+                        onClick = { onSelectNode(node("node_generator_expressions")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_GENERATOR_EXPRESSIONS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_generator_expressions").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_PARADIGMS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PARADIGMS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PARADIGMS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PARADIGMS) },
+                        node = node("node_paradigms"),
+                        isSelected = selectedNodeId == node("node_paradigms").id,
+                        isCompleted = completedTopicIds.contains(node("node_paradigms").id),
+                        onClick = { onSelectNode(node("node_paradigms")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PARADIGMS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_paradigms").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS) },
+                        node = node("node_context_managers"),
+                        isSelected = selectedNodeId == node("node_context_managers").id,
+                        isCompleted = completedTopicIds.contains(node("node_context_managers").id),
+                        onClick = { onSelectNode(node("node_context_managers")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_context_managers").id] = it }
                     )
                 }
 
@@ -892,58 +895,58 @@ fun EduNovaPythonVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_ARRAYS_LISTS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_ARRAYS_LISTS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_ARRAYS_LISTS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_ARRAYS_LISTS) },
+                        node = node("node_arrays_lists"),
+                        isSelected = selectedNodeId == node("node_arrays_lists").id,
+                        isCompleted = completedTopicIds.contains(node("node_arrays_lists").id),
+                        onClick = { onSelectNode(node("node_arrays_lists")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_ARRAYS_LISTS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_arrays_lists").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_HASH_MAPS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_HASH_MAPS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_HASH_MAPS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_HASH_MAPS) },
+                        node = node("node_hash_maps"),
+                        isSelected = selectedNodeId == node("node_hash_maps").id,
+                        isCompleted = completedTopicIds.contains(node("node_hash_maps").id),
+                        onClick = { onSelectNode(node("node_hash_maps")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_HASH_MAPS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_hash_maps").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_STACKS_QUEUES,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_STACKS_QUEUES.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_STACKS_QUEUES.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_STACKS_QUEUES) },
+                        node = node("node_stacks_queues"),
+                        isSelected = selectedNodeId == node("node_stacks_queues").id,
+                        isCompleted = completedTopicIds.contains(node("node_stacks_queues").id),
+                        onClick = { onSelectNode(node("node_stacks_queues")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_STACKS_QUEUES.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_stacks_queues").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_BST,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_BST.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_BST.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_BST) },
+                        node = node("node_bst"),
+                        isSelected = selectedNodeId == node("node_bst").id,
+                        isCompleted = completedTopicIds.contains(node("node_bst").id),
+                        onClick = { onSelectNode(node("node_bst")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_BST.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_bst").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_RECURSION,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_RECURSION.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_RECURSION.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_RECURSION) },
+                        node = node("node_recursion"),
+                        isSelected = selectedNodeId == node("node_recursion").id,
+                        isCompleted = completedTopicIds.contains(node("node_recursion").id),
+                        onClick = { onSelectNode(node("node_recursion")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_RECURSION.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_recursion").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_SORTING_SEARCHING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SORTING_SEARCHING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SORTING_SEARCHING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SORTING_SEARCHING) },
+                        node = node("node_sorting_searching"),
+                        isSelected = selectedNodeId == node("node_sorting_searching").id,
+                        isCompleted = completedTopicIds.contains(node("node_sorting_searching").id),
+                        onClick = { onSelectNode(node("node_sorting_searching")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_SORTING_SEARCHING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_sorting_searching").id] = it }
                     )
                 }
 
@@ -959,88 +962,88 @@ fun EduNovaPythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_BUILTIN,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_BUILTIN.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_BUILTIN.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_BUILTIN) },
+                            node = node("node_builtin"),
+                            isSelected = selectedNodeId == node("node_builtin").id,
+                            isCompleted = completedTopicIds.contains(node("node_builtin").id),
+                            onClick = { onSelectNode(node("node_builtin")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_BUILTIN.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_builtin").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_CUSTOM,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CUSTOM.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CUSTOM.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CUSTOM) },
+                            node = node("node_custom"),
+                            isSelected = selectedNodeId == node("node_custom").id,
+                            isCompleted = completedTopicIds.contains(node("node_custom").id),
+                            onClick = { onSelectNode(node("node_custom")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_CUSTOM.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_custom").id] = it }
                         )
                     }
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_MODULES,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_MODULES.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_MODULES.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_MODULES) },
+                        node = node("node_modules"),
+                        isSelected = selectedNodeId == node("node_modules").id,
+                        isCompleted = completedTopicIds.contains(node("node_modules").id),
+                        onClick = { onSelectNode(node("node_modules")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_MODULES.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_modules").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_ERROR_HANDLING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_ERROR_HANDLING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_ERROR_HANDLING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_ERROR_HANDLING) },
+                        node = node("node_error_handling"),
+                        isSelected = selectedNodeId == node("node_error_handling").id,
+                        isCompleted = completedTopicIds.contains(node("node_error_handling").id),
+                        onClick = { onSelectNode(node("node_error_handling")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_ERROR_HANDLING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_error_handling").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_LAMBDAS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_LAMBDAS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_LAMBDAS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_LAMBDAS) },
+                        node = node("node_lambdas"),
+                        isSelected = selectedNodeId == node("node_lambdas").id,
+                        isCompleted = completedTopicIds.contains(node("node_lambdas").id),
+                        onClick = { onSelectNode(node("node_lambdas")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_LAMBDAS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_lambdas").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_DECORATORS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_DECORATORS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_DECORATORS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_DECORATORS) },
+                        node = node("node_decorators"),
+                        isSelected = selectedNodeId == node("node_decorators").id,
+                        isCompleted = completedTopicIds.contains(node("node_decorators").id),
+                        onClick = { onSelectNode(node("node_decorators")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_DECORATORS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_decorators").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_ITERATORS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_ITERATORS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_ITERATORS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_ITERATORS) },
+                        node = node("node_iterators"),
+                        isSelected = selectedNodeId == node("node_iterators").id,
+                        isCompleted = completedTopicIds.contains(node("node_iterators").id),
+                        onClick = { onSelectNode(node("node_iterators")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_ITERATORS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_iterators").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_REGEX,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_REGEX.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_REGEX.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_REGEX) },
+                        node = node("node_regex"),
+                        isSelected = selectedNodeId == node("node_regex").id,
+                        isCompleted = completedTopicIds.contains(node("node_regex").id),
+                        onClick = { onSelectNode(node("node_regex")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_REGEX.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_regex").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_VARIABLE_SCOPE,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_VARIABLE_SCOPE.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_VARIABLE_SCOPE.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_VARIABLE_SCOPE) },
+                        node = node("node_variable_scope"),
+                        isSelected = selectedNodeId == node("node_variable_scope").id,
+                        isCompleted = completedTopicIds.contains(node("node_variable_scope").id),
+                        onClick = { onSelectNode(node("node_variable_scope")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_VARIABLE_SCOPE.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_variable_scope").id] = it }
                     )
                 }
             }
@@ -1049,13 +1052,13 @@ fun EduNovaPythonVisualRoadmapDiagram(
 
             // MILESTONE 3: Object Oriented Programming
             EduNovaRoadmapNodeBox(
-                node = PythonRoadmapStagingData.OOP_CENTER_NODE,
-                isSelected = selectedNodeId == PythonRoadmapStagingData.OOP_CENTER_NODE.id,
-                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.OOP_CENTER_NODE.id),
-                onClick = { onSelectNode(PythonRoadmapStagingData.OOP_CENTER_NODE) },
+                node = node("oop_center"),
+                isSelected = selectedNodeId == node("oop_center").id,
+                isCompleted = completedTopicIds.contains(node("oop_center").id),
+                onClick = { onSelectNode(node("oop_center")) },
                 modifier = Modifier
                     .width(220.dp)
-                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.OOP_CENTER_NODE.id] = it }
+                    .onGloballyPositioned { nodeCoords[node("oop_center").id] = it }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1077,46 +1080,46 @@ fun EduNovaPythonVisualRoadmapDiagram(
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_CLASSES,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CLASSES.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CLASSES.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CLASSES) },
+                            node = node("node_classes"),
+                            isSelected = selectedNodeId == node("node_classes").id,
+                            isCompleted = completedTopicIds.contains(node("node_classes").id),
+                            onClick = { onSelectNode(node("node_classes")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_CLASSES.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_classes").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_METHODS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_METHODS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_METHODS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_METHODS) },
+                            node = node("node_methods"),
+                            isSelected = selectedNodeId == node("node_methods").id,
+                            isCompleted = completedTopicIds.contains(node("node_methods").id),
+                            onClick = { onSelectNode(node("node_methods")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_METHODS.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_methods").id] = it }
                         )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_INHERITANCE,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_INHERITANCE.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_INHERITANCE.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_INHERITANCE) },
+                            node = node("node_inheritance"),
+                            isSelected = selectedNodeId == node("node_inheritance").id,
+                            isCompleted = completedTopicIds.contains(node("node_inheritance").id),
+                            onClick = { onSelectNode(node("node_inheritance")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_INHERITANCE.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_inheritance").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_ENCAPSULATION,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_ENCAPSULATION.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_ENCAPSULATION.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_ENCAPSULATION) },
+                            node = node("node_encapsulation"),
+                            isSelected = selectedNodeId == node("node_encapsulation").id,
+                            isCompleted = completedTopicIds.contains(node("node_encapsulation").id),
+                            onClick = { onSelectNode(node("node_encapsulation")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_ENCAPSULATION.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_encapsulation").id] = it }
                         )
                     }
                 }
@@ -1140,31 +1143,31 @@ fun EduNovaPythonVisualRoadmapDiagram(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_PIPENV,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PIPENV.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PIPENV.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PIPENV) },
+                                node = node("node_pipenv"),
+                                isSelected = selectedNodeId == node("node_pipenv").id,
+                                isCompleted = completedTopicIds.contains(node("node_pipenv").id),
+                                onClick = { onSelectNode(node("node_pipenv")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PIPENV.id] = it }
+                                    .onGloballyPositioned { nodeCoords[node("node_pipenv").id] = it }
                             )
                             EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_VIRTUALENV,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_VIRTUALENV.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_VIRTUALENV.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_VIRTUALENV) },
+                                node = node("node_virtualenv"),
+                                isSelected = selectedNodeId == node("node_virtualenv").id,
+                                isCompleted = completedTopicIds.contains(node("node_virtualenv").id),
+                                onClick = { onSelectNode(node("node_virtualenv")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_VIRTUALENV.id] = it }
+                                    .onGloballyPositioned { nodeCoords[node("node_virtualenv").id] = it }
                             )
                             EduNovaRoadmapNodeBox(
-                                node = PythonRoadmapStagingData.NODE_PYENV,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYENV.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYENV.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYENV) },
+                                node = node("node_pyenv"),
+                                isSelected = selectedNodeId == node("node_pyenv").id,
+                                isCompleted = completedTopicIds.contains(node("node_pyenv").id),
+                                onClick = { onSelectNode(node("node_pyenv")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYENV.id] = it }
+                                    .onGloballyPositioned { nodeCoords[node("node_pyenv").id] = it }
                             )
                             Text(
                                 text = "Environments",
@@ -1177,60 +1180,60 @@ fun EduNovaPythonVisualRoadmapDiagram(
 
                     // Static Typing Milestone
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_STATIC_TYPING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_STATIC_TYPING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_STATIC_TYPING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_STATIC_TYPING) },
+                        node = node("node_static_typing"),
+                        isSelected = selectedNodeId == node("node_static_typing").id,
+                        isCompleted = completedTopicIds.contains(node("node_static_typing").id),
+                        onClick = { onSelectNode(node("node_static_typing")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_STATIC_TYPING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_static_typing").id] = it }
                     )
 
                     // Static Typing Subtopics
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_TYPING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_TYPING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_TYPING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_TYPING) },
+                        node = node("node_typing"),
+                        isSelected = selectedNodeId == node("node_typing").id,
+                        isCompleted = completedTopicIds.contains(node("node_typing").id),
+                        onClick = { onSelectNode(node("node_typing")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_TYPING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_typing").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_MYPY,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_MYPY.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_MYPY.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_MYPY) },
+                        node = node("node_mypy"),
+                        isSelected = selectedNodeId == node("node_mypy").id,
+                        isCompleted = completedTopicIds.contains(node("node_mypy").id),
+                        onClick = { onSelectNode(node("node_mypy")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_MYPY.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_mypy").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_PYRIGHT,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYRIGHT.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYRIGHT.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYRIGHT) },
+                        node = node("node_pyright"),
+                        isSelected = selectedNodeId == node("node_pyright").id,
+                        isCompleted = completedTopicIds.contains(node("node_pyright").id),
+                        onClick = { onSelectNode(node("node_pyright")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYRIGHT.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_pyright").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_PYRE,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYRE.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYRE.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYRE) },
+                        node = node("node_pyre"),
+                        isSelected = selectedNodeId == node("node_pyre").id,
+                        isCompleted = completedTopicIds.contains(node("node_pyre").id),
+                        onClick = { onSelectNode(node("node_pyre")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYRE.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_pyre").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_PYDANTIC,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYDANTIC.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYDANTIC.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYDANTIC) },
+                        node = node("node_pydantic"),
+                        isSelected = selectedNodeId == node("node_pydantic").id,
+                        isCompleted = completedTopicIds.contains(node("node_pydantic").id),
+                        onClick = { onSelectNode(node("node_pydantic")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYDANTIC.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_pydantic").id] = it }
                     )
                 }
             }
@@ -1239,13 +1242,13 @@ fun EduNovaPythonVisualRoadmapDiagram(
 
             // MILESTONE 4: Concurrency Center
             EduNovaRoadmapNodeBox(
-                node = PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE,
-                isSelected = selectedNodeId == PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE.id,
-                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE.id),
-                onClick = { onSelectNode(PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE) },
+                node = node("concurrency_center"),
+                isSelected = selectedNodeId == node("concurrency_center").id,
+                isCompleted = completedTopicIds.contains(node("concurrency_center").id),
+                onClick = { onSelectNode(node("concurrency_center")) },
                 modifier = Modifier
                     .width(220.dp)
-                    .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE.id] = it }
+                    .onGloballyPositioned { nodeCoords[node("concurrency_center").id] = it }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1263,13 +1266,13 @@ fun EduNovaPythonVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK) },
+                        node = node("node_learn_framework"),
+                        isSelected = selectedNodeId == node("node_learn_framework").id,
+                        isCompleted = completedTopicIds.contains(node("node_learn_framework").id),
+                        onClick = { onSelectNode(node("node_learn_framework")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_learn_framework").id] = it }
                     )
 
                     // Synchronous & Asynchronous Frameworks Container
@@ -1285,68 +1288,68 @@ fun EduNovaPythonVisualRoadmapDiagram(
                         ) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 EduNovaRoadmapNodeBox(
-                                    node = PythonRoadmapStagingData.NODE_PLOTLY_DASH,
-                                    isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PLOTLY_DASH.id,
-                                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PLOTLY_DASH.id),
-                                    onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PLOTLY_DASH) },
+                                    node = node("node_plotly_dash"),
+                                    isSelected = selectedNodeId == node("node_plotly_dash").id,
+                                    isCompleted = completedTopicIds.contains(node("node_plotly_dash").id),
+                                    onClick = { onSelectNode(node("node_plotly_dash")) },
                                     compact = true,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PLOTLY_DASH.id] = it }
+                                        .onGloballyPositioned { nodeCoords[node("node_plotly_dash").id] = it }
                                 )
                                 EduNovaRoadmapNodeBox(
-                                    node = PythonRoadmapStagingData.NODE_GEVENT,
-                                    isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_GEVENT.id,
-                                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_GEVENT.id),
-                                    onClick = { onSelectNode(PythonRoadmapStagingData.NODE_GEVENT) },
+                                    node = node("node_gevent"),
+                                    isSelected = selectedNodeId == node("node_gevent").id,
+                                    isCompleted = completedTopicIds.contains(node("node_gevent").id),
+                                    onClick = { onSelectNode(node("node_gevent")) },
                                     compact = true,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_GEVENT.id] = it }
-                                )
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                EduNovaRoadmapNodeBox(
-                                    node = PythonRoadmapStagingData.NODE_PYRAMID,
-                                    isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYRAMID.id,
-                                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYRAMID.id),
-                                    onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYRAMID) },
-                                    compact = true,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYRAMID.id] = it }
-                                )
-                                EduNovaRoadmapNodeBox(
-                                    node = PythonRoadmapStagingData.NODE_AIOHTTP,
-                                    isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_AIOHTTP.id,
-                                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_AIOHTTP.id),
-                                    onClick = { onSelectNode(PythonRoadmapStagingData.NODE_AIOHTTP) },
-                                    compact = true,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_AIOHTTP.id] = it }
+                                        .onGloballyPositioned { nodeCoords[node("node_gevent").id] = it }
                                 )
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 EduNovaRoadmapNodeBox(
-                                    node = PythonRoadmapStagingData.NODE_TORNADO,
-                                    isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_TORNADO.id,
-                                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_TORNADO.id),
-                                    onClick = { onSelectNode(PythonRoadmapStagingData.NODE_TORNADO) },
+                                    node = node("node_pyramid"),
+                                    isSelected = selectedNodeId == node("node_pyramid").id,
+                                    isCompleted = completedTopicIds.contains(node("node_pyramid").id),
+                                    onClick = { onSelectNode(node("node_pyramid")) },
                                     compact = true,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_TORNADO.id] = it }
+                                        .onGloballyPositioned { nodeCoords[node("node_pyramid").id] = it }
                                 )
                                 EduNovaRoadmapNodeBox(
-                                    node = PythonRoadmapStagingData.NODE_SANIC,
-                                    isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SANIC.id,
-                                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SANIC.id),
-                                    onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SANIC) },
+                                    node = node("node_aiohttp"),
+                                    isSelected = selectedNodeId == node("node_aiohttp").id,
+                                    isCompleted = completedTopicIds.contains(node("node_aiohttp").id),
+                                    onClick = { onSelectNode(node("node_aiohttp")) },
                                     compact = true,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_SANIC.id] = it }
+                                        .onGloballyPositioned { nodeCoords[node("node_aiohttp").id] = it }
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                EduNovaRoadmapNodeBox(
+                                    node = node("node_tornado"),
+                                    isSelected = selectedNodeId == node("node_tornado").id,
+                                    isCompleted = completedTopicIds.contains(node("node_tornado").id),
+                                    onClick = { onSelectNode(node("node_tornado")) },
+                                    compact = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onGloballyPositioned { nodeCoords[node("node_tornado").id] = it }
+                                )
+                                EduNovaRoadmapNodeBox(
+                                    node = node("node_sanic"),
+                                    isSelected = selectedNodeId == node("node_sanic").id,
+                                    isCompleted = completedTopicIds.contains(node("node_sanic").id),
+                                    onClick = { onSelectNode(node("node_sanic")) },
+                                    compact = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onGloballyPositioned { nodeCoords[node("node_sanic").id] = it }
                                 )
                             }
                         }
@@ -1358,34 +1361,34 @@ fun EduNovaPythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_FASTAPI,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FASTAPI.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FASTAPI.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FASTAPI) },
+                            node = node("node_fastapi"),
+                            isSelected = selectedNodeId == node("node_fastapi").id,
+                            isCompleted = completedTopicIds.contains(node("node_fastapi").id),
+                            onClick = { onSelectNode(node("node_fastapi")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_FASTAPI.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_fastapi").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_DJANGO,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_DJANGO.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_DJANGO.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_DJANGO) },
+                            node = node("node_django"),
+                            isSelected = selectedNodeId == node("node_django").id,
+                            isCompleted = completedTopicIds.contains(node("node_django").id),
+                            onClick = { onSelectNode(node("node_django")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_DJANGO.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_django").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_FLASK,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FLASK.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FLASK.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FLASK) },
+                            node = node("node_flask"),
+                            isSelected = selectedNodeId == node("node_flask").id,
+                            isCompleted = completedTopicIds.contains(node("node_flask").id),
+                            onClick = { onSelectNode(node("node_flask")) },
                             compact = true,
                             modifier = Modifier
                                 .weight(1f)
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_FLASK.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_flask").id] = it }
                         )
                     }
                 }
@@ -1397,49 +1400,49 @@ fun EduNovaPythonVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_MULTIPROCESSING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_MULTIPROCESSING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_MULTIPROCESSING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_MULTIPROCESSING) },
+                        node = node("node_multiprocessing"),
+                        isSelected = selectedNodeId == node("node_multiprocessing").id,
+                        isCompleted = completedTopicIds.contains(node("node_multiprocessing").id),
+                        onClick = { onSelectNode(node("node_multiprocessing")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_MULTIPROCESSING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_multiprocessing").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_ASYNCHRONY,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_ASYNCHRONY.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_ASYNCHRONY.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_ASYNCHRONY) },
+                        node = node("node_asynchrony"),
+                        isSelected = selectedNodeId == node("node_asynchrony").id,
+                        isCompleted = completedTopicIds.contains(node("node_asynchrony").id),
+                        onClick = { onSelectNode(node("node_asynchrony")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_ASYNCHRONY.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_asynchrony").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_GIL,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_GIL.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_GIL.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_GIL) },
+                        node = node("node_gil"),
+                        isSelected = selectedNodeId == node("node_gil").id,
+                        isCompleted = completedTopicIds.contains(node("node_gil").id),
+                        onClick = { onSelectNode(node("node_gil")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_GIL.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_gil").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_THREADING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_THREADING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_THREADING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_THREADING) },
+                        node = node("node_threading"),
+                        isSelected = selectedNodeId == node("node_threading").id,
+                        isCompleted = completedTopicIds.contains(node("node_threading").id),
+                        onClick = { onSelectNode(node("node_threading")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_THREADING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_threading").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_GLOB,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_GLOB.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_GLOB.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_GLOB) },
+                        node = node("node_glob"),
+                        isSelected = selectedNodeId == node("node_glob").id,
+                        isCompleted = completedTopicIds.contains(node("node_glob").id),
+                        onClick = { onSelectNode(node("node_glob")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_GLOB.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_glob").id] = it }
                     )
                 }
 
@@ -1450,13 +1453,13 @@ fun EduNovaPythonVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_CODE_FORMATTING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CODE_FORMATTING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CODE_FORMATTING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CODE_FORMATTING) },
+                        node = node("node_code_formatting"),
+                        isSelected = selectedNodeId == node("node_code_formatting").id,
+                        isCompleted = completedTopicIds.contains(node("node_code_formatting").id),
+                        onClick = { onSelectNode(node("node_code_formatting")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_CODE_FORMATTING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_code_formatting").id] = it }
                     )
 
                     // Linters & Formatters
@@ -1465,31 +1468,31 @@ fun EduNovaPythonVisualRoadmapDiagram(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_YAPF,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_YAPF.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_YAPF.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_YAPF) },
+                            node = node("node_yapf"),
+                            isSelected = selectedNodeId == node("node_yapf").id,
+                            isCompleted = completedTopicIds.contains(node("node_yapf").id),
+                            onClick = { onSelectNode(node("node_yapf")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_YAPF.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_yapf").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_BLACK,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_BLACK.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_BLACK.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_BLACK) },
+                            node = node("node_black"),
+                            isSelected = selectedNodeId == node("node_black").id,
+                            isCompleted = completedTopicIds.contains(node("node_black").id),
+                            onClick = { onSelectNode(node("node_black")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_BLACK.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_black").id] = it }
                         )
                         EduNovaRoadmapNodeBox(
-                            node = PythonRoadmapStagingData.NODE_RUFF,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_RUFF.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_RUFF.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_RUFF) },
+                            node = node("node_ruff"),
+                            isSelected = selectedNodeId == node("node_ruff").id,
+                            isCompleted = completedTopicIds.contains(node("node_ruff").id),
+                            onClick = { onSelectNode(node("node_ruff")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_RUFF.id] = it }
+                                .onGloballyPositioned { nodeCoords[node("node_ruff").id] = it }
                         )
                     }
 
@@ -1497,22 +1500,22 @@ fun EduNovaPythonVisualRoadmapDiagram(
 
                     // File Handling & Documentation
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_SPHINX,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SPHINX.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SPHINX.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SPHINX) },
+                        node = node("node_sphinx"),
+                        isSelected = selectedNodeId == node("node_sphinx").id,
+                        isCompleted = completedTopicIds.contains(node("node_sphinx").id),
+                        onClick = { onSelectNode(node("node_sphinx")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_SPHINX.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_sphinx").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_FILE_HANDLING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FILE_HANDLING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FILE_HANDLING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FILE_HANDLING) },
+                        node = node("node_file_handling"),
+                        isSelected = selectedNodeId == node("node_file_handling").id,
+                        isCompleted = completedTopicIds.contains(node("node_file_handling").id),
+                        onClick = { onSelectNode(node("node_file_handling")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_FILE_HANDLING.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_file_handling").id] = it }
                     )
                 }
             }
@@ -1569,13 +1572,13 @@ fun EduNovaPythonVisualRoadmapDiagram(
 
                 // Center Testing Milestone Node
                 EduNovaRoadmapNodeBox(
-                    node = PythonRoadmapStagingData.TESTING_CENTER_NODE,
-                    isSelected = selectedNodeId == PythonRoadmapStagingData.TESTING_CENTER_NODE.id,
-                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.TESTING_CENTER_NODE.id),
-                    onClick = { onSelectNode(PythonRoadmapStagingData.TESTING_CENTER_NODE) },
+                    node = node("testing_center"),
+                    isSelected = selectedNodeId == node("testing_center").id,
+                    isCompleted = completedTopicIds.contains(node("testing_center").id),
+                    onClick = { onSelectNode(node("testing_center")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.TESTING_CENTER_NODE.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("testing_center").id] = it }
                 )
 
                 // Right Branch: Testing Frameworks
@@ -1585,40 +1588,40 @@ fun EduNovaPythonVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.Start
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_TOX,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_TOX.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_TOX.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_TOX) },
+                        node = node("node_tox"),
+                        isSelected = selectedNodeId == node("node_tox").id,
+                        isCompleted = completedTopicIds.contains(node("node_tox").id),
+                        onClick = { onSelectNode(node("node_tox")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_TOX.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_tox").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_UNITTEST,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_UNITTEST.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_UNITTEST.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_UNITTEST) },
+                        node = node("node_unittest"),
+                        isSelected = selectedNodeId == node("node_unittest").id,
+                        isCompleted = completedTopicIds.contains(node("node_unittest").id),
+                        onClick = { onSelectNode(node("node_unittest")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_UNITTEST.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_unittest").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_DOCTEST,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_DOCTEST.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_DOCTEST.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_DOCTEST) },
+                        node = node("node_doctest"),
+                        isSelected = selectedNodeId == node("node_doctest").id,
+                        isCompleted = completedTopicIds.contains(node("node_doctest").id),
+                        onClick = { onSelectNode(node("node_doctest")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_DOCTEST.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_doctest").id] = it }
                     )
                     EduNovaRoadmapNodeBox(
-                        node = PythonRoadmapStagingData.NODE_PYTEST,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYTEST.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYTEST.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYTEST) },
+                        node = node("node_pytest"),
+                        isSelected = selectedNodeId == node("node_pytest").id,
+                        isCompleted = completedTopicIds.contains(node("node_pytest").id),
+                        onClick = { onSelectNode(node("node_pytest")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[PythonRoadmapStagingData.NODE_PYTEST.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("node_pytest").id] = it }
                     )
                 }
             }

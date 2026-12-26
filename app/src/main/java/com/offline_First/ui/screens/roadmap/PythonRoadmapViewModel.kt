@@ -3,7 +3,6 @@ package com.offline_First.ui.screens.roadmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offline_First.data.AppContainer
-import com.offline_First.data.local.PythonRoadmapDataProvider
 import com.offline_First.data.repository.RoadmapRepository
 import com.offline_First.domain.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,26 +12,27 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class PythonRoadmapUiState(
-    val modules: List<PythonModule> = PythonRoadmapDataProvider.getModules(),
+    val modules: List<PythonModule> = emptyList(),
     val progress: PythonRoadmapProgress = PythonRoadmapProgress(),
     val selectedTopic: PythonTopic? = null,
     val expandedModuleIds: Set<String> = setOf("mod_1_fundamentals", "mod_2_control_flow"), // First two expanded by default
     val searchQuery: String = "",
     val statusFilter: TopicLearningStatus? = null,
     val isLoading: Boolean = false,
+    val errorMessage: String? = null,
     val celebrationMessage: String? = null
 ) {
-    val totalTopicsCount: Int = modules.sumOf { it.topics.size }
+    val totalTopicsCount: Int get() = modules.sumOf { it.topics.size }
 
-    val completedCount: Int = progress.totalCompleted
-    val inProgressCount: Int = progress.totalInProgress
-    val skippedCount: Int = progress.totalSkipped
+    val completedCount: Int get() = progress.totalCompleted
+    val inProgressCount: Int get() = progress.totalInProgress
+    val skippedCount: Int get() = progress.totalSkipped
 
-    val overallPercentage: Int = if (totalTopicsCount > 0) {
+    val overallPercentage: Int get() = if (totalTopicsCount > 0) {
         ((completedCount.toFloat() / totalTopicsCount.toFloat()) * 100).toInt().coerceIn(0, 100)
     } else 0
 
-    val remainingMinutes: Int = modules.flatMap { it.topics }
+    val remainingMinutes: Int get() = modules.flatMap { it.topics }
         .filter { progress.getStatus(it.id) != TopicLearningStatus.COMPLETED && progress.getStatus(it.id) != TopicLearningStatus.SKIPPED }
         .sumOf { it.estimatedMinutes }
 
@@ -55,7 +55,33 @@ class PythonRoadmapViewModel(
     val uiState: StateFlow<PythonRoadmapUiState> = _uiState.asStateFlow()
 
     init {
+        loadContent()
         loadProgress()
+    }
+
+    fun loadContent() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.getStaticRoadmap("python").fold(
+                onSuccess = { track ->
+                    _uiState.update {
+                        it.copy(
+                            modules = track.studyModules,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.localizedMessage ?: "Failed to load Python roadmap"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun loadProgress() {

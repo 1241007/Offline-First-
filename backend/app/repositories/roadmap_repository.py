@@ -4,7 +4,13 @@ from typing import List, Optional
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models import Roadmap, RoadmapItem, UserSavedRoadmap
+from app.models import (
+    Roadmap,
+    RoadmapItem,
+    StaticRoadmapCatalog,
+    StaticRoadmapTrack,
+    UserSavedRoadmap,
+)
 
 
 class RoadmapRepository:
@@ -253,5 +259,17 @@ class RoadmapRepository:
             await self.db.commit()
             return True
         return False
+
+    async def get_static_catalog(self, catalog_id: str = "default") -> Optional[StaticRoadmapCatalog]:
+        """Fetch curated static catalog singleton."""
+        stmt = select(StaticRoadmapCatalog).where(StaticRoadmapCatalog.id == catalog_id)
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_static_track(self, slug: str) -> Optional[StaticRoadmapTrack]:
+        """Fetch curated static roadmap track by canonical slug."""
+        stmt = select(StaticRoadmapTrack).where(StaticRoadmapTrack.slug == slug)
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
 
 

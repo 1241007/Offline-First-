@@ -610,6 +610,19 @@ object ChatApiClient {
         json.decodeFromString<List<String>>(body)
     }
 
+    suspend fun getStaticRoadmapCatalog(): Result<StaticCatalogDto> = runCatching {
+        val (code, body) = get("/roadmaps/static-catalog")
+        if (code !in 200..299) error("HTTP $code: $body")
+        json.decodeFromString<StaticCatalogDto>(body)
+    }
+
+    suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrackDto> = runCatching {
+        val encodedSlug = java.net.URLEncoder.encode(slug.trim(), "UTF-8")
+        val (code, body) = get("/roadmaps/static/$encodedSlug")
+        if (code !in 200..299) error("HTTP $code: $body")
+        json.decodeFromString<StaticRoadmapTrackDto>(body)
+    }
+
     suspend fun getSavedRoadmaps(): Result<List<SavedRoadmapResponseDto>> = runCatching {
         val (code, body) = get("/roadmaps/saved")
         if (code !in 200..299) error("HTTP $code: $body")

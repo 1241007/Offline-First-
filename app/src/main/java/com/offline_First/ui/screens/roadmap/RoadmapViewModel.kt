@@ -4,13 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offline_First.data.AppContainer
 import com.offline_First.data.repository.RoadmapRepository
-import com.offline_First.data.staging.JavaRoadmapStagingData
 import com.offline_First.data.staging.LearningPathItem
-import com.offline_First.data.staging.MLRoadmapStagingData
-import com.offline_First.data.staging.PythonRoadmapStagingData
+import com.offline_First.data.staging.LessonPackItem
 import com.offline_First.data.staging.RoadmapLessonTopic
 import com.offline_First.data.staging.RoadmapProjectItem
-import com.offline_First.data.staging.SqlRoadmapStagingData
 import com.offline_First.domain.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,10 +35,6 @@ data class RoadmapUiState(
     // Personalized Roadmaps
     val myPersonalizedRoadmaps: List<PersonalizedRoadmapDetail> = emptyList(),
     val selectedPersonalizedRoadmap: PersonalizedRoadmapDetail? = null,
-    // System Roadmap Detail Dialog
-    val selectedRoadmapDetail: RoadmapDetail? = null,
-    val isRoadmapDetailLoading: Boolean = false,
-    val roadmapDetailError: String? = null,
     // Assessment State Machine
     val isAssessmentLoading: Boolean = false,
     val isSendingAssessmentMessage: Boolean = false,
@@ -77,7 +70,22 @@ data class RoadmapUiState(
     val roadmapMainTab: String = "Roadmaps", // "Roadmaps", "Lesson Packs", "Project Ideas"
     val bookmarkedCourseNames: Set<String> = emptySet(),
     val savedRoadmapIds: Set<String> = emptySet(),
-    val selectedCourseOverview: Pair<String, String>? = null // (courseName, category)
+    val selectedCourseOverview: Pair<String, String>? = null, // (courseName, category)
+
+    // DB/CDN Static Catalog & Track State
+    val roleBasedCourses: List<String> = emptyList(),
+    val skillBasedCourses: List<String> = emptyList(),
+    val learningPaths: List<LearningPathItem> = emptyList(),
+    val lessonPacks: List<LessonPackItem> = emptyList(),
+    val catalogProjects: List<RoadmapProjectItem> = emptyList(),
+    val isStaticCatalogLoading: Boolean = false,
+    val staticCatalogError: String? = null,
+    val pythonTrack: StaticRoadmapTrack? = null,
+    val javaTrack: StaticRoadmapTrack? = null,
+    val mlTrack: StaticRoadmapTrack? = null,
+    val sqlTrack: StaticRoadmapTrack? = null,
+    val loadingTrackSlug: String? = null,
+    val trackError: String? = null
 )
 
 class RoadmapViewModel(
@@ -92,6 +100,7 @@ class RoadmapViewModel(
 
     init {
         observeNetworkChanges()
+        loadStaticCatalog()
         loadData()
         loadSavedRoadmaps()
         loadMyPersonalizedRoadmaps()
@@ -108,6 +117,7 @@ class RoadmapViewModel(
                 val isNowOffline = !online
                 _uiState.value = _uiState.value.copy(isOffline = isNowOffline)
                 if (wasOffline != isNowOffline) {
+                    loadStaticCatalog()
                     loadData()
                     loadSavedRoadmaps()
                     loadMyPersonalizedRoadmaps()
@@ -116,17 +126,93 @@ class RoadmapViewModel(
         }
     }
 
-    fun loadData(refreshCategories: Boolean = true) {
+    fun loadStaticCatalog() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                isStaticCatalogLoading = true,
+                staticCatalogError = null
+            )
+            repository.getStaticCatalog().fold(
+                onSuccess = { catalog ->
+                    _uiState.value = _uiState.value.copy(
+                        roleBasedCourses = catalog.roleBasedCourses,
+                        skillBasedCourses = catalog.skillBasedCourses,
+                        learningPaths = catalog.learningPaths,
+                        lessonPacks = catalog.lessonPacks,
+                        catalogProjects = catalog.projects,
+                        isStaticCatalogLoading = false,
+                        staticCatalogError = null
+                    )
+                },
+                onFailure = { error ->
+                    _uiState.value = _uiState.value.copy(
+                        isStaticCatalogLoading = false,
+                        staticCatalogError = error.localizedMessage ?: "Failed to load roadmaps catalog"
+                    )
+                }
+            )
+        }
+    }
+
+    fun loadStaticTrack(slug: String) {
+        val canonical = when (slug.trim().lowercase()) {
+            "python", "python-developer", "python-programming" -> "python"
+            "java", "java-developer", "java-programming" -> "java"
+            "machine-learning", "ml" -> "machine-learning"
+            "sql", "sql-databases", "sql-roadmap" -> "sql"
+            else -> slug.trim().lowercase()
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(
+                loadingTrackSlug = canonical,
+                trackError = null
+            )
+            repository.getStaticRoadmap(canonical).fold(
+                onSuccess = { track ->
+                    _uiState.value = when (canonical) {
+                        "python" -> _uiState.value.copy(
+                            pythonTrack = track,
+                            loadingTrackSlug = null,
+                            trackError = null
+                        )
+                        "java" -> _uiState.value.copy(
+                            javaTrack = track,
+                            loadingTrackSlug = null,
+                            trackError = null
+                        )
+                        "machine-learning" -> _uiState.value.copy(
+                            mlTrack = track,
+                            loadingTrackSlug = null,
+                            trackError = null
+                        )
+                        "sql" -> _uiState.value.copy(
+                            sqlTrack = track,
+                            loadingTrackSlug = null,
+                            trackError = null
+                        )
+                        else -> _uiState.value.copy(
+                            loadingTrackSlug = null,
+                            trackError = null
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.value = _uiState.value.copy(
+                        loadingTrackSlug = null,
+                        trackError = error.localizedMessage ?: "Failed to load $canonical roadmap"
+                    )
+                }
+            )
+        }
+    }
+
+    fun loadData() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 roadmaps = UiState.Loading,
                 errorMessage = null
             )
-            val categories = if (refreshCategories || _uiState.value.categories.isEmpty()) {
-                repository.getCategories()
-            } else {
-                _uiState.value.categories
-            }
+            val categories = repository.getCategories()
             val categoryFilter = if (_uiState.value.selectedCategory == "All") null else _uiState.value.selectedCategory
             val result = repository.getRoadmaps(limit = 10, offset = 0, category = categoryFilter)
             result.fold(
@@ -343,70 +429,7 @@ class RoadmapViewModel(
     fun selectCategory(category: String) {
         if (_uiState.value.selectedCategory == category) return
         _uiState.value = _uiState.value.copy(selectedCategory = category)
-        loadData(refreshCategories = false)
-    }
-
-    fun openRoadmapDetail(roadmap: RoadmapOption) {
-        val previewDetail = RoadmapDetail(
-            id = roadmap.id,
-            title = roadmap.title,
-            category = roadmap.category,
-            description = roadmap.description,
-            level = roadmap.level,
-            duration = roadmap.duration,
-            stages = roadmap.stages,
-            icon = roadmap.icon,
-            accentTheme = roadmap.accentTheme,
-            items = emptyList()
-        )
-        _uiState.value = _uiState.value.copy(
-            selectedRoadmapDetail = previewDetail,
-            isRoadmapDetailLoading = true,
-            roadmapDetailError = null
-        )
-        viewModelScope.launch {
-            repository.getRoadmapDetail(roadmap.id).fold(
-                onSuccess = { detail ->
-                    _uiState.value = _uiState.value.copy(
-                        selectedRoadmapDetail = detail,
-                        isRoadmapDetailLoading = false,
-                        roadmapDetailError = null
-                    )
-                },
-                onFailure = { err ->
-                    _uiState.value = _uiState.value.copy(
-                        isRoadmapDetailLoading = false,
-                        roadmapDetailError = err.localizedMessage ?: "Failed to load roadmap details."
-                    )
-                }
-            )
-        }
-    }
-
-    fun retrySelectedRoadmapDetail() {
-        val current = _uiState.value.selectedRoadmapDetail ?: return
-        openRoadmapDetail(
-            RoadmapOption(
-                id = current.id,
-                title = current.title,
-                category = current.category,
-                description = current.description,
-                skills = emptyList(),
-                level = current.level,
-                duration = current.duration,
-                stages = current.stages,
-                icon = current.icon,
-                accentTheme = current.accentTheme
-            )
-        )
-    }
-
-    fun dismissRoadmapDetail() {
-        _uiState.value = _uiState.value.copy(
-            selectedRoadmapDetail = null,
-            isRoadmapDetailLoading = false,
-            roadmapDetailError = null
-        )
+        loadData()
     }
 
     // --- Interactive Assessment Advisor Actions ---
@@ -859,7 +882,7 @@ class RoadmapViewModel(
 
     fun navigateToNextTopic() {
         val current = _uiState.value.selectedTopic ?: return
-        val allTopics = PythonRoadmapStagingData.PYTHON_MODULES.flatMap { it.topics }
+        val allTopics = _uiState.value.pythonTrack?.stagingModules.orEmpty().flatMap { it.topics }
         val idx = allTopics.indexOfFirst { it.id == current.id }
         if (idx in 0 until allTopics.lastIndex) {
             _uiState.value = _uiState.value.copy(selectedTopic = allTopics[idx + 1])
@@ -868,7 +891,7 @@ class RoadmapViewModel(
 
     fun navigateToPrevTopic() {
         val current = _uiState.value.selectedTopic ?: return
-        val allTopics = PythonRoadmapStagingData.PYTHON_MODULES.flatMap { it.topics }
+        val allTopics = _uiState.value.pythonTrack?.stagingModules.orEmpty().flatMap { it.topics }
         val idx = allTopics.indexOfFirst { it.id == current.id }
         if (idx > 0) {
             _uiState.value = _uiState.value.copy(selectedTopic = allTopics[idx - 1])
@@ -884,10 +907,11 @@ class RoadmapViewModel(
     }
 
     fun calculatePythonProgress(): Int {
-        val total = PythonRoadmapStagingData.ALL_VISUAL_NODES.size
+        val nodes = _uiState.value.pythonTrack?.visualNodes.orEmpty()
+        val total = nodes.size
         if (total == 0) return 0
         val completed = _uiState.value.completedTopicIds.count { id ->
-            PythonRoadmapStagingData.ALL_VISUAL_NODES.any { it.id == id }
+            nodes.any { it.id == id }
         }
         return ((completed.toFloat() / total.toFloat()) * 100).toInt().coerceIn(0, 100)
     }
@@ -902,10 +926,11 @@ class RoadmapViewModel(
     }
 
     fun calculateJavaProgress(): Int {
-        val total = JavaRoadmapStagingData.ALL_VISUAL_NODES.size
+        val nodes = _uiState.value.javaTrack?.visualNodes.orEmpty()
+        val total = nodes.size
         if (total == 0) return 0
         val completedCount = _uiState.value.completedJavaTopicIds.count { id ->
-            JavaRoadmapStagingData.ALL_VISUAL_NODES.any { it.id == id }
+            nodes.any { it.id == id }
         }
         return ((completedCount.toFloat() / total.toFloat()) * 100).toInt().coerceIn(0, 100)
     }
@@ -932,6 +957,9 @@ class RoadmapViewModel(
             currentSubView = RoadmapSubView.PYTHON_DEVELOPER,
             selectedLearningPathId = "python-developer"
         )
+        if (_uiState.value.pythonTrack == null && _uiState.value.loadingTrackSlug != "python") {
+            loadStaticTrack("python")
+        }
     }
 
     fun openJavaDeveloperScreen() {
@@ -939,6 +967,9 @@ class RoadmapViewModel(
             currentSubView = RoadmapSubView.JAVA_DEVELOPER,
             selectedLearningPathId = "java-developer"
         )
+        if (_uiState.value.javaTrack == null && _uiState.value.loadingTrackSlug != "java") {
+            loadStaticTrack("java")
+        }
     }
 
     fun openMachineLearningScreen() {
@@ -946,6 +977,9 @@ class RoadmapViewModel(
             currentSubView = RoadmapSubView.MACHINE_LEARNING,
             selectedLearningPathId = "machine-learning"
         )
+        if (_uiState.value.mlTrack == null && _uiState.value.loadingTrackSlug != "machine-learning") {
+            loadStaticTrack("machine-learning")
+        }
     }
 
     fun openSqlScreen() {
@@ -953,6 +987,9 @@ class RoadmapViewModel(
             currentSubView = RoadmapSubView.SQL_ROADMAP,
             selectedLearningPathId = "sql-databases"
         )
+        if (_uiState.value.sqlTrack == null && _uiState.value.loadingTrackSlug != "sql") {
+            loadStaticTrack("sql")
+        }
     }
 
     // --- Machine Learning Support ---
@@ -965,10 +1002,11 @@ class RoadmapViewModel(
     }
 
     fun calculateMlProgress(): Int {
-        val total = MLRoadmapStagingData.ALL_VISUAL_NODES.size
+        val nodes = _uiState.value.mlTrack?.visualNodes.orEmpty()
+        val total = nodes.size
         if (total == 0) return 0
         val completedCount = _uiState.value.completedMlTopicIds.count { id ->
-            MLRoadmapStagingData.ALL_VISUAL_NODES.any { it.id == id }
+            nodes.any { it.id == id }
         }
         return ((completedCount.toFloat() / total.toFloat()) * 100).toInt().coerceIn(0, 100)
     }
@@ -1000,10 +1038,11 @@ class RoadmapViewModel(
     }
 
     fun calculateSqlProgress(): Int {
-        val total = SqlRoadmapStagingData.ALL_VISUAL_NODES.size
+        val nodes = _uiState.value.sqlTrack?.visualNodes.orEmpty()
+        val total = nodes.size
         if (total == 0) return 0
         val completedCount = _uiState.value.completedSqlTopicIds.count { id ->
-            SqlRoadmapStagingData.ALL_VISUAL_NODES.any { it.id == id }
+            nodes.any { it.id == id }
         }
         return ((completedCount.toFloat() / total.toFloat()) * 100).toInt().coerceIn(0, 100)
     }

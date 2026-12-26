@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.offline_First.data.local.WebDevRoadmapDataProvider
 import com.offline_First.domain.model.*
 import com.offline_First.ui.components.EduNovaBadge
 import com.offline_First.ui.theme.EduNovaPrimary
@@ -148,6 +147,26 @@ fun WebDevRoadmapScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            if (uiState.isLoading && uiState.nodes.isEmpty()) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                return@BoxWithConstraints
+            }
+            if (uiState.errorMessage != null && uiState.nodes.isEmpty()) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        uiState.errorMessage ?: "Failed to load roadmap",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(onClick = { viewModel.loadContent() }) {
+                        Text("Retry")
+                    }
+                }
+                return@BoxWithConstraints
+            }
             val screenWidth = maxWidth
             val density = LocalDensity.current
 
@@ -371,6 +390,10 @@ private fun ConnectedRoadmapMobileCanvas(
     uiState: WebDevRoadmapUiState,
     onNodeClick: (WebDevNode) -> Unit
 ) {
+    val nodesById = remember(uiState.nodes) { uiState.nodes.associateBy { it.id } }
+    fun reqNode(id: String): WebDevNode =
+        nodesById[id] ?: WebDevNode(id = id, label = id, nodeType = WebDevNodeType.CORE_MILESTONE)
+    fun optNode(id: String): WebDevNode? = nodesById[id]
     Column(
         modifier = Modifier.width(CanvasTotalWidth),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -488,7 +511,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_internet")!!,
+                        node = reqNode("core_internet"),
                         isCompleted = uiState.isCompleted("core_internet"),
                         onClick = onNodeClick
                     )
@@ -496,7 +519,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     DottedVerticalSpine(height = 10.dp)
 
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_html")!!,
+                        node = reqNode("core_html"),
                         isCompleted = uiState.isCompleted("core_html"),
                         onClick = onNodeClick
                     )
@@ -504,7 +527,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     DottedVerticalSpine(height = 8.dp)
 
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_css")!!,
+                        node = reqNode("core_css"),
                         isCompleted = uiState.isCompleted("core_css"),
                         onClick = onNodeClick
                     )
@@ -512,7 +535,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     DottedVerticalSpine(height = 8.dp)
 
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_javascript")!!,
+                        node = reqNode("core_javascript"),
                         isCompleted = uiState.isCompleted("core_javascript"),
                         onClick = onNodeClick
                     )
@@ -540,7 +563,7 @@ private fun ConnectedRoadmapMobileCanvas(
                         "branch_browsers_how_work"
                     )
                     internetTopics.forEach { id ->
-                        WebDevRoadmapDataProvider.getNodeById(id)?.let { node ->
+                        optNode(id)?.let { node ->
                             RoadmapTopicBox(
                                 node = node,
                                 isCompleted = uiState.isCompleted(node.id),
@@ -564,7 +587,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf("branch_git", "branch_github", "branch_gitlab").forEach { id ->
-                        WebDevRoadmapDataProvider.getNodeById(id)?.let { node ->
+                        optNode(id)?.let { node ->
                             RoadmapTopicBox(node = node, isCompleted = uiState.isCompleted(node.id), width = LeftTrackWidth, onClick = { onNodeClick(node) })
                         }
                     }
@@ -579,7 +602,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_version_control")!!,
+                        node = reqNode("core_version_control"),
                         isCompleted = uiState.isCompleted("core_version_control"),
                         onClick = onNodeClick
                     )
@@ -587,7 +610,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     DottedVerticalSpine(height = 8.dp)
 
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_vcs_hosting")!!,
+                        node = reqNode("core_vcs_hosting"),
                         isCompleted = uiState.isCompleted("core_vcs_hosting"),
                         onClick = onNodeClick
                     )
@@ -606,12 +629,12 @@ private fun ConnectedRoadmapMobileCanvas(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        WebDevRoadmapDataProvider.getNodeById("branch_npm")?.let {
+                        optNode("branch_npm")?.let {
                             Box(modifier = Modifier.weight(1f)) {
                                 RoadmapMicroBox(node = it, isCompleted = uiState.isCompleted(it.id), onClick = { onNodeClick(it) })
                             }
                         }
-                        WebDevRoadmapDataProvider.getNodeById("branch_yarn")?.let {
+                        optNode("branch_yarn")?.let {
                             Box(modifier = Modifier.weight(1f)) {
                                 RoadmapMicroBox(node = it, isCompleted = uiState.isCompleted(it.id), onClick = { onNodeClick(it) })
                             }
@@ -621,12 +644,12 @@ private fun ConnectedRoadmapMobileCanvas(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        WebDevRoadmapDataProvider.getNodeById("branch_pnpm")?.let {
+                        optNode("branch_pnpm")?.let {
                             Box(modifier = Modifier.weight(1f)) {
                                 RoadmapMicroBox(node = it, isCompleted = uiState.isCompleted(it.id), onClick = { onNodeClick(it) })
                             }
                         }
-                        WebDevRoadmapDataProvider.getNodeById("branch_bun")?.let {
+                        optNode("branch_bun")?.let {
                             Box(modifier = Modifier.weight(1f)) {
                                 RoadmapMicroBox(node = it, isCompleted = uiState.isCompleted(it.id), onClick = { onNodeClick(it) })
                             }
@@ -635,7 +658,7 @@ private fun ConnectedRoadmapMobileCanvas(
 
                     // Package Managers yellow box
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_package_managers")!!,
+                        node = reqNode("core_package_managers"),
                         isCompleted = uiState.isCompleted("core_package_managers"),
                         onClick = onNodeClick,
                         width = RightTrackWidth
@@ -686,7 +709,7 @@ private fun ConnectedRoadmapMobileCanvas(
             },
             centerContent = {
                 RoadmapCoreBox(
-                    node = WebDevRoadmapDataProvider.getNodeById("core_css_frameworks")!!,
+                    node = reqNode("core_css_frameworks"),
                     isCompleted = uiState.isCompleted("core_css_frameworks"),
                     onClick = onNodeClick
                 )
@@ -695,7 +718,7 @@ private fun ConnectedRoadmapMobileCanvas(
                 DottedHorizontalConnector()
             },
             rightContent = {
-                WebDevRoadmapDataProvider.getNodeById("branch_tailwind")?.let { node ->
+                optNode("branch_tailwind")?.let { node ->
                     RoadmapTopicBox(node = node, isCompleted = uiState.isCompleted(node.id), width = RightTrackWidth, onClick = { onNodeClick(node) })
                 }
             }
@@ -712,7 +735,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf("branch_react", "branch_vue", "branch_angular", "branch_svelte", "branch_solid").forEach { id ->
-                        WebDevRoadmapDataProvider.getNodeById(id)?.let { node ->
+                        optNode(id)?.let { node ->
                             RoadmapTopicBox(node = node, isCompleted = uiState.isCompleted(node.id), width = LeftTrackWidth, onClick = { onNodeClick(node) })
                         }
                     }
@@ -723,7 +746,7 @@ private fun ConnectedRoadmapMobileCanvas(
             },
             centerContent = {
                 RoadmapCoreBox(
-                    node = WebDevRoadmapDataProvider.getNodeById("core_framework")!!,
+                    node = reqNode("core_framework"),
                     isCompleted = uiState.isCompleted("core_framework"),
                     onClick = onNodeClick
                 )
@@ -782,7 +805,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf("branch_claude_code", "branch_cursor", "branch_copilot", "branch_antigravity").forEach { id ->
-                        WebDevRoadmapDataProvider.getNodeById(id)?.let { node ->
+                        optNode(id)?.let { node ->
                             RoadmapTopicBox(node = node, isCompleted = uiState.isCompleted(node.id), width = LeftTrackWidth, onClick = { onNodeClick(node) })
                         }
                     }
@@ -796,7 +819,7 @@ private fun ConnectedRoadmapMobileCanvas(
             },
             centerContent = {
                 RoadmapCoreBox(
-                    node = WebDevRoadmapDataProvider.getNodeById("core_ai_assisted")!!,
+                    node = reqNode("core_ai_assisted"),
                     isCompleted = uiState.isCompleted("core_ai_assisted"),
                     onClick = onNodeClick
                 )
@@ -813,7 +836,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_prompting")!!,
+                        node = reqNode("core_prompting"),
                         isCompleted = uiState.isCompleted("core_prompting"),
                         onClick = onNodeClick
                     )
@@ -821,7 +844,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     DottedVerticalSpine(height = 8.dp)
 
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_agents_mcp")!!,
+                        node = reqNode("core_agents_mcp"),
                         isCompleted = uiState.isCompleted("core_agents_mcp"),
                         onClick = onNodeClick
                     )
@@ -862,7 +885,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf("branch_gemini", "branch_openai", "branch_anthropic").forEach { id ->
-                        WebDevRoadmapDataProvider.getNodeById(id)?.let { node ->
+                        optNode(id)?.let { node ->
                             RoadmapTopicBox(node = node, isCompleted = uiState.isCompleted(node.id), width = LeftTrackWidth, onClick = { onNodeClick(node) })
                         }
                     }
@@ -873,7 +896,7 @@ private fun ConnectedRoadmapMobileCanvas(
             },
             centerContent = {
                 RoadmapCoreBox(
-                    node = WebDevRoadmapDataProvider.getNodeById("core_implementing_ai")!!,
+                    node = reqNode("core_implementing_ai"),
                     isCompleted = uiState.isCompleted("core_implementing_ai"),
                     onClick = onNodeClick
                 )
@@ -906,7 +929,7 @@ private fun ConnectedRoadmapMobileCanvas(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_bundlers")!!,
+                        node = reqNode("core_bundlers"),
                         isCompleted = uiState.isCompleted("core_bundlers"),
                         onClick = onNodeClick
                     )
@@ -929,14 +952,14 @@ private fun ConnectedRoadmapMobileCanvas(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     RoadmapCoreBox(
-                        node = WebDevRoadmapDataProvider.getNodeById("core_linters")!!,
+                        node = reqNode("core_linters"),
                         isCompleted = uiState.isCompleted("core_linters"),
                         onClick = onNodeClick,
                         width = RightTrackWidth
                     )
 
                     listOf("branch_biome", "branch_prettier", "branch_eslint").forEach { id ->
-                        WebDevRoadmapDataProvider.getNodeById(id)?.let { node ->
+                        optNode(id)?.let { node ->
                             RoadmapTopicBox(node = node, isCompleted = uiState.isCompleted(node.id), width = RightTrackWidth, onClick = { onNodeClick(node) })
                         }
                     }

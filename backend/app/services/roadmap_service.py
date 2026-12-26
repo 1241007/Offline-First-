@@ -11,7 +11,30 @@ from app.schemas.roadmap import (
     RoadmapItemResponse,
     SavedRoadmapActionResponse,
     SavedRoadmapResponse,
+    StaticCatalogResponse,
+    StaticRoadmapTrackResponse,
 )
+
+STATIC_ROADMAP_ALIASES: dict[str, str] = {
+    "python": "python",
+    "python-developer": "python",
+    "python-programming": "python",
+    "python_programming": "python",
+    "java": "java",
+    "java-developer": "java",
+    "java-programming": "java",
+    "machine-learning": "machine-learning",
+    "machine_learning": "machine-learning",
+    "ml": "machine-learning",
+    "machine-learning-engineer": "machine-learning",
+    "sql": "sql",
+    "sql-databases": "sql",
+    "sql-roadmap": "sql",
+    "web-development": "web-development",
+    "web-dev": "web-development",
+    "frontend-development": "web-development",
+    "frontend": "web-development",
+}
 
 
 class RoadmapService:
@@ -211,4 +234,21 @@ class RoadmapService:
             roadmap_id=roadmap.id,
             is_saved=False,
         )
+
+    async def get_static_catalog(self) -> StaticCatalogResponse:
+        """Fetch curated static catalog from DB."""
+        catalog = await self.repo.get_static_catalog("default")
+        if catalog is None:
+            raise HTTPException(status_code=404, detail="Static roadmap catalog not seeded")
+        return StaticCatalogResponse.model_validate(catalog)
+
+    async def get_static_track(self, slug: str) -> StaticRoadmapTrackResponse:
+        """Fetch curated static roadmap track by canonical slug or supported alias."""
+        canonical = STATIC_ROADMAP_ALIASES.get(slug.strip().lower())
+        if not canonical:
+            raise HTTPException(status_code=404, detail=f"Static roadmap '{slug}' not found")
+        track = await self.repo.get_static_track(canonical)
+        if track is None:
+            raise HTTPException(status_code=404, detail=f"Static roadmap '{canonical}' not seeded")
+        return StaticRoadmapTrackResponse.model_validate(track)
 

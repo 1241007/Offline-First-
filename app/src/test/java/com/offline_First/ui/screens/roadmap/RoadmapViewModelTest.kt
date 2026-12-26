@@ -1,11 +1,16 @@
 package com.offline_First.ui.screens.roadmap
 
 import com.offline_First.data.SessionManager
+import com.offline_First.data.local.InMemoryChatCacheDatabase
 import com.offline_First.data.local.InMemoryTokenStorage
 import com.offline_First.data.remote.AuthenticatedApiClient
 import com.offline_First.data.remote.ChatApiClient
 import com.offline_First.data.remote.OnlineRoadmapRepository
 import com.offline_First.data.repository.RoadmapRepository
+import com.offline_First.data.staging.JavaRoadmapStagingData
+import com.offline_First.data.staging.MLRoadmapStagingData
+import com.offline_First.data.staging.PythonRoadmapStagingData
+import com.offline_First.data.staging.SqlRoadmapStagingData
 import com.offline_First.domain.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -34,12 +39,64 @@ class RoadmapViewModelTest {
         var roadmapsByCall: ((limit: Int?, offset: Int, category: String?) -> Result<List<RoadmapOption>>) = { _, _, _ ->
             Result.success(emptyList())
         },
-        var detailById: ((roadmapId: String) -> Result<RoadmapDetail>) = { id ->
-            Result.failure(NoSuchElementException("Not found: $id"))
+        var staticCatalogCall: (() -> Result<StaticRoadmapCatalog>) = {
+            Result.success(
+                StaticRoadmapCatalog(
+                    roleBasedCourses = PythonRoadmapStagingData.ROLE_BASED_COURSES,
+                    skillBasedCourses = PythonRoadmapStagingData.SKILL_BASED_COURSES,
+                    learningPaths = PythonRoadmapStagingData.LEARNING_PATHS,
+                    lessonPacks = PythonRoadmapStagingData.LESSON_PACKS,
+                    projects = PythonRoadmapStagingData.PROJECTS
+                )
+            )
+        },
+        var staticTrackBySlug: ((slug: String) -> Result<StaticRoadmapTrack>) = { slug ->
+            when (slug) {
+                "python" -> Result.success(
+                    StaticRoadmapTrack(
+                        slug = "python",
+                        title = "Python Programming",
+                        visualNodes = PythonRoadmapStagingData.ALL_VISUAL_NODES,
+                        stagingModules = PythonRoadmapStagingData.PYTHON_MODULES,
+                        faqs = PythonRoadmapStagingData.FAQS,
+                        projects = PythonRoadmapStagingData.PROJECTS
+                    )
+                )
+                "java" -> Result.success(
+                    StaticRoadmapTrack(
+                        slug = "java",
+                        title = "Java",
+                        visualNodes = JavaRoadmapStagingData.ALL_VISUAL_NODES,
+                        faqs = JavaRoadmapStagingData.JAVA_FAQS,
+                        projects = JavaRoadmapStagingData.JAVA_PROJECTS
+                    )
+                )
+                "machine-learning" -> Result.success(
+                    StaticRoadmapTrack(
+                        slug = "machine-learning",
+                        title = "Machine Learning",
+                        visualNodes = MLRoadmapStagingData.ALL_VISUAL_NODES,
+                        faqs = MLRoadmapStagingData.ML_FAQS,
+                        projects = MLRoadmapStagingData.ML_PROJECTS
+                    )
+                )
+                "sql" -> Result.success(
+                    StaticRoadmapTrack(
+                        slug = "sql",
+                        title = "SQL",
+                        visualNodes = SqlRoadmapStagingData.ALL_VISUAL_NODES,
+                        faqs = SqlRoadmapStagingData.SQL_FAQS,
+                        projects = SqlRoadmapStagingData.SQL_PROJECTS
+                    )
+                )
+                else -> Result.failure(NoSuchElementException("Unknown track: $slug"))
+            }
         }
     ) : RoadmapRepository {
         val getRoadmapsCalls = mutableListOf<Triple<Int?, Int, String?>>()
         var getCategoriesCallCount = 0
+        var getStaticCatalogCallCount = 0
+        val getStaticTrackCalls = mutableListOf<String>()
         val savedIds = mutableSetOf<String>()
         val savedOptions = mutableListOf<RoadmapOption>()
 
@@ -57,8 +114,14 @@ class RoadmapViewModelTest {
             return categoriesResponse
         }
 
-        override suspend fun getRoadmapDetail(roadmapId: String): Result<RoadmapDetail> {
-            return detailById(roadmapId)
+        override suspend fun getStaticCatalog(): Result<StaticRoadmapCatalog> {
+            getStaticCatalogCallCount += 1
+            return staticCatalogCall()
+        }
+
+        override suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrack> {
+            getStaticTrackCalls.add(slug)
+            return staticTrackBySlug(slug)
         }
 
         override suspend fun saveRoadmap(roadmapId: String): Result<Boolean> {
@@ -191,7 +254,8 @@ class RoadmapViewModelTest {
     fun emptyDatabaseReturnsUiStateEmptyWithoutStagingDataFallback() = runTest {
         val repo = FakeCatalogRoadmapRepository(
             categoriesResponse = emptyList(),
-            roadmapsByCall = { _, _, _ -> Result.success(emptyList()) }
+            roadmapsByCall = { _, _, _ -> Result.success(emptyList()) },
+            staticCatalogCall = { Result.failure(IllegalStateException("Not seeded")) }
         )
 
         val vm = RoadmapViewModel(repository = repo, networkMonitor = null)
@@ -199,140 +263,66 @@ class RoadmapViewModelTest {
 
         assertTrue(vm.uiState.value.roadmaps is UiState.Empty)
         assertTrue(vm.uiState.value.categories.isEmpty())
+        assertTrue(vm.uiState.value.roleBasedCourses.isEmpty())
+        assertTrue(vm.uiState.value.skillBasedCourses.isEmpty())
+        assertNotNull(vm.uiState.value.staticCatalogError)
     }
 
     @Test
-    fun selectCategoryFiltersViaRepositoryAndHandlesEmptyCategory() = runTest {
-        val allRoadmaps = listOf(
-            sampleOption("rm-1", "Mobile App Developer Roadmap", "Mobile Development"),
-            sampleOption("rm-2", "Data Scientist Roadmap", "Data Science")
-        )
+    fun staticCatalogLoadsOriginalTabs_andRecoversOnRetry_andOpensTracksBySlug() = runTest {
+        var failCatalog = true
         val repo = FakeCatalogRoadmapRepository(
-            roadmapsByCall = { _, _, category ->
-                when (category) {
-                    null -> Result.success(allRoadmaps)
-                    "Mobile Development" -> Result.success(listOf(allRoadmaps[0]))
-                    else -> Result.success(emptyList())
-                }
-            }
-        )
-
-        val vm = RoadmapViewModel(repository = repo, networkMonitor = null)
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertEquals(2, (vm.uiState.value.roadmaps as UiState.Success).data.size)
-
-        vm.selectCategory("Mobile Development")
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertEquals("Mobile Development", vm.uiState.value.selectedCategory)
-        val filtered = (vm.uiState.value.roadmaps as UiState.Success).data
-        assertEquals(1, filtered.size)
-        assertEquals("Mobile App Developer Roadmap", filtered[0].title)
-        assertEquals(1, repo.getCategoriesCallCount) // Reuses cached categories on category switch
-
-        vm.selectCategory("Cloud Computing")
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertTrue(vm.uiState.value.roadmaps is UiState.Empty)
-    }
-
-    @Test
-    fun loadMoreRoadmapsPaginatesAndDeduplicates() = runTest {
-        val page1 = (1..10).map { i -> sampleOption("rm-$i", "Roadmap $i", "Engineering") }
-        val page2 = listOf(
-            sampleOption("rm-10", "Roadmap 10", "Engineering"), // overlap should deduplicate
-            sampleOption("rm-11", "Roadmap 11", "Engineering"),
-            sampleOption("rm-12", "Roadmap 12", "Engineering")
-        )
-        val repo = FakeCatalogRoadmapRepository(
-            roadmapsByCall = { _, offset, _ ->
-                if (offset == 0) Result.success(page1) else Result.success(page2)
-            }
-        )
-
-        val vm = RoadmapViewModel(repository = repo, networkMonitor = null)
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertTrue(vm.uiState.value.hasMore)
-        assertEquals(10, (vm.uiState.value.roadmaps as UiState.Success).data.size)
-
-        vm.loadMoreRoadmaps()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val combined = (vm.uiState.value.roadmaps as UiState.Success).data
-        assertEquals(12, combined.size)
-        assertEquals("rm-12", combined.last().id)
-        assertFalse(vm.uiState.value.hasMore)
-        assertFalse(vm.uiState.value.isLoadingMore)
-        assertEquals(Triple(10, 10, null), repo.getRoadmapsCalls.last())
-    }
-
-    @Test
-    fun errorStateRecoversOnRetry_andOpenRoadmapDetailLoadsItems_andBookmarkToggles() = runTest {
-        var failNext = true
-        val option = sampleOption("rm-sys-1", "Cybersecurity Roadmap", "Cybersecurity")
-        val detail = RoadmapDetail(
-            id = "rm-sys-1",
-            title = "Cybersecurity Roadmap",
-            category = "Cybersecurity",
-            description = "Build security fundamentals",
-            level = "Beginner",
-            duration = "8-10 months",
-            stages = 2,
-            icon = "cybersecurity",
-            accentTheme = RoadmapAccentTheme.ACCENT,
-            items = listOf(
-                RoadmapStageItem(
-                    id = "st-1",
-                    title = "Networking Fundamentals",
-                    description = "TCP/IP, DNS, HTTP",
-                    skills = listOf("TCP/IP", "DNS"),
-                    duration = "2 months"
-                ),
-                RoadmapStageItem(
-                    id = "st-2",
-                    title = "Application Security",
-                    description = "OWASP Top 10",
-                    skills = listOf("OWASP", "TLS"),
-                    duration = "2 months"
+            staticCatalogCall = {
+                if (failCatalog) Result.failure(RuntimeException("Network timeout"))
+                else Result.success(
+                    StaticRoadmapCatalog(
+                        roleBasedCourses = PythonRoadmapStagingData.ROLE_BASED_COURSES,
+                        skillBasedCourses = PythonRoadmapStagingData.SKILL_BASED_COURSES,
+                        learningPaths = PythonRoadmapStagingData.LEARNING_PATHS,
+                        lessonPacks = PythonRoadmapStagingData.LESSON_PACKS,
+                        projects = PythonRoadmapStagingData.PROJECTS
+                    )
                 )
-            )
+            }
         )
-        val repo = FakeCatalogRoadmapRepository(
-            roadmapsByCall = { _, _, _ ->
-                if (failNext) Result.failure(RuntimeException("Network timeout"))
-                else Result.success(listOf(option))
-            },
-            detailById = { Result.success(detail) }
-        )
-        repo.savedOptions.add(option)
 
         val vm = RoadmapViewModel(repository = repo, networkMonitor = null)
         testDispatcher.scheduler.advanceUntilIdle()
-        assertTrue(vm.uiState.value.roadmaps is UiState.Error)
+        assertNotNull(vm.uiState.value.staticCatalogError)
+        assertTrue(vm.uiState.value.roleBasedCourses.isEmpty())
 
-        failNext = false
-        vm.loadData()
+        failCatalog = false
+        vm.loadStaticCatalog()
         testDispatcher.scheduler.advanceUntilIdle()
-        assertTrue(vm.uiState.value.roadmaps is UiState.Success)
 
-        vm.openRoadmapDetail(option)
+        val catState = vm.uiState.value
+        assertNull(catState.staticCatalogError)
+        assertEquals(18, catState.roleBasedCourses.size)
+        assertEquals(21, catState.skillBasedCourses.size)
+        assertEquals(4, catState.lessonPacks.size)
+        assertEquals(6, catState.catalogProjects.size)
+
+        // Open Python Developer screen
+        vm.selectCourseByName("Python Programming", "Skill-based")
         testDispatcher.scheduler.advanceUntilIdle()
-        assertFalse(vm.uiState.value.isRoadmapDetailLoading)
-        assertEquals(2, vm.uiState.value.selectedRoadmapDetail?.items?.size)
-        assertEquals("Networking Fundamentals", vm.uiState.value.selectedRoadmapDetail?.items?.first()?.title)
+        assertEquals(RoadmapSubView.PYTHON_DEVELOPER, vm.uiState.value.currentSubView)
+        assertEquals(87, vm.uiState.value.pythonTrack?.visualNodes?.size)
+        assertTrue(repo.getStaticTrackCalls.contains("python"))
 
-        vm.toggleSaveRoadmap(option.id)
+        // Open Java Developer screen
+        vm.selectCourseByName("Java", "Skill-based")
         testDispatcher.scheduler.advanceUntilIdle()
-        assertTrue(vm.uiState.value.savedRoadmapIds.contains(option.id))
+        assertEquals(RoadmapSubView.JAVA_DEVELOPER, vm.uiState.value.currentSubView)
+        assertEquals(100, vm.uiState.value.javaTrack?.visualNodes?.size)
+        assertTrue(repo.getStaticTrackCalls.contains("java"))
 
-        vm.toggleSaveRoadmap(option.id)
-        testDispatcher.scheduler.advanceUntilIdle()
-        assertFalse(vm.uiState.value.savedRoadmapIds.contains(option.id))
-
-        vm.dismissRoadmapDetail()
-        assertNull(vm.uiState.value.selectedRoadmapDetail)
+        // Unimplemented track opens CourseOverviewDialog cleanly
+        vm.selectCourseByName("System Design", "Skill-based")
+        assertEquals(Pair("System Design", "Skill-based"), vm.uiState.value.selectedCourseOverview)
     }
 
     @Test
-    fun roadmapViewModel_withOnlineRoadmapRepository_fetchesLiveDbJsonFromMockServer() = runTest {
+    fun roadmapViewModel_withOnlineRoadmapRepository_fetchesStaticCatalogAndTracksFromMockServer() = runTest {
         val server = MockWebServer()
         val requestedPaths = mutableListOf<String>()
         server.dispatcher = object : Dispatcher() {
@@ -345,66 +335,40 @@ class RoadmapViewModelTest {
                         .setBody("""["Mobile Development","Data Science"]""")
                     path == "/api/v1/roadmaps?limit=10" -> MockResponse()
                         .setResponseCode(200)
-                        .setBody("""
-                            [
-                                {
-                                    "id": "8bb87bae-552e-5e9e-9475-d65022e62554",
-                                    "title": "Mobile App Developer Roadmap",
-                                    "category": "Mobile Development",
-                                    "description": "Build Android applications with Kotlin",
-                                    "skills": [],
-                                    "level": "Intermediate",
-                                    "duration": "6-8 months",
-                                    "stages": 4,
-                                    "icon": "mobile_development",
-                                    "accentTheme": "green"
-                                }
-                            ]
-                        """.trimIndent())
-                    path == "/api/v1/roadmaps?category=Mobile%20Development&limit=10" ||
-                        path == "/api/v1/roadmaps?category=Mobile Development&limit=10" -> MockResponse()
+                        .setBody("[]")
+                    path == "/api/v1/roadmaps/static-catalog" -> MockResponse()
                         .setResponseCode(200)
-                        .setBody("""
-                            [
-                                {
-                                    "id": "8bb87bae-552e-5e9e-9475-d65022e62554",
-                                    "title": "Mobile App Developer Roadmap",
-                                    "category": "Mobile Development",
-                                    "description": "Build Android applications with Kotlin",
-                                    "skills": [],
-                                    "level": "Intermediate",
-                                    "duration": "6-8 months",
-                                    "stages": 4,
-                                    "icon": "mobile_development",
-                                    "accentTheme": "green"
-                                }
-                            ]
-                        """.trimIndent())
-                    path == "/api/v1/roadmaps/8bb87bae-552e-5e9e-9475-d65022e62554" -> MockResponse()
-                        .setResponseCode(200)
-                        .setBody("""
+                        .setBody(
+                            """
                             {
-                                "id": "8bb87bae-552e-5e9e-9475-d65022e62554",
-                                "title": "Mobile App Developer Roadmap",
-                                "category": "Mobile Development",
-                                "description": "Build Android applications with Kotlin",
-                                "level": "Intermediate",
-                                "duration": "6-8 months",
-                                "stages": 1,
-                                "icon": "mobile_development",
-                                "accentTheme": "green",
-                                "items": [
-                                    {
-                                        "id": "stage-1",
-                                        "title": "Kotlin Foundations",
-                                        "description": "Master Kotlin syntax",
-                                        "courseId": null,
-                                        "skills": ["Kotlin", "Coroutines"],
-                                        "duration": "2 months"
-                                    }
-                                ]
+                              "roleBasedCourses": ["Frontend Development", "Backend Development"],
+                              "skillBasedCourses": ["Python Programming", "Java"],
+                              "learningPaths": [],
+                              "lessonPacks": [
+                                {"id":"p1","title":"Python Core","description":"Core","lessonCount":5,"durationMinutes":30,"category":"Python"}
+                              ],
+                              "projects": []
                             }
-                        """.trimIndent())
+                            """.trimIndent()
+                        )
+                    path == "/api/v1/roadmaps/static/python" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "slug": "python",
+                              "title": "Python Programming",
+                              "description": "Python track",
+                              "category": "Skill-based",
+                              "visualNodes": [{"id":"basics_center","title":"Learn the Basics","section":"Basics","isMajor":true}],
+                              "stagingModules": [],
+                              "studyModules": [],
+                              "webdevNodes": [],
+                              "faqs": [{"id":"f1","question":"Why Python?","answer":"Versatile."}],
+                              "projects": []
+                            }
+                            """.trimIndent()
+                        )
                     path == "/api/v1/roadmaps/saved" -> MockResponse()
                         .setResponseCode(200)
                         .setBody("[]")
@@ -429,39 +393,41 @@ class RoadmapViewModelTest {
             ChatApiClient.initialize(apiClient.okHttpClient)
             ChatApiClient.customBaseUrl = server.url("").toString().removeSuffix("/")
 
+            val testDb = InMemoryChatCacheDatabase()
             val onlineRepo = OnlineRoadmapRepository(
                 context = null,
-                userIdProvider = { "user-cdn" }
+                userIdProvider = { "user-cdn" },
+                cacheDb = testDb
             )
             val vm = RoadmapViewModel(repository = onlineRepo, networkMonitor = null)
-            testDispatcher.scheduler.advanceUntilIdle()
-            // Allow IO-dispatched OkHttp calls inside OnlineRoadmapRepository to finish cleanly
             runBlocking {
                 var attempts = 0
-                while (vm.uiState.value.roadmaps is UiState.Loading && attempts < 40) {
+                while (vm.uiState.value.roleBasedCourses.isEmpty() && attempts < 50) {
                     kotlinx.coroutines.delay(25)
                     testDispatcher.scheduler.advanceUntilIdle()
                     attempts++
                 }
             }
 
-            val successList = (vm.uiState.value.roadmaps as UiState.Success).data
-            assertEquals(1, successList.size)
-            assertEquals("Mobile App Developer Roadmap", successList[0].title)
-            assertEquals(listOf("Mobile Development", "Data Science"), vm.uiState.value.categories)
+            assertEquals(listOf("Frontend Development", "Backend Development"), vm.uiState.value.roleBasedCourses)
+            assertEquals(listOf("Python Programming", "Java"), vm.uiState.value.skillBasedCourses)
+            assertEquals(1, vm.uiState.value.lessonPacks.size)
 
-            vm.openRoadmapDetail(successList[0])
+            vm.openPythonDeveloperScreen()
             runBlocking {
                 var attempts = 0
-                while (vm.uiState.value.isRoadmapDetailLoading && attempts < 40) {
+                while (vm.uiState.value.pythonTrack == null && attempts < 50) {
                     kotlinx.coroutines.delay(25)
                     testDispatcher.scheduler.advanceUntilIdle()
                     attempts++
                 }
             }
-            assertEquals(1, vm.uiState.value.selectedRoadmapDetail?.items?.size)
-            assertEquals("Kotlin Foundations", vm.uiState.value.selectedRoadmapDetail?.items?.first()?.title)
-            assertTrue(requestedPaths.any { it == "GET /api/v1/roadmaps/8bb87bae-552e-5e9e-9475-d65022e62554" })
+
+            assertEquals("basics_center", vm.uiState.value.pythonTrack?.visualNodes?.firstOrNull()?.id)
+            assertTrue(requestedPaths.any { it == "GET /api/v1/roadmaps/static-catalog" })
+            assertTrue(requestedPaths.any { it == "GET /api/v1/roadmaps/static/python" })
+            // Zero automatic SQLite caching for unsaved static tracks
+            assertNull(testDb.getSavedStaticRoadmapPayload("user-cdn", "python"))
         } finally {
             server.shutdown()
         }

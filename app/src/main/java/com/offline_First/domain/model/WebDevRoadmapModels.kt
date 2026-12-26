@@ -1,5 +1,8 @@
 package com.offline_First.domain.model
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 enum class WebDevNodeType {
     CORE_MILESTONE,   // Yellow box on central spine (e.g. Internet, HTML, CSS, JavaScript)
     BRANCH_TOPIC,     // Topic box branching off (e.g. What is HTTP?, Tailwind, React)
@@ -7,6 +10,7 @@ enum class WebDevNodeType {
     PROJECT_CALLOUT   // Info/project idea callout card
 }
 
+@Serializable
 enum class RecommendationType {
     PERSONAL_RECOMMENDATION, // Purple check badge
     ALTERNATIVE_OPTION,      // Green check badge
@@ -14,12 +18,14 @@ enum class RecommendationType {
     CORE_PATH                // Central yellow box
 }
 
+@Serializable
 data class WebDevSubtopic(
     val title: String,
     val explanation: String,
     val keyPoints: List<String> = emptyList()
 )
 
+@Serializable
 data class WebDevCodeExample(
     val title: String,
     val language: String,
@@ -28,6 +34,7 @@ data class WebDevCodeExample(
     val explanation: String
 )
 
+@Serializable
 data class WebDevNode(
     val id: String,
     val label: String,

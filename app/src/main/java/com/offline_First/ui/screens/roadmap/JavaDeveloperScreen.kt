@@ -24,7 +24,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.offline_First.data.staging.JavaRoadmapStagingData
 import com.offline_First.data.staging.RoadmapFaqItem
 import com.offline_First.data.staging.RoadmapProjectItem
 import com.offline_First.data.staging.VisualRoadmapNode
@@ -43,11 +42,21 @@ fun JavaDeveloperCourseScreen(
     viewModel: RoadmapViewModel,
     onBack: () -> Unit
 ) {
+    val javaTrack = uiState.javaTrack
+    val visualNodes = javaTrack?.visualNodes.orEmpty()
+    val javaFaqs = javaTrack?.faqs.orEmpty()
+    val javaProjects = javaTrack?.projects.orEmpty()
     val progress = viewModel.calculateJavaProgress()
-    val totalTopics = JavaRoadmapStagingData.ALL_VISUAL_NODES.size
+    val totalTopics = visualNodes.size
     val completedCount = uiState.completedJavaTopicIds.size
     val roadmapPrimary = MaterialTheme.colorScheme.primary
     var selectedVisualNode by remember { mutableStateOf<VisualRoadmapNode?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (javaTrack == null && uiState.loadingTrackSlug != "java") {
+            viewModel.loadStaticTrack("java")
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -103,6 +112,24 @@ fun JavaDeveloperCourseScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            if (uiState.loadingTrackSlug == "java" && visualNodes.isEmpty()) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            } else if (uiState.trackError != null && visualNodes.isEmpty()) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = uiState.trackError ?: "Failed to load Java roadmap",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { viewModel.loadStaticTrack("java") }) {
+                        Text("Retry")
+                    }
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -211,7 +238,7 @@ fun JavaDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${JavaRoadmapStagingData.ALL_VISUAL_NODES.size} Connected Topics")
+                                    EduNovaBadge("${visualNodes.size} Connected Topics")
                                 }
 
                                 Text(
@@ -224,6 +251,7 @@ fun JavaDeveloperCourseScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) { _ ->
                                     JavaVisualRoadmapDiagram(
+                                        nodes = visualNodes,
                                         selectedNodeId = selectedVisualNode?.id,
                                         completedTopicIds = uiState.completedJavaTopicIds,
                                         onSelectNode = { node ->
@@ -252,7 +280,7 @@ fun JavaDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("5 FAQs")
+                                    EduNovaBadge("${javaFaqs.size} FAQs")
                                 }
                                 Text(
                                     text = "Common questions about beginning and mastering Java in modern engineering",
@@ -263,7 +291,7 @@ fun JavaDeveloperCourseScreen(
                         }
 
                         // Exactly 5 FAQs (Section 7)
-                        JavaRoadmapStagingData.JAVA_FAQS.forEach { faq ->
+                        javaFaqs.forEach { faq ->
                             item(key = "java_faq_${faq.id}") {
                                 JavaFaqAccordionItem(faq = faq)
                             }
@@ -286,7 +314,7 @@ fun JavaDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${JavaRoadmapStagingData.JAVA_PROJECTS.size} Projects")
+                                    EduNovaBadge("${javaProjects.size} Projects")
                                 }
                                 Text(
                                     text = "Hands-on projects from console apps to distributed Spring Boot services",
@@ -296,7 +324,7 @@ fun JavaDeveloperCourseScreen(
                             }
                         }
 
-                        JavaRoadmapStagingData.JAVA_PROJECTS.forEach { project ->
+                        javaProjects.forEach { project ->
                             item(key = "java_proj_${project.id}") {
                                 JavaProjectCard(
                                     project = project,
@@ -436,6 +464,7 @@ fun JavaDeveloperCourseScreen(
                         }
                     }
                 }
+            }
             }
 
             // Floating AI Tutor pill bar at the bottom

@@ -40,6 +40,15 @@ class PythonRoadmapViewModelTest {
 
         override suspend fun getCategories(): List<String> = emptyList()
 
+        override suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrack> =
+            Result.success(
+                StaticRoadmapTrack(
+                    slug = "python",
+                    title = "Python Programming",
+                    studyModules = PythonRoadmapDataProvider.getModules()
+                )
+            )
+
         override suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>> =
             Result.success(Pair(true, subject))
 

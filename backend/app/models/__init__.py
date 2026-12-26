@@ -2,7 +2,13 @@ from .conversation import Conversation
 from .message import Message
 from .chat_generation_request import ChatGenerationRequest
 from .course import CourseCategory, Course, CourseModule, Lesson, UserSavedCourse
-from .roadmap import Roadmap, RoadmapItem, UserSavedRoadmap
+from .roadmap import (
+    Roadmap,
+    RoadmapItem,
+    StaticRoadmapCatalog,
+    StaticRoadmapTrack,
+    UserSavedRoadmap,
+)
 from .roadmap_assessment import RoadmapAssessmentSession
 from .roadmap_generation_job import RoadmapGenerationJob
 from .progress import UserCourseProgress, UserLessonProgress, UserRevisionItem
@@ -25,6 +31,8 @@ __all__ = [
     "UserSavedCourse",
     "Roadmap",
     "RoadmapItem",
+    "StaticRoadmapCatalog",
+    "StaticRoadmapTrack",
     "UserSavedRoadmap",
     "RoadmapAssessmentSession",
     "RoadmapGenerationJob",

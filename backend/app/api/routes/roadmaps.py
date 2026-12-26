@@ -17,6 +17,8 @@ from app.schemas.roadmap import (
     RoadmapDetailResponse,
     SavedRoadmapActionResponse,
     SavedRoadmapResponse,
+    StaticCatalogResponse,
+    StaticRoadmapTrackResponse,
 )
 from app.schemas.personalized_roadmap import (
     AssessmentSessionResponse,
@@ -77,6 +79,35 @@ async def get_roadmap_categories(
     categories = await service.get_categories()
     response.headers["Cache-Control"] = PUBLIC_CATALOG_CACHE_CONTROL
     return categories
+
+
+@router.get("/roadmaps/static-catalog", response_model=StaticCatalogResponse)
+async def get_static_roadmap_catalog(
+    response: Response,
+    db: AsyncSession = Depends(get_roadmap_db),
+):
+    """
+    Get curated static roadmap catalog (Role-based, Skill-based, Lesson Packs, Learning Paths, Projects).
+    """
+    service = RoadmapService(db)
+    catalog = await service.get_static_catalog()
+    response.headers["Cache-Control"] = PUBLIC_CATALOG_CACHE_CONTROL
+    return catalog
+
+
+@router.get("/roadmaps/static/{slug}", response_model=StaticRoadmapTrackResponse)
+async def get_static_roadmap_track(
+    slug: str,
+    response: Response,
+    db: AsyncSession = Depends(get_roadmap_db),
+):
+    """
+    Get full curated static roadmap content for a visual/study track slug.
+    """
+    service = RoadmapService(db)
+    track = await service.get_static_track(slug)
+    response.headers["Cache-Control"] = PUBLIC_CATALOG_CACHE_CONTROL
+    return track
 
 
 # --- Personalized Roadmap Assessment & Generation ---

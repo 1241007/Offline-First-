@@ -43,6 +43,29 @@ data class RoadmapDetail(
     val items: List<RoadmapStageItem> = emptyList()
 )
 
+@kotlinx.serialization.Serializable
+data class StaticRoadmapCatalog(
+    val roleBasedCourses: List<String> = emptyList(),
+    val skillBasedCourses: List<String> = emptyList(),
+    val learningPaths: List<com.offline_First.data.staging.LearningPathItem> = emptyList(),
+    val lessonPacks: List<com.offline_First.data.staging.LessonPackItem> = emptyList(),
+    val projects: List<com.offline_First.data.staging.RoadmapProjectItem> = emptyList()
+)
+
+@kotlinx.serialization.Serializable
+data class StaticRoadmapTrack(
+    val slug: String,
+    val title: String,
+    val description: String = "",
+    val category: String = "Skill-based",
+    val visualNodes: List<com.offline_First.data.staging.VisualRoadmapNode> = emptyList(),
+    val stagingModules: List<com.offline_First.data.staging.RoadmapModuleData> = emptyList(),
+    val studyModules: List<PythonModule> = emptyList(),
+    val webdevNodes: List<WebDevNode> = emptyList(),
+    val faqs: List<com.offline_First.data.staging.RoadmapFaqItem> = emptyList(),
+    val projects: List<com.offline_First.data.staging.RoadmapProjectItem> = emptyList()
+)
+
 enum class AssessmentSpeaker {
     MENTOR,
     LEARNER

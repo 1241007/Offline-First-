@@ -17,7 +17,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.offline_First.data.staging.MLRoadmapStagingData
 import com.offline_First.data.staging.VisualRoadmapNode
 import com.offline_First.ui.components.EduNovaBadge
 import com.offline_First.ui.components.EduNovaFilterChip
@@ -35,11 +34,21 @@ fun MLDeveloperCourseScreen(
     viewModel: RoadmapViewModel,
     onBack: () -> Unit
 ) {
+    val mlTrack = uiState.mlTrack
+    val visualNodes = mlTrack?.visualNodes.orEmpty()
+    val mlFaqs = mlTrack?.faqs.orEmpty()
+    val mlProjects = mlTrack?.projects.orEmpty()
     val progress = viewModel.calculateMlProgress()
-    val totalTopics = MLRoadmapStagingData.ALL_VISUAL_NODES.size
+    val totalTopics = visualNodes.size
     val completedCount = uiState.completedMlTopicIds.size
     val roadmapPrimary = MaterialTheme.colorScheme.primary
     var selectedVisualNode by remember { mutableStateOf<VisualRoadmapNode?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (mlTrack == null && uiState.loadingTrackSlug != "machine-learning") {
+            viewModel.loadStaticTrack("machine-learning")
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -95,6 +104,24 @@ fun MLDeveloperCourseScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            if (uiState.loadingTrackSlug == "machine-learning" && visualNodes.isEmpty()) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            } else if (uiState.trackError != null && visualNodes.isEmpty()) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = uiState.trackError ?: "Failed to load Machine Learning roadmap",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { viewModel.loadStaticTrack("machine-learning") }) {
+                        Text("Retry")
+                    }
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -203,7 +230,7 @@ fun MLDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${MLRoadmapStagingData.ALL_VISUAL_NODES.size} Connected Topics")
+                                    EduNovaBadge("${visualNodes.size} Connected Topics")
                                 }
 
                                 Text(
@@ -216,6 +243,7 @@ fun MLDeveloperCourseScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) { _ ->
                                     MLVisualRoadmapDiagram(
+                                        nodes = visualNodes,
                                         selectedNodeId = selectedVisualNode?.id,
                                         completedTopicIds = uiState.completedMlTopicIds,
                                         onSelectNode = { node ->
@@ -244,7 +272,7 @@ fun MLDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${MLRoadmapStagingData.ML_FAQS.size} FAQs")
+                                    EduNovaBadge("${mlFaqs.size} FAQs")
                                 }
                                 Text(
                                     text = "Common questions about beginning and mastering Machine Learning in production",
@@ -254,7 +282,7 @@ fun MLDeveloperCourseScreen(
                             }
                         }
 
-                        MLRoadmapStagingData.ML_FAQS.forEach { faq ->
+                        mlFaqs.forEach { faq ->
                             item(key = "ml_faq_${faq.id}") {
                                 EduNovaFaqAccordionItem(faq = faq)
                             }
@@ -277,7 +305,7 @@ fun MLDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${MLRoadmapStagingData.ML_PROJECTS.size} Projects")
+                                    EduNovaBadge("${mlProjects.size} Projects")
                                 }
                                 Text(
                                     text = "Real-world machine learning pipelines to cement your skills and build your portfolio",
@@ -287,7 +315,7 @@ fun MLDeveloperCourseScreen(
                             }
                         }
 
-                        MLRoadmapStagingData.ML_PROJECTS.forEach { project ->
+                        mlProjects.forEach { project ->
                             item(key = "ml_project_${project.id}") {
                                 EduNovaProjectCard(
                                     project = project,
@@ -412,6 +440,7 @@ fun MLDeveloperCourseScreen(
                         }
                     }
                 }
+            }
             }
 
             // Floating AI Tutor pill bar at the bottom

@@ -40,6 +40,15 @@ class WebDevRoadmapViewModelTest {
 
         override suspend fun getCategories(): List<String> = emptyList()
 
+        override suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrack> =
+            Result.success(
+                StaticRoadmapTrack(
+                    slug = "web-development",
+                    title = "Web Development",
+                    webdevNodes = WebDevRoadmapDataProvider.getNodes()
+                )
+            )
+
         override suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>> =
             Result.success(Pair(true, subject))
 

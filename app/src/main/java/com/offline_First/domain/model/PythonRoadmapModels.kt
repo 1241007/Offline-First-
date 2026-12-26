@@ -1,8 +1,11 @@
 package com.offline_First.domain.model
 
+import kotlinx.serialization.Serializable
+
 /**
  * Status of a topic within the interactive Python roadmap.
  */
+@Serializable
 enum class TopicLearningStatus {
     NOT_STARTED,
     IN_PROGRESS,
@@ -13,6 +16,7 @@ enum class TopicLearningStatus {
 /**
  * Practice question to test understanding of a Python topic.
  */
+@Serializable
 data class PracticeQuestion(
     val id: String,
     val question: String,
@@ -24,6 +28,7 @@ data class PracticeQuestion(
 /**
  * Code demonstration with expected execution output.
  */
+@Serializable
 data class PythonCodeExample(
     val title: String,
     val code: String,
@@ -34,6 +39,7 @@ data class PythonCodeExample(
 /**
  * Subtopic conceptual breakdown.
  */
+@Serializable
 data class PythonSubtopic(
     val title: String,
     val explanation: String,
@@ -43,6 +49,7 @@ data class PythonSubtopic(
 /**
  * Individual topic node within a roadmap module.
  */
+@Serializable
 data class PythonTopic(
     val id: String,
     val moduleId: String,
@@ -59,6 +66,7 @@ data class PythonTopic(
 /**
  * Major module node representing a milestone on the central learning path.
  */
+@Serializable
 data class PythonModule(
     val id: String,
     val stageNumber: Int,

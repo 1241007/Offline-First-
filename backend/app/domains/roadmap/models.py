@@ -290,4 +290,68 @@ class RoadmapGenerationJob(RoadmapBase):
     roadmap: Mapped[Optional["Roadmap"]] = relationship("Roadmap")
 
 
+class StaticRoadmapCatalog(RoadmapBase):
+    """Singleton catalog row holding static Role-based, Skill-based, Lesson Packs, Learning Paths & Projects."""
+
+    __tablename__ = "static_roadmap_catalog"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default="default")
+    role_based_courses: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    skill_based_courses: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    learning_paths: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    lesson_packs: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    projects: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class StaticRoadmapTrack(RoadmapBase):
+    """Static curated visual/study roadmap track keyed by canonical slug (python, java, machine-learning, sql, web-development)."""
+
+    __tablename__ = "static_roadmap_tracks"
+
+    slug: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="Skill-based")
+    visual_nodes: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    staging_modules: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    study_modules: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    webdev_nodes: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    faqs: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    projects: Mapped[list] = mapped_column(
+        JSONB().with_variant(JSON, "sqlite"), nullable=False, default=list
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
 RoadmapOutboxEvent, RoadmapInboxEvent = make_outbox_inbox_models(RoadmapBase)

@@ -27,6 +27,12 @@ interface RoadmapRepository {
     suspend fun getRoadmapDetail(roadmapId: String): Result<RoadmapDetail> =
         Result.failure(UnsupportedOperationException("Roadmap detail not supported"))
 
+    suspend fun getStaticCatalog(): Result<com.offline_First.domain.model.StaticRoadmapCatalog> =
+        Result.failure(UnsupportedOperationException("Static roadmap catalog not supported"))
+
+    suspend fun getStaticRoadmap(slug: String): Result<com.offline_First.domain.model.StaticRoadmapTrack> =
+        Result.failure(UnsupportedOperationException("Static roadmap track not supported"))
+
     // --- Diagnostic Assessment ---
 
     suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>>

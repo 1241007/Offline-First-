@@ -17,7 +17,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.offline_First.data.staging.SqlRoadmapStagingData
 import com.offline_First.data.staging.VisualRoadmapNode
 import com.offline_First.ui.components.EduNovaBadge
 import com.offline_First.ui.components.EduNovaFilterChip
@@ -35,11 +34,21 @@ fun SqlDeveloperCourseScreen(
     viewModel: RoadmapViewModel,
     onBack: () -> Unit
 ) {
+    val sqlTrack = uiState.sqlTrack
+    val visualNodes = sqlTrack?.visualNodes.orEmpty()
+    val sqlFaqs = sqlTrack?.faqs.orEmpty()
+    val sqlProjects = sqlTrack?.projects.orEmpty()
     val progress = viewModel.calculateSqlProgress()
-    val totalTopics = SqlRoadmapStagingData.ALL_VISUAL_NODES.size
+    val totalTopics = visualNodes.size
     val completedCount = uiState.completedSqlTopicIds.size
     val roadmapPrimary = MaterialTheme.colorScheme.primary
     var selectedVisualNode by remember { mutableStateOf<VisualRoadmapNode?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (sqlTrack == null && uiState.loadingTrackSlug != "sql") {
+            viewModel.loadStaticTrack("sql")
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -95,6 +104,24 @@ fun SqlDeveloperCourseScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            if (uiState.loadingTrackSlug == "sql" && visualNodes.isEmpty()) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            } else if (uiState.trackError != null && visualNodes.isEmpty()) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = uiState.trackError ?: "Failed to load SQL roadmap",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { viewModel.loadStaticTrack("sql") }) {
+                        Text("Retry")
+                    }
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -203,7 +230,7 @@ fun SqlDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${SqlRoadmapStagingData.ALL_VISUAL_NODES.size} Connected Topics")
+                                    EduNovaBadge("${visualNodes.size} Connected Topics")
                                 }
 
                                 Text(
@@ -216,6 +243,7 @@ fun SqlDeveloperCourseScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) { _ ->
                                     SqlVisualRoadmapDiagram(
+                                        nodes = visualNodes,
                                         selectedNodeId = selectedVisualNode?.id,
                                         completedTopicIds = uiState.completedSqlTopicIds,
                                         onSelectNode = { node ->
@@ -244,7 +272,7 @@ fun SqlDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${SqlRoadmapStagingData.SQL_FAQS.size} FAQs")
+                                    EduNovaBadge("${sqlFaqs.size} FAQs")
                                 }
                                 Text(
                                     text = "Common questions about mastering SQL queries, indexing, and transactional isolation",
@@ -254,7 +282,7 @@ fun SqlDeveloperCourseScreen(
                             }
                         }
 
-                        SqlRoadmapStagingData.SQL_FAQS.forEach { faq ->
+                        sqlFaqs.forEach { faq ->
                             item(key = "sql_faq_${faq.id}") {
                                 EduNovaFaqAccordionItem(faq = faq)
                             }
@@ -277,7 +305,7 @@ fun SqlDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${SqlRoadmapStagingData.SQL_PROJECTS.size} Projects")
+                                    EduNovaBadge("${sqlProjects.size} Projects")
                                 }
                                 Text(
                                     text = "Real-world database schemas and queries to cement your database design skills",
@@ -287,7 +315,7 @@ fun SqlDeveloperCourseScreen(
                             }
                         }
 
-                        SqlRoadmapStagingData.SQL_PROJECTS.forEach { project ->
+                        sqlProjects.forEach { project ->
                             item(key = "sql_project_${project.id}") {
                                 EduNovaProjectCard(
                                     project = project,
@@ -412,6 +440,7 @@ fun SqlDeveloperCourseScreen(
                         }
                     }
                 }
+            }
             }
 
             // Floating AI Tutor pill bar at the bottom

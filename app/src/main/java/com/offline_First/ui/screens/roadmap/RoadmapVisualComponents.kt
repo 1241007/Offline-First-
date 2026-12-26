@@ -16,7 +16,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import com.offline_First.data.staging.VisualRoadmapNode
-import com.offline_First.data.staging.PythonRoadmapStagingData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1244,7 +1243,7 @@ fun CourseOverviewDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Staged & available offline in EduNova Catalog",
+                            text = "Curated track in EduNova Catalog • Save to read offline",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = EduNovaTextPrimary
@@ -1502,11 +1501,15 @@ fun VerticalMilestoneConnector(
  */
 @Composable
 fun PythonVisualRoadmapDiagram(
+    nodes: List<VisualRoadmapNode>,
     selectedNodeId: String?,
     completedTopicIds: Set<String>,
     onSelectNode: (VisualRoadmapNode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val nodesById = remember(nodes) { nodes.associateBy { it.id } }
+    fun node(id: String): VisualRoadmapNode =
+        nodesById[id] ?: VisualRoadmapNode(id = id, title = id, section = "")
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -1647,20 +1650,20 @@ fun PythonVisualRoadmapDiagram(
                 ) {
                     // Row 0: Basic Syntax
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_SYNTAX,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SYNTAX.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SYNTAX.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SYNTAX) },
+                        node = node("node_syntax"),
+                        isSelected = selectedNodeId == node("node_syntax").id,
+                        isCompleted = completedTopicIds.contains(node("node_syntax").id),
+                        onClick = { onSelectNode(node("node_syntax")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
                     )
                     // Row 1: Variables and Data Types
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_VARIABLES,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_VARIABLES.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_VARIABLES.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_VARIABLES) },
+                        node = node("node_variables"),
+                        isSelected = selectedNodeId == node("node_variables").id,
+                        isCompleted = completedTopicIds.contains(node("node_variables").id),
+                        onClick = { onSelectNode(node("node_variables")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
@@ -1671,19 +1674,19 @@ fun PythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_OPERATORS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_OPERATORS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_OPERATORS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_OPERATORS) },
+                            node = node("node_operators"),
+                            isSelected = selectedNodeId == node("node_operators").id,
+                            isCompleted = completedTopicIds.contains(node("node_operators").id),
+                            onClick = { onSelectNode(node("node_operators")) },
                             compact = isMobile,
                             fontSize = fontSize,
                             modifier = Modifier.weight(2.3f).fillMaxHeight()
                         )
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_OPERATORS_AT,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_OPERATORS_AT.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_OPERATORS_AT.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_OPERATORS_AT) },
+                            node = node("node_operators_at"),
+                            isSelected = selectedNodeId == node("node_operators_at").id,
+                            isCompleted = completedTopicIds.contains(node("node_operators_at").id),
+                            onClick = { onSelectNode(node("node_operators_at")) },
                             compact = isMobile,
                             fontSize = fontSize,
                             modifier = Modifier.weight(1f).fillMaxHeight()
@@ -1691,30 +1694,30 @@ fun PythonVisualRoadmapDiagram(
                     }
                     // Row 3: Working with Strings
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_STRINGS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_STRINGS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_STRINGS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_STRINGS) },
+                        node = node("node_strings"),
+                        isSelected = selectedNodeId == node("node_strings").id,
+                        isCompleted = completedTopicIds.contains(node("node_strings").id),
+                        onClick = { onSelectNode(node("node_strings")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
                     )
                     // Row 4: Conditionals
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_CONDITIONALS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CONDITIONALS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CONDITIONALS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CONDITIONALS) },
+                        node = node("node_conditionals"),
+                        isSelected = selectedNodeId == node("node_conditionals").id,
+                        isCompleted = completedTopicIds.contains(node("node_conditionals").id),
+                        onClick = { onSelectNode(node("node_conditionals")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
                     )
                     // Row 5: Loops
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_LOOPS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_LOOPS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_LOOPS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_LOOPS) },
+                        node = node("node_loops"),
+                        isSelected = selectedNodeId == node("node_loops").id,
+                        isCompleted = completedTopicIds.contains(node("node_loops").id),
+                        onClick = { onSelectNode(node("node_loops")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
@@ -1732,10 +1735,10 @@ fun PythonVisualRoadmapDiagram(
 
                 // Center Node: Learn the Basics
                 RoadmapDiagramNode(
-                    node = PythonRoadmapStagingData.BASICS_CENTER_NODE,
-                    isSelected = selectedNodeId == PythonRoadmapStagingData.BASICS_CENTER_NODE.id,
-                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.BASICS_CENTER_NODE.id),
-                    onClick = { onSelectNode(PythonRoadmapStagingData.BASICS_CENTER_NODE) },
+                    node = node("basics_center"),
+                    isSelected = selectedNodeId == node("basics_center").id,
+                    isCompleted = completedTopicIds.contains(node("basics_center").id),
+                    onClick = { onSelectNode(node("basics_center")) },
                     isMajor = true,
                     compact = isMobile,
                     fontSize = milestoneFontSize,
@@ -1763,28 +1766,28 @@ fun PythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_LISTS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_LISTS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_LISTS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_LISTS) },
+                            node = node("node_lists"),
+                            isSelected = selectedNodeId == node("node_lists").id,
+                            isCompleted = completedTopicIds.contains(node("node_lists").id),
+                            onClick = { onSelectNode(node("node_lists")) },
                             compact = true,
                             fontSize = 8.sp,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_TUPLES,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_TUPLES.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_TUPLES.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_TUPLES) },
+                            node = node("node_tuples"),
+                            isSelected = selectedNodeId == node("node_tuples").id,
+                            isCompleted = completedTopicIds.contains(node("node_tuples").id),
+                            onClick = { onSelectNode(node("node_tuples")) },
                             compact = true,
                             fontSize = 8.sp,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_SETS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SETS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SETS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SETS) },
+                            node = node("node_sets"),
+                            isSelected = selectedNodeId == node("node_sets").id,
+                            isCompleted = completedTopicIds.contains(node("node_sets").id),
+                            onClick = { onSelectNode(node("node_sets")) },
                             compact = true,
                             fontSize = 8.sp,
                             modifier = Modifier.weight(1f).fillMaxHeight()
@@ -1792,40 +1795,40 @@ fun PythonVisualRoadmapDiagram(
                     }
                     // Row 1: Dictionaries
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_DICTS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_DICTS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_DICTS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_DICTS) },
+                        node = node("node_dicts"),
+                        isSelected = selectedNodeId == node("node_dicts").id,
+                        isCompleted = completedTopicIds.contains(node("node_dicts").id),
+                        onClick = { onSelectNode(node("node_dicts")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
                     )
                     // Row 2: Type Casting
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_CASTING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CASTING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CASTING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CASTING) },
+                        node = node("node_casting"),
+                        isSelected = selectedNodeId == node("node_casting").id,
+                        isCompleted = completedTopicIds.contains(node("node_casting").id),
+                        onClick = { onSelectNode(node("node_casting")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
                     )
                     // Row 3: Functions, Builtin Functions
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_FUNCTIONS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FUNCTIONS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FUNCTIONS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FUNCTIONS) },
+                        node = node("node_functions"),
+                        isSelected = selectedNodeId == node("node_functions").id,
+                        isCompleted = completedTopicIds.contains(node("node_functions").id),
+                        onClick = { onSelectNode(node("node_functions")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
                     )
                     // Row 4: Exceptions
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_EXCEPTIONS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_EXCEPTIONS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_EXCEPTIONS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_EXCEPTIONS) },
+                        node = node("node_exceptions"),
+                        isSelected = selectedNodeId == node("node_exceptions").id,
+                        isCompleted = completedTopicIds.contains(node("node_exceptions").id),
+                        onClick = { onSelectNode(node("node_exceptions")) },
                         compact = isMobile,
                         fontSize = fontSize,
                         modifier = Modifier.fillMaxWidth().height(nodeHeight)
@@ -1836,19 +1839,19 @@ fun PythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_COMMENTS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_COMMENTS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_COMMENTS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_COMMENTS) },
+                            node = node("node_comments"),
+                            isSelected = selectedNodeId == node("node_comments").id,
+                            isCompleted = completedTopicIds.contains(node("node_comments").id),
+                            onClick = { onSelectNode(node("node_comments")) },
                             compact = isMobile,
                             fontSize = fontSize,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_SCOPE_ANNOT,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SCOPE_ANNOT.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SCOPE_ANNOT.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SCOPE_ANNOT) },
+                            node = node("node_scope_annot"),
+                            isSelected = selectedNodeId == node("node_scope_annot").id,
+                            isCompleted = completedTopicIds.contains(node("node_scope_annot").id),
+                            onClick = { onSelectNode(node("node_scope_annot")) },
                             compact = isMobile,
                             fontSize = fontSize,
                             modifier = Modifier.weight(1f).fillMaxHeight()
@@ -1864,10 +1867,10 @@ fun PythonVisualRoadmapDiagram(
             // =================================================================
             // Milestone 2 Center Node
             RoadmapDiagramNode(
-                node = PythonRoadmapStagingData.DSA_CENTER_NODE,
-                isSelected = selectedNodeId == PythonRoadmapStagingData.DSA_CENTER_NODE.id,
-                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.DSA_CENTER_NODE.id),
-                onClick = { onSelectNode(PythonRoadmapStagingData.DSA_CENTER_NODE) },
+                node = node("dsa_center"),
+                isSelected = selectedNodeId == node("dsa_center").id,
+                isCompleted = completedTopicIds.contains(node("dsa_center").id),
+                onClick = { onSelectNode(node("dsa_center")) },
                 isMajor = true,
                 compact = isMobile,
                 fontSize = milestoneFontSize,
@@ -1887,9 +1890,9 @@ fun PythonVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val pkgPairs = listOf(
-                        Pair(PythonRoadmapStagingData.NODE_PYPI, PythonRoadmapStagingData.NODE_PIP),
-                        Pair(PythonRoadmapStagingData.NODE_CONDA, PythonRoadmapStagingData.NODE_UV),
-                        Pair(PythonRoadmapStagingData.NODE_POETRY, PythonRoadmapStagingData.NODE_PDM)
+                        Pair(node("node_pypi"), node("node_pip")),
+                        Pair(node("node_conda"), node("node_uv")),
+                        Pair(node("node_poetry"), node("node_pdm"))
                     )
                     pkgPairs.forEach { (n1, n2) ->
                         Row(
@@ -1918,10 +1921,10 @@ fun PythonVisualRoadmapDiagram(
                     }
                     VerticalMilestoneConnector(height = 10.dp, isDotted = true)
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_PKG_MANAGERS,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PKG_MANAGERS.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PKG_MANAGERS.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PKG_MANAGERS) },
+                        node = node("node_pkg_managers"),
+                        isSelected = selectedNodeId == node("node_pkg_managers").id,
+                        isCompleted = completedTopicIds.contains(node("node_pkg_managers").id),
+                        onClick = { onSelectNode(node("node_pkg_managers")) },
                         isMajor = true,
                         compact = isMobile,
                         fontSize = fontSize,
@@ -1938,12 +1941,12 @@ fun PythonVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val dsaSpine = listOf(
-                        PythonRoadmapStagingData.NODE_ARRAYS_LISTS,
-                        PythonRoadmapStagingData.NODE_HASH_MAPS,
-                        PythonRoadmapStagingData.NODE_STACKS_QUEUES,
-                        PythonRoadmapStagingData.NODE_BST,
-                        PythonRoadmapStagingData.NODE_RECURSION,
-                        PythonRoadmapStagingData.NODE_SORTING_SEARCHING
+                        node("node_arrays_lists"),
+                        node("node_hash_maps"),
+                        node("node_stacks_queues"),
+                        node("node_bst"),
+                        node("node_recursion"),
+                        node("node_sorting_searching")
                     )
                     dsaSpine.forEach { node ->
                         VerticalMilestoneConnector(height = 8.dp, isDotted = true)
@@ -1973,19 +1976,19 @@ fun PythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_BUILTIN,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_BUILTIN.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_BUILTIN.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_BUILTIN) },
+                            node = node("node_builtin"),
+                            isSelected = selectedNodeId == node("node_builtin").id,
+                            isCompleted = completedTopicIds.contains(node("node_builtin").id),
+                            onClick = { onSelectNode(node("node_builtin")) },
                             compact = true,
                             fontSize = 9.sp,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_CUSTOM,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CUSTOM.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CUSTOM.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CUSTOM) },
+                            node = node("node_custom"),
+                            isSelected = selectedNodeId == node("node_custom").id,
+                            isCompleted = completedTopicIds.contains(node("node_custom").id),
+                            onClick = { onSelectNode(node("node_custom")) },
                             compact = true,
                             fontSize = 9.sp,
                             modifier = Modifier.weight(1f).fillMaxHeight()
@@ -1993,13 +1996,13 @@ fun PythonVisualRoadmapDiagram(
                     }
                     VerticalMilestoneConnector(height = 6.dp, isDotted = true)
                     val advList = listOf(
-                        PythonRoadmapStagingData.NODE_MODULES,
-                        PythonRoadmapStagingData.NODE_ERROR_HANDLING,
-                        PythonRoadmapStagingData.NODE_LAMBDAS,
-                        PythonRoadmapStagingData.NODE_DECORATORS,
-                        PythonRoadmapStagingData.NODE_ITERATORS,
-                        PythonRoadmapStagingData.NODE_REGEX,
-                        PythonRoadmapStagingData.NODE_VARIABLE_SCOPE
+                        node("node_modules"),
+                        node("node_error_handling"),
+                        node("node_lambdas"),
+                        node("node_decorators"),
+                        node("node_iterators"),
+                        node("node_regex"),
+                        node("node_variable_scope")
                     )
                     advList.forEach { node ->
                         RoadmapDiagramNode(
@@ -2023,10 +2026,10 @@ fun PythonVisualRoadmapDiagram(
             // =================================================================
             // Milestone 3 Center Node
             RoadmapDiagramNode(
-                node = PythonRoadmapStagingData.OOP_CENTER_NODE,
-                isSelected = selectedNodeId == PythonRoadmapStagingData.OOP_CENTER_NODE.id,
-                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.OOP_CENTER_NODE.id),
-                onClick = { onSelectNode(PythonRoadmapStagingData.OOP_CENTER_NODE) },
+                node = node("oop_center"),
+                isSelected = selectedNodeId == node("oop_center").id,
+                isCompleted = completedTopicIds.contains(node("oop_center").id),
+                onClick = { onSelectNode(node("oop_center")) },
                 isMajor = true,
                 compact = isMobile,
                 fontSize = milestoneFontSize,
@@ -2046,10 +2049,10 @@ fun PythonVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_COMMON_PACKAGES,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_COMMON_PACKAGES.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_COMMON_PACKAGES.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_COMMON_PACKAGES) },
+                        node = node("node_common_packages"),
+                        isSelected = selectedNodeId == node("node_common_packages").id,
+                        isCompleted = completedTopicIds.contains(node("node_common_packages").id),
+                        onClick = { onSelectNode(node("node_common_packages")) },
                         isMajor = true,
                         compact = isMobile,
                         fontSize = fontSize,
@@ -2060,7 +2063,7 @@ fun PythonVisualRoadmapDiagram(
                         shape = RoundedCornerShape(6.dp),
                         color = EduNovaSurface,
                         border = BorderStroke(1.dp, EduNovaBorder),
-                        modifier = Modifier.fillMaxWidth().clickable { onSelectNode(PythonRoadmapStagingData.NODE_PYPROJECT) }
+                        modifier = Modifier.fillMaxWidth().clickable { onSelectNode(node("node_pyproject")) }
                     ) {
                         Column(modifier = Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("pyproject.toml", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold))
@@ -2068,10 +2071,10 @@ fun PythonVisualRoadmapDiagram(
                         }
                     }
                     val leftOopNodes = listOf(
-                        PythonRoadmapStagingData.NODE_COMPREHENSIONS,
-                        PythonRoadmapStagingData.NODE_GENERATOR_EXPRESSIONS,
-                        PythonRoadmapStagingData.NODE_PARADIGMS,
-                        PythonRoadmapStagingData.NODE_CONTEXT_MANAGERS
+                        node("node_comprehensions"),
+                        node("node_generator_expressions"),
+                        node("node_paradigms"),
+                        node("node_context_managers")
                     )
                     leftOopNodes.forEach { node ->
                         RoadmapDiagramNode(
@@ -2101,19 +2104,19 @@ fun PythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_CLASSES,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CLASSES.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CLASSES.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CLASSES) },
+                            node = node("node_classes"),
+                            isSelected = selectedNodeId == node("node_classes").id,
+                            isCompleted = completedTopicIds.contains(node("node_classes").id),
+                            onClick = { onSelectNode(node("node_classes")) },
                             compact = true,
                             fontSize = fontSize,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_METHODS,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_METHODS.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_METHODS.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_METHODS) },
+                            node = node("node_methods"),
+                            isSelected = selectedNodeId == node("node_methods").id,
+                            isCompleted = completedTopicIds.contains(node("node_methods").id),
+                            onClick = { onSelectNode(node("node_methods")) },
                             compact = true,
                             fontSize = fontSize,
                             modifier = Modifier.weight(1f).fillMaxHeight()
@@ -2124,19 +2127,19 @@ fun PythonVisualRoadmapDiagram(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_INHERITANCE,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_INHERITANCE.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_INHERITANCE.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_INHERITANCE) },
+                            node = node("node_inheritance"),
+                            isSelected = selectedNodeId == node("node_inheritance").id,
+                            isCompleted = completedTopicIds.contains(node("node_inheritance").id),
+                            onClick = { onSelectNode(node("node_inheritance")) },
                             compact = true,
                             fontSize = fontSize,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RoadmapDiagramNode(
-                            node = PythonRoadmapStagingData.NODE_ENCAPSULATION,
-                            isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_ENCAPSULATION.id,
-                            isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_ENCAPSULATION.id),
-                            onClick = { onSelectNode(PythonRoadmapStagingData.NODE_ENCAPSULATION) },
+                            node = node("node_encapsulation"),
+                            isSelected = selectedNodeId == node("node_encapsulation").id,
+                            isCompleted = completedTopicIds.contains(node("node_encapsulation").id),
+                            onClick = { onSelectNode(node("node_encapsulation")) },
                             compact = true,
                             fontSize = fontSize,
                             modifier = Modifier.weight(1f).fillMaxHeight()
@@ -2165,9 +2168,9 @@ fun PythonVisualRoadmapDiagram(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             listOf(
-                                PythonRoadmapStagingData.NODE_PIPENV,
-                                PythonRoadmapStagingData.NODE_VIRTUALENV,
-                                PythonRoadmapStagingData.NODE_PYENV
+                                node("node_pipenv"),
+                                node("node_virtualenv"),
+                                node("node_pyenv")
                             ).forEach { env ->
                                 Surface(
                                     shape = RoundedCornerShape(4.dp),
@@ -2188,10 +2191,10 @@ fun PythonVisualRoadmapDiagram(
 
                     // Static Typing Highlighted Node
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_STATIC_TYPING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_STATIC_TYPING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_STATIC_TYPING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_STATIC_TYPING) },
+                        node = node("node_static_typing"),
+                        isSelected = selectedNodeId == node("node_static_typing").id,
+                        isCompleted = completedTopicIds.contains(node("node_static_typing").id),
+                        onClick = { onSelectNode(node("node_static_typing")) },
                         isMajor = true,
                         compact = isMobile,
                         fontSize = fontSize,
@@ -2200,11 +2203,11 @@ fun PythonVisualRoadmapDiagram(
 
                     // Typing subnodes
                     val typingNodes = listOf(
-                        PythonRoadmapStagingData.NODE_TYPING,
-                        PythonRoadmapStagingData.NODE_MYPY,
-                        PythonRoadmapStagingData.NODE_PYRIGHT,
-                        PythonRoadmapStagingData.NODE_PYRE,
-                        PythonRoadmapStagingData.NODE_PYDANTIC
+                        node("node_typing"),
+                        node("node_mypy"),
+                        node("node_pyright"),
+                        node("node_pyre"),
+                        node("node_pydantic")
                     )
                     typingNodes.forEach { node ->
                         RoadmapDiagramNode(
@@ -2227,10 +2230,10 @@ fun PythonVisualRoadmapDiagram(
             // =================================================================
             // Concurrency Center Node
             RoadmapDiagramNode(
-                node = PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE,
-                isSelected = selectedNodeId == PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE.id,
-                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE.id),
-                onClick = { onSelectNode(PythonRoadmapStagingData.CONCURRENCY_CENTER_NODE) },
+                node = node("concurrency_center"),
+                isSelected = selectedNodeId == node("concurrency_center").id,
+                isCompleted = completedTopicIds.contains(node("concurrency_center").id),
+                onClick = { onSelectNode(node("concurrency_center")) },
                 isMajor = true,
                 compact = isMobile,
                 fontSize = milestoneFontSize,
@@ -2250,10 +2253,10 @@ fun PythonVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_LEARN_FRAMEWORK) },
+                        node = node("node_learn_framework"),
+                        isSelected = selectedNodeId == node("node_learn_framework").id,
+                        isCompleted = completedTopicIds.contains(node("node_learn_framework").id),
+                        onClick = { onSelectNode(node("node_learn_framework")) },
                         isMajor = true,
                         compact = isMobile,
                         fontSize = fontSize,
@@ -2270,27 +2273,27 @@ fun PythonVisualRoadmapDiagram(
                         Column(modifier = Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             // Synchronous
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_PLOTLY_DASH, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PLOTLY_DASH.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PLOTLY_DASH.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PLOTLY_DASH) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_PYRAMID, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_PYRAMID.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_PYRAMID.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_PYRAMID) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_plotly_dash"), isSelected = selectedNodeId == node("node_plotly_dash").id, isCompleted = completedTopicIds.contains(node("node_plotly_dash").id), onClick = { onSelectNode(node("node_plotly_dash")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_pyramid"), isSelected = selectedNodeId == node("node_pyramid").id, isCompleted = completedTopicIds.contains(node("node_pyramid").id), onClick = { onSelectNode(node("node_pyramid")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
                             }
                             Text("Synchronous", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp, color = EduNovaTextSecondary), modifier = Modifier.align(Alignment.CenterHorizontally))
 
                             // Asynchronous
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_GEVENT, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_GEVENT.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_GEVENT.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_GEVENT) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_AIOHTTP, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_AIOHTTP.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_AIOHTTP.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_AIOHTTP) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_gevent"), isSelected = selectedNodeId == node("node_gevent").id, isCompleted = completedTopicIds.contains(node("node_gevent").id), onClick = { onSelectNode(node("node_gevent")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_aiohttp"), isSelected = selectedNodeId == node("node_aiohttp").id, isCompleted = completedTopicIds.contains(node("node_aiohttp").id), onClick = { onSelectNode(node("node_aiohttp")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_TORNADO, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_TORNADO.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_TORNADO.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_TORNADO) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_SANIC, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SANIC.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SANIC.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SANIC) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_tornado"), isSelected = selectedNodeId == node("node_tornado").id, isCompleted = completedTopicIds.contains(node("node_tornado").id), onClick = { onSelectNode(node("node_tornado")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_sanic"), isSelected = selectedNodeId == node("node_sanic").id, isCompleted = completedTopicIds.contains(node("node_sanic").id), onClick = { onSelectNode(node("node_sanic")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
                             }
                             Text("Asynchronous", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp, color = EduNovaTextSecondary), modifier = Modifier.align(Alignment.CenterHorizontally))
 
                             // Sync + Async (FastAPI, Django, Flask)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_FASTAPI, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FASTAPI.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FASTAPI.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FASTAPI) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_DJANGO, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_DJANGO.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_DJANGO.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_DJANGO) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
-                                RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_FLASK, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FLASK.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FLASK.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FLASK) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_fastapi"), isSelected = selectedNodeId == node("node_fastapi").id, isCompleted = completedTopicIds.contains(node("node_fastapi").id), onClick = { onSelectNode(node("node_fastapi")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_django"), isSelected = selectedNodeId == node("node_django").id, isCompleted = completedTopicIds.contains(node("node_django").id), onClick = { onSelectNode(node("node_django")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
+                                RoadmapDiagramNode(node = node("node_flask"), isSelected = selectedNodeId == node("node_flask").id, isCompleted = completedTopicIds.contains(node("node_flask").id), onClick = { onSelectNode(node("node_flask")) }, compact = true, fontSize = 7.sp, modifier = Modifier.weight(1f).height(24.dp))
                             }
                             Text("Synchronous + Asynchronous", style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp, color = EduNovaTextSecondary), modifier = Modifier.align(Alignment.CenterHorizontally))
                         }
@@ -2306,11 +2309,11 @@ fun PythonVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val concSpine = listOf(
-                        PythonRoadmapStagingData.NODE_MULTIPROCESSING,
-                        PythonRoadmapStagingData.NODE_ASYNCHRONY,
-                        PythonRoadmapStagingData.NODE_GIL,
-                        PythonRoadmapStagingData.NODE_THREADING,
-                        PythonRoadmapStagingData.NODE_GLOB
+                        node("node_multiprocessing"),
+                        node("node_asynchrony"),
+                        node("node_gil"),
+                        node("node_threading"),
+                        node("node_glob")
                     )
                     concSpine.forEach { node ->
                         VerticalMilestoneConnector(height = 8.dp, isDotted = true)
@@ -2339,16 +2342,16 @@ fun PythonVisualRoadmapDiagram(
                         modifier = Modifier.fillMaxWidth().height(nodeHeight - 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_YAPF, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_YAPF.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_YAPF.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_YAPF) }, compact = true, fontSize = 8.sp, modifier = Modifier.weight(1f).fillMaxHeight())
-                        RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_BLACK, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_BLACK.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_BLACK.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_BLACK) }, compact = true, fontSize = 8.sp, modifier = Modifier.weight(1f).fillMaxHeight())
-                        RoadmapDiagramNode(node = PythonRoadmapStagingData.NODE_RUFF, isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_RUFF.id, isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_RUFF.id), onClick = { onSelectNode(PythonRoadmapStagingData.NODE_RUFF) }, compact = true, fontSize = 8.sp, modifier = Modifier.weight(1f).fillMaxHeight())
+                        RoadmapDiagramNode(node = node("node_yapf"), isSelected = selectedNodeId == node("node_yapf").id, isCompleted = completedTopicIds.contains(node("node_yapf").id), onClick = { onSelectNode(node("node_yapf")) }, compact = true, fontSize = 8.sp, modifier = Modifier.weight(1f).fillMaxHeight())
+                        RoadmapDiagramNode(node = node("node_black"), isSelected = selectedNodeId == node("node_black").id, isCompleted = completedTopicIds.contains(node("node_black").id), onClick = { onSelectNode(node("node_black")) }, compact = true, fontSize = 8.sp, modifier = Modifier.weight(1f).fillMaxHeight())
+                        RoadmapDiagramNode(node = node("node_ruff"), isSelected = selectedNodeId == node("node_ruff").id, isCompleted = completedTopicIds.contains(node("node_ruff").id), onClick = { onSelectNode(node("node_ruff")) }, compact = true, fontSize = 8.sp, modifier = Modifier.weight(1f).fillMaxHeight())
                     }
                     VerticalMilestoneConnector(height = 6.dp, isDotted = true)
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_CODE_FORMATTING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_CODE_FORMATTING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_CODE_FORMATTING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_CODE_FORMATTING) },
+                        node = node("node_code_formatting"),
+                        isSelected = selectedNodeId == node("node_code_formatting").id,
+                        isCompleted = completedTopicIds.contains(node("node_code_formatting").id),
+                        onClick = { onSelectNode(node("node_code_formatting")) },
                         isMajor = true,
                         compact = isMobile,
                         fontSize = fontSize,
@@ -2356,10 +2359,10 @@ fun PythonVisualRoadmapDiagram(
                     )
                     VerticalMilestoneConnector(height = 6.dp)
                     RoadmapDiagramNode(
-                        node = PythonRoadmapStagingData.NODE_FILE_HANDLING,
-                        isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_FILE_HANDLING.id,
-                        isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_FILE_HANDLING.id),
-                        onClick = { onSelectNode(PythonRoadmapStagingData.NODE_FILE_HANDLING) },
+                        node = node("node_file_handling"),
+                        isSelected = selectedNodeId == node("node_file_handling").id,
+                        isCompleted = completedTopicIds.contains(node("node_file_handling").id),
+                        onClick = { onSelectNode(node("node_file_handling")) },
                         isMajor = true,
                         compact = isMobile,
                         fontSize = fontSize,
@@ -2375,10 +2378,10 @@ fun PythonVisualRoadmapDiagram(
                     ) {
                         Column(modifier = Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             RoadmapDiagramNode(
-                                node = PythonRoadmapStagingData.NODE_SPHINX,
-                                isSelected = selectedNodeId == PythonRoadmapStagingData.NODE_SPHINX.id,
-                                isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.NODE_SPHINX.id),
-                                onClick = { onSelectNode(PythonRoadmapStagingData.NODE_SPHINX) },
+                                node = node("node_sphinx"),
+                                isSelected = selectedNodeId == node("node_sphinx").id,
+                                isCompleted = completedTopicIds.contains(node("node_sphinx").id),
+                                onClick = { onSelectNode(node("node_sphinx")) },
                                 compact = true,
                                 fontSize = 8.sp,
                                 modifier = Modifier.fillMaxWidth().height(24.dp)
@@ -2401,10 +2404,10 @@ fun PythonVisualRoadmapDiagram(
             ) {
                 // Testing Center Milestone Node
                 RoadmapDiagramNode(
-                    node = PythonRoadmapStagingData.TESTING_CENTER_NODE,
-                    isSelected = selectedNodeId == PythonRoadmapStagingData.TESTING_CENTER_NODE.id,
-                    isCompleted = completedTopicIds.contains(PythonRoadmapStagingData.TESTING_CENTER_NODE.id),
-                    onClick = { onSelectNode(PythonRoadmapStagingData.TESTING_CENTER_NODE) },
+                    node = node("testing_center"),
+                    isSelected = selectedNodeId == node("testing_center").id,
+                    isCompleted = completedTopicIds.contains(node("testing_center").id),
+                    onClick = { onSelectNode(node("testing_center")) },
                     isMajor = true,
                     compact = isMobile,
                     fontSize = milestoneFontSize,
@@ -2426,10 +2429,10 @@ fun PythonVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.Start
                 ) {
                     val testingNodes = listOf(
-                        PythonRoadmapStagingData.NODE_TOX,
-                        PythonRoadmapStagingData.NODE_UNITTEST,
-                        PythonRoadmapStagingData.NODE_DOCTEST,
-                        PythonRoadmapStagingData.NODE_PYTEST
+                        node("node_tox"),
+                        node("node_unittest"),
+                        node("node_doctest"),
+                        node("node_pytest")
                     )
                     testingNodes.forEach { node ->
                         RoadmapDiagramNode(

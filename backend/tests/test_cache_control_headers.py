@@ -397,3 +397,95 @@ async def test_service_entrypoints_emit_expected_cache_headers(db_session: Async
         learning_app.dependency_overrides.clear()
         roadmap_app.dependency_overrides.clear()
         ai_app.dependency_overrides.clear()
+
+
+async def test_static_roadmap_catalog_and_tracks_endpoints_emit_public_cdn_headers(
+    db_session: AsyncSession,
+):
+    """Static roadmap catalog + tracks come strictly from DB and emit CDN-only public headers."""
+    from scripts.seed_static_roadmaps import seed_static_roadmaps_into_session
+
+    await seed_static_roadmaps_into_session(db_session)
+    await db_session.commit()
+
+    async def _override_roadmap_db():
+        yield db_session
+
+    async def _override_user():
+        return "static-test-user"
+
+    roadmap_app.dependency_overrides[get_roadmap_db] = _override_roadmap_db
+    roadmap_app.dependency_overrides[get_current_user_id] = _override_user
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=roadmap_app),
+            base_url="http://rm",
+        ) as rc:
+            cat_resp = await rc.get("/api/v1/roadmaps/static-catalog")
+            assert cat_resp.status_code == 200
+            assert cat_resp.headers.get("cache-control") == PUBLIC_CATALOG_CACHE_CONTROL
+            cat_json = cat_resp.json()
+            assert len(cat_json["roleBasedCourses"]) == 18
+            assert len(cat_json["skillBasedCourses"]) == 21
+            assert len(cat_json["learningPaths"]) == 7
+            assert len(cat_json["lessonPacks"]) == 4
+            assert len(cat_json["projects"]) == 6
+
+            expected_slugs = {
+                "python": ("visualNodes", 87),
+                "java": ("visualNodes", 100),
+                "machine-learning": ("visualNodes", 90),
+                "sql": ("visualNodes", 59),
+                "web-development": ("webdevNodes", 47),
+            }
+            for slug, (field, count) in expected_slugs.items():
+                track_resp = await rc.get(f"/api/v1/roadmaps/static/{slug}")
+                assert track_resp.status_code == 200
+                assert track_resp.headers.get("cache-control") == PUBLIC_CATALOG_CACHE_CONTROL
+                payload = track_resp.json()
+                assert payload["slug"] == slug
+                assert len(payload[field]) == count
+                if slug == "python":
+                    assert len(payload["stagingModules"]) == 6
+                    assert len(payload["studyModules"]) == 8
+
+            # Alias resolution works cleanly with CDN-only public headers
+            alias_resp = await rc.get("/api/v1/roadmaps/static/python-developer")
+            assert alias_resp.status_code == 200
+            assert alias_resp.headers.get("cache-control") == PUBLIC_CATALOG_CACHE_CONTROL
+            assert alias_resp.json()["slug"] == "python"
+
+            # Unknown slug returns 404 without public Cache-Control
+            missing_resp = await rc.get("/api/v1/roadmaps/static/does-not-exist")
+            assert missing_resp.status_code == 404
+            assert "public" not in (missing_resp.headers.get("cache-control") or "").lower()
+
+            # Private user/personalized/saved routes remain strictly non-public
+            saved_resp = await rc.get("/api/v1/roadmaps/saved")
+            assert saved_resp.status_code == 200
+            assert saved_resp.headers.get("cache-control") == PRIVATE_NO_STORE_CACHE_CONTROL
+
+            pers_resp = await rc.get("/api/v1/roadmaps/personalized/my-roadmaps")
+            assert pers_resp.status_code == 200
+            assert pers_resp.headers.get("cache-control") == PRIVATE_NO_STORE_CACHE_CONTROL
+
+            # Bookmarking static track ID works cleanly via existing save endpoint
+            save_resp = await rc.post("/api/v1/roadmaps/python-developer/save")
+            assert save_resp.status_code == 200
+            assert save_resp.json()["roadmapId"] == "python-developer"
+
+            unsave_resp = await rc.delete("/api/v1/roadmaps/python-developer/save")
+            assert unsave_resp.status_code == 200
+            assert unsave_resp.json()["isSaved"] is False
+    finally:
+        for table in ("user_saved_roadmaps", "static_roadmap_tracks", "static_roadmap_catalog"):
+            await db_session.execute(text(f"DELETE FROM {table}"))
+        await db_session.execute(
+            text(
+                "DELETE FROM roadmaps WHERE id IN "
+                "('python-developer', 'java-developer', 'machine-learning', 'sql-databases', 'web-development')"
+            )
+        )
+        await db_session.commit()
+        roadmap_app.dependency_overrides.clear()

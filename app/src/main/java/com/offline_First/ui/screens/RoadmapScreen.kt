@@ -5,15 +5,12 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -105,10 +102,16 @@ fun RoadmapScreen(
         }
     }
 
+    var selectedRoadmap by remember { mutableStateOf<RoadmapOption?>(null) }
     var selectedPersonalizedRoadmap by remember { mutableStateOf<PersonalizedRoadmapDetail?>(null) }
     var roadmapToRename by remember { mutableStateOf<PersonalizedRoadmapDetail?>(null) }
     var renameDraftTitle by rememberSaveable { mutableStateOf("") }
     var roadmapToDelete by remember { mutableStateOf<PersonalizedRoadmapDetail?>(null) }
+
+    val allStandardRoadmaps = when (val state = uiState.roadmaps) {
+        is UiState.Success -> state.data
+        else -> emptyList()
+    }
 
     val personalizedRoadmaps = uiState.myPersonalizedRoadmaps
 
@@ -138,65 +141,24 @@ fun RoadmapScreen(
         }
     }
 
-    val filteredOnlineCustomRoadmaps = remember(personalizedRoadmaps, uiState.catalogSearchQuery) {
+    // Filter Role-based and Skill-based courses by search query
+    val filteredRoleBased = remember(uiState.catalogSearchQuery, uiState.roleBasedCourses) {
         if (uiState.catalogSearchQuery.isBlank()) {
-            personalizedRoadmaps
+            uiState.roleBasedCourses
         } else {
-            val q = uiState.catalogSearchQuery
-            personalizedRoadmaps.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    it.goal.contains(q, ignoreCase = true) ||
-                    it.category.contains(q, ignoreCase = true)
+            uiState.roleBasedCourses.filter {
+                it.contains(uiState.catalogSearchQuery, ignoreCase = true)
             }
         }
     }
 
-    val filteredStandardRoadmaps = remember(uiState.roadmaps, uiState.catalogSearchQuery) {
-        val list = (uiState.roadmaps as? UiState.Success)?.data ?: emptyList()
-        val q = uiState.catalogSearchQuery.trim()
-        if (q.isEmpty()) {
-            list
+    val filteredSkillBased = remember(uiState.catalogSearchQuery, uiState.skillBasedCourses) {
+        if (uiState.catalogSearchQuery.isBlank()) {
+            uiState.skillBasedCourses
         } else {
-            list.filter { rm ->
-                rm.title.contains(q, ignoreCase = true) ||
-                    rm.category.contains(q, ignoreCase = true) ||
-                    rm.description.contains(q, ignoreCase = true) ||
-                    rm.level.contains(q, ignoreCase = true) ||
-                    rm.skills.any { it.contains(q, ignoreCase = true) }
+            uiState.skillBasedCourses.filter {
+                it.contains(uiState.catalogSearchQuery, ignoreCase = true)
             }
-        }
-    }
-
-    val catalogListState = rememberLazyListState()
-    val shouldLoadMoreRoadmaps by remember(
-        uiState.roadmapMainTab,
-        uiState.isOffline,
-        uiState.catalogSearchQuery,
-        uiState.hasMore,
-        uiState.isLoadingMore,
-        uiState.roadmaps
-    ) {
-        derivedStateOf {
-            val isSuccess = uiState.roadmaps is UiState.Success
-            if (uiState.roadmapMainTab != "Roadmaps" ||
-                uiState.isOffline ||
-                uiState.catalogSearchQuery.isNotBlank() ||
-                !uiState.hasMore ||
-                uiState.isLoadingMore ||
-                !isSuccess
-            ) {
-                false
-            } else {
-                val layoutInfo = catalogListState.layoutInfo
-                val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                layoutInfo.totalItemsCount > 0 && lastVisibleIndex >= layoutInfo.totalItemsCount - 2
-            }
-        }
-    }
-
-    LaunchedEffect(shouldLoadMoreRoadmaps) {
-        if (shouldLoadMoreRoadmaps) {
-            viewModel.loadMoreRoadmaps()
         }
     }
 
@@ -314,7 +276,6 @@ fun RoadmapScreen(
                 }
             ) { paddingValues ->
                 LazyColumn(
-                    state = catalogListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(paddingValues)
@@ -639,11 +600,7 @@ fun RoadmapScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clickable {
-                                                        if (sysRoadmap.id in setOf("python-developer", "java-developer", "machine-learning", "sql-databases")) {
-                                                            viewModel.selectCourseByName(sysRoadmap.title, sysRoadmap.category)
-                                                        } else {
-                                                            viewModel.openRoadmapDetail(sysRoadmap)
-                                                        }
+                                                        viewModel.selectCourseByName(sysRoadmap.title, sysRoadmap.category)
                                                     }
                                             ) {
                                                 Row(
@@ -716,8 +673,8 @@ fun RoadmapScreen(
                                     }
                                 }
                             } else {
-                                // ONLINE: DB + Cloudflare CDN experience
-                                // "Learn with AI" card
+                                // ONLINE: Show standard online experience
+                                // "Learn with AI" card (matching Screenshot 2)
                                 item(key = "learn-with-ai-card") {
                                     LearnWithAiCard(
                                         onClick = {
@@ -728,7 +685,7 @@ fun RoadmapScreen(
                                 }
 
                                 // Prominently show user's personalized roadmaps if any exist
-                                if (filteredOnlineCustomRoadmaps.isNotEmpty()) {
+                                if (personalizedRoadmaps.isNotEmpty()) {
                                     item(key = "my-custom-roadmaps-header") {
                                         Row(
                                             modifier = Modifier
@@ -742,12 +699,12 @@ fun RoadmapScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            EduNovaBadge("${filteredOnlineCustomRoadmaps.size} Active")
+                                            EduNovaBadge("${personalizedRoadmaps.size} Active")
                                         }
                                     }
 
                                     items(
-                                        items = filteredOnlineCustomRoadmaps,
+                                        items = personalizedRoadmaps,
                                         key = { "rec_${it.id}" }
                                     ) { roadmap ->
                                         val progress = viewModel.calculateRoadmapProgress(roadmap, uiState.completedMilestones)
@@ -775,8 +732,48 @@ fun RoadmapScreen(
                                     }
                                 }
 
-                                // System Roadmaps Section Header (DB + Cloudflare CDN)
-                                item(key = "system-roadmaps-header") {
+                                if (uiState.isStaticCatalogLoading && uiState.skillBasedCourses.isEmpty() && uiState.roleBasedCourses.isEmpty()) {
+                                    item(key = "static-catalog-loading") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 32.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator()
+                                        }
+                                    }
+                                } else if (uiState.staticCatalogError != null && uiState.skillBasedCourses.isEmpty() && uiState.roleBasedCourses.isEmpty()) {
+                                    item(key = "static-catalog-error") {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                            color = MaterialTheme.colorScheme.surface
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Text(
+                                                    text = uiState.staticCatalogError ?: "Unable to load roadmaps catalog",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                                Button(onClick = { viewModel.loadStaticCatalog() }) {
+                                                    Text("Retry")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 1. Skill-based Section Header
+                                item(key = "skill-based-header") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -784,267 +781,89 @@ fun RoadmapScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Explore Roadmaps",
+                                            text = "Skill-based",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        if (uiState.roadmaps is UiState.Success) {
-                                            Text(
-                                                text = "${filteredStandardRoadmaps.size}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        Text(
+                                            text = "${filteredSkillBased.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                // Skill-based course cards in a clean, responsive 2-column grid
+                                items(
+                                    items = filteredSkillBased.chunked(2),
+                                    key = { pair -> "skill_row_${pair.first()}" }
+                                ) { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        pair.forEach { courseName ->
+                                            CompactCourseCard(
+                                                courseName = courseName,
+                                                isBookmarked = uiState.bookmarkedCourseNames.contains(courseName),
+                                                onClick = { viewModel.selectCourseByName(courseName, "Skill-based") },
+                                                onToggleBookmark = { viewModel.toggleBookmarkCourse(courseName) },
+                                                modifier = Modifier.weight(1f)
                                             )
                                         }
-                                    }
-                                }
-
-                                // Category filter chips from /api/v1/roadmaps/categories
-                                val chipCategories = listOf("All") + uiState.categories.filterNot {
-                                    it.equals("All", ignoreCase = true)
-                                }
-                                if (chipCategories.size > 1) {
-                                    item(key = "system-roadmaps-categories") {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            chipCategories.forEach { cat ->
-                                                EduNovaFilterChip(
-                                                    text = cat,
-                                                    selected = uiState.selectedCategory.equals(cat, ignoreCase = true),
-                                                    onClick = { viewModel.selectCategory(cat) },
-                                                    selectedContainerColor = roadmapPrimary
-                                                )
-                                            }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
 
-                                when (val roadmapsState = uiState.roadmaps) {
-                                    is UiState.Loading -> {
-                                        item(key = "system-roadmaps-loading") {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(180.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Column(
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    CircularProgressIndicator(
-                                                        color = roadmapPrimary,
-                                                        modifier = Modifier.size(34.dp)
-                                                    )
-                                                    Text(
-                                                        text = "Loading roadmaps...",
-                                                        fontSize = 13.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                        }
+                                // 2. Role-based Section Header
+                                item(key = "role-based-header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 16.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Role-based",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${filteredRoleBased.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
+                                }
 
-                                    is UiState.Error -> {
-                                        item(key = "system-roadmaps-error") {
-                                            val errMsg = roadmapsState.message
-                                            val isNetworkErr = errMsg.contains("internet", ignoreCase = true) ||
-                                                errMsg.contains("offline", ignoreCase = true) ||
-                                                errMsg.contains("connect", ignoreCase = true) ||
-                                                errMsg.contains("resolve host", ignoreCase = true)
-                                            Card(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 8.dp),
-                                                shape = RoundedCornerShape(16.dp),
-                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f))
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(20.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (isNetworkErr) Icons.Default.CloudOff else Icons.Default.Info,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.error,
-                                                        modifier = Modifier.size(36.dp)
-                                                    )
-                                                    Text(
-                                                        text = "Roadmap Service Error",
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 15.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        textAlign = TextAlign.Center
-                                                    )
-                                                    Text(
-                                                        text = errMsg,
-                                                        fontSize = 13.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        textAlign = TextAlign.Center,
-                                                        lineHeight = 18.sp
-                                                    )
-                                                    Button(
-                                                        onClick = { viewModel.loadData() },
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        colors = ButtonDefaults.buttonColors(containerColor = roadmapPrimary),
-                                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
-                                                    ) {
-                                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(8.dp))
-                                                        Text("Retry", fontWeight = FontWeight.SemiBold)
-                                                    }
-                                                }
-                                            }
+                                // Role-based course cards in a clean, responsive 2-column grid
+                                items(
+                                    items = filteredRoleBased.chunked(2),
+                                    key = { pair -> "role_row_${pair.first()}" }
+                                ) { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        pair.forEach { courseName ->
+                                            CompactCourseCard(
+                                                courseName = courseName,
+                                                isBookmarked = uiState.bookmarkedCourseNames.contains(courseName),
+                                                onClick = { viewModel.selectCourseByName(courseName, "Role-based") },
+                                                onToggleBookmark = { viewModel.toggleBookmarkCourse(courseName) },
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
-                                    }
-
-                                    is UiState.Empty -> {
-                                        item(key = "system-roadmaps-empty") {
-                                            Card(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 8.dp),
-                                                shape = RoundedCornerShape(16.dp),
-                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(20.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Map,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(36.dp)
-                                                    )
-                                                    Text(
-                                                        text = "No roadmaps available",
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 15.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        textAlign = TextAlign.Center
-                                                    )
-                                                    Text(
-                                                        text = if (uiState.selectedCategory != "All") {
-                                                            "No roadmaps found in ${uiState.selectedCategory}."
-                                                        } else {
-                                                            "Check back soon for curated system roadmaps."
-                                                        },
-                                                        fontSize = 13.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        textAlign = TextAlign.Center,
-                                                        lineHeight = 18.sp
-                                                    )
-                                                    OutlinedButton(
-                                                        onClick = {
-                                                            if (uiState.selectedCategory != "All") {
-                                                                viewModel.selectCategory("All")
-                                                            } else {
-                                                                viewModel.loadData()
-                                                            }
-                                                        },
-                                                        shape = RoundedCornerShape(12.dp)
-                                                    ) {
-                                                        Text(if (uiState.selectedCategory != "All") "Show All" else "Refresh")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    is UiState.Success -> {
-                                        if (filteredStandardRoadmaps.isEmpty()) {
-                                            item(key = "system-roadmaps-search-empty") {
-                                                Card(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 8.dp),
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(20.dp),
-                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.SearchOff,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(34.dp)
-                                                        )
-                                                        Text(
-                                                            text = "No roadmaps matching \"${uiState.catalogSearchQuery}\"",
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 14.sp,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            textAlign = TextAlign.Center
-                                                        )
-                                                        OutlinedButton(
-                                                            onClick = { viewModel.setCatalogSearchQuery("") },
-                                                            shape = RoundedCornerShape(12.dp)
-                                                        ) {
-                                                            Text("Clear Search")
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            items(
-                                                items = filteredStandardRoadmaps,
-                                                key = { "sys_${it.id}" }
-                                            ) { roadmap ->
-                                                StandardRoadmapCard(
-                                                    roadmap = roadmap,
-                                                    roadmapPrimary = roadmapPrimary,
-                                                    isSaved = uiState.savedRoadmapIds.contains(roadmap.id),
-                                                    onToggleSave = { viewModel.toggleSaveRoadmap(roadmap.id) },
-                                                    onClick = { viewModel.openRoadmapDetail(roadmap) }
-                                                )
-                                            }
-
-                                            if (uiState.catalogSearchQuery.isBlank() && (uiState.isLoadingMore || uiState.hasMore)) {
-                                                item(key = "system-roadmaps-pagination") {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(vertical = 8.dp),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        if (uiState.isLoadingMore) {
-                                                            CircularProgressIndicator(
-                                                                color = roadmapPrimary,
-                                                                modifier = Modifier.size(26.dp)
-                                                            )
-                                                        } else if (uiState.hasMore) {
-                                                            OutlinedButton(
-                                                                onClick = { viewModel.loadMoreRoadmaps() },
-                                                                shape = RoundedCornerShape(12.dp)
-                                                            ) {
-                                                                Text("Load More Roadmaps")
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
@@ -1052,12 +871,30 @@ fun RoadmapScreen(
                         }
 
                         "Lesson Packs" -> {
-                            if (uiState.isOffline) {
+                            if (uiState.isOffline && uiState.lessonPacks.isEmpty()) {
                                 item(key = "offline-lesson-packs") {
                                     OfflineTabNoticeCard(
                                         title = "Lesson Packs Unavailable Offline",
                                         message = "Connect to the internet to explore and download curated lesson packs."
                                     )
+                                }
+                            } else if (uiState.isStaticCatalogLoading && uiState.lessonPacks.isEmpty()) {
+                                item(key = "loading-lesson-packs") {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) { CircularProgressIndicator() }
+                                }
+                            } else if (uiState.staticCatalogError != null && uiState.lessonPacks.isEmpty()) {
+                                item(key = "error-lesson-packs") {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(uiState.staticCatalogError ?: "Failed to load lesson packs")
+                                        Button(onClick = { viewModel.loadStaticCatalog() }) { Text("Retry") }
+                                    }
                                 }
                             } else {
                                 item(key = "lesson-packs-header") {
@@ -1073,12 +910,12 @@ fun RoadmapScreen(
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        EduNovaBadge("${PythonRoadmapStagingData.LESSON_PACKS.size} Packs")
+                                        EduNovaBadge("${uiState.lessonPacks.size} Packs")
                                     }
                                 }
 
                                 items(
-                                    items = PythonRoadmapStagingData.LESSON_PACKS,
+                                    items = uiState.lessonPacks,
                                     key = { it.id }
                                 ) { pack ->
                                     LessonPackCard(
@@ -1092,12 +929,30 @@ fun RoadmapScreen(
                         }
 
                         "Project Ideas" -> {
-                            if (uiState.isOffline) {
+                            if (uiState.isOffline && uiState.catalogProjects.isEmpty()) {
                                 item(key = "offline-project-ideas") {
                                     OfflineTabNoticeCard(
                                         title = "Project Ideas Unavailable Offline",
                                         message = "Connect to the internet to explore practical project ideas."
                                     )
+                                }
+                            } else if (uiState.isStaticCatalogLoading && uiState.catalogProjects.isEmpty()) {
+                                item(key = "loading-project-ideas") {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) { CircularProgressIndicator() }
+                                }
+                            } else if (uiState.staticCatalogError != null && uiState.catalogProjects.isEmpty()) {
+                                item(key = "error-project-ideas") {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(uiState.staticCatalogError ?: "Failed to load project ideas")
+                                        Button(onClick = { viewModel.loadStaticCatalog() }) { Text("Retry") }
+                                    }
                                 }
                             } else {
                                 item(key = "project-ideas-header") {
@@ -1113,12 +968,12 @@ fun RoadmapScreen(
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        EduNovaBadge("${PythonRoadmapStagingData.PYTHON_PROJECTS.size} Projects")
+                                        EduNovaBadge("${uiState.catalogProjects.size} Projects")
                                     }
                                 }
 
                                 items(
-                                    items = PythonRoadmapStagingData.PYTHON_PROJECTS,
+                                    items = uiState.catalogProjects,
                                     key = { it.id }
                                 ) { project ->
                                     RoadmapProjectCard(
@@ -1163,7 +1018,12 @@ fun RoadmapScreen(
             onOpenRoadmap = {
                 viewModel.dismissCourseOverviewDialog()
                 if (courseName.contains("Python", ignoreCase = true)) {
-                    viewModel.openPythonDeveloperScreen()
+                    val pythonPath = uiState.learningPaths.firstOrNull { it.id == "python-developer" }
+                    if (pythonPath != null) {
+                        viewModel.selectLearningPath(pythonPath)
+                    } else {
+                        viewModel.openPythonDeveloperScreen()
+                    }
                 } else if (courseName.contains("Java", ignoreCase = true)) {
                     viewModel.openJavaDeveloperScreen()
                 }
@@ -1253,17 +1113,14 @@ fun RoadmapScreen(
         )
     }
 
-    // Standard Roadmap Details Dialog (backed by GET /api/v1/roadmaps/{id})
-    uiState.selectedRoadmapDetail?.let { detail ->
+    // Standard Roadmap Details Dialog
+    selectedRoadmap?.let { roadmap ->
         RoadmapDetailDialog(
-            roadmap = detail,
-            isLoading = uiState.isRoadmapDetailLoading,
-            errorMessage = uiState.roadmapDetailError,
+            roadmap = roadmap,
             roadmapPrimary = roadmapPrimary,
-            isSaved = uiState.savedRoadmapIds.contains(detail.id),
-            onToggleSave = { viewModel.toggleSaveRoadmap(detail.id) },
-            onRetry = { viewModel.retrySelectedRoadmapDetail() },
-            onDismiss = { viewModel.dismissRoadmapDetail() }
+            isSaved = uiState.savedRoadmapIds.contains(roadmap.id),
+            onToggleSave = { viewModel.toggleSaveRoadmap(roadmap.id) },
+            onDismiss = { selectedRoadmap = null }
         )
     }
 
@@ -1333,13 +1190,23 @@ private fun PythonDeveloperCourseScreen(
     viewModel: RoadmapViewModel,
     onBack: () -> Unit
 ) {
+    val pythonTrack = uiState.pythonTrack
+    val visualNodes = pythonTrack?.visualNodes.orEmpty()
+    val pythonFaqs = pythonTrack?.faqs.orEmpty()
+    val pythonProjects = pythonTrack?.projects.orEmpty()
     val progress = viewModel.calculatePythonProgress()
-    val totalTopics = PythonRoadmapStagingData.ALL_VISUAL_NODES.size
+    val totalTopics = visualNodes.size
     val completedCount = uiState.completedTopicIds.count { id ->
-        PythonRoadmapStagingData.ALL_VISUAL_NODES.any { it.id == id }
+        visualNodes.any { it.id == id }
     }
     val roadmapPrimary = MaterialTheme.colorScheme.primary
     var selectedVisualNode by remember { mutableStateOf<VisualRoadmapNode?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (pythonTrack == null && uiState.loadingTrackSlug != "python") {
+            viewModel.loadStaticTrack("python")
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -1395,6 +1262,24 @@ private fun PythonDeveloperCourseScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            if (uiState.loadingTrackSlug == "python" && visualNodes.isEmpty()) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            } else if (uiState.trackError != null && visualNodes.isEmpty()) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = uiState.trackError ?: "Failed to load Python roadmap",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { viewModel.loadStaticTrack("python") }) {
+                        Text("Retry")
+                    }
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1539,7 +1424,7 @@ private fun PythonDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${PythonRoadmapStagingData.ALL_VISUAL_NODES.size} Connected Topics")
+                                    EduNovaBadge("${visualNodes.size} Connected Topics")
                                 }
                                 Text(
                                     text = "Pinch to zoom in/out or drag to explore. Tap any node to inspect details.",
@@ -1555,6 +1440,7 @@ private fun PythonDeveloperCourseScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) { _ ->
                                 EduNovaPythonVisualRoadmapDiagram(
+                                    nodes = visualNodes,
                                     selectedNodeId = selectedVisualNode?.id,
                                     completedTopicIds = uiState.completedTopicIds,
                                     onSelectNode = { node ->
@@ -1592,7 +1478,7 @@ private fun PythonDeveloperCourseScreen(
                             }
                         }
 
-                        PythonRoadmapStagingData.PYTHON_FAQS.forEach { faq ->
+                        pythonFaqs.forEach { faq ->
                             item(key = "faq_${faq.id}") {
                                 FaqAccordionItem(faq = faq)
                             }
@@ -1615,7 +1501,7 @@ private fun PythonDeveloperCourseScreen(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    EduNovaBadge("${PythonRoadmapStagingData.PYTHON_PROJECTS.size} Projects")
+                                    EduNovaBadge("${pythonProjects.size} Projects")
                                 }
                                 Text(
                                     text = "Build real-world Python applications to cement your knowledge and build your portfolio",
@@ -1625,7 +1511,7 @@ private fun PythonDeveloperCourseScreen(
                             }
                         }
 
-                        PythonRoadmapStagingData.PYTHON_PROJECTS.forEach { project ->
+                        pythonProjects.forEach { project ->
                             val isCompleted = uiState.completedProjectIds.contains(project.id)
                             item(key = "proj_${project.id}") {
                                 RoadmapProjectCard(
@@ -1765,6 +1651,7 @@ private fun PythonDeveloperCourseScreen(
                         }
                     }
                 }
+            }
             }
 
             // Floating AI Tutor pill bar at the bottom (matching Screenshot 2 & 3)
@@ -2061,8 +1948,6 @@ text = { Text("View Assessment Profile") },
 private fun StandardRoadmapCard(
     roadmap: RoadmapOption,
     roadmapPrimary: Color,
-    isSaved: Boolean,
-    onToggleSave: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2079,23 +1964,23 @@ private fun StandardRoadmapCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .background(accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
+                        .size(36.dp)
+                        .background(accent.copy(alpha = 0.12f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = IconResolver.resolve(roadmap.icon),
                         contentDescription = "${roadmap.title} icon",
                         tint = accent,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = roadmap.title,
@@ -2110,34 +1995,15 @@ private fun StandardRoadmapCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = onToggleSave,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        contentDescription = if (isSaved) "Remove saved roadmap" else "Save roadmap offline",
-                        tint = if (isSaved) roadmapPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
 
-            val summaryText = if (roadmap.description.isNotBlank()) {
-                roadmap.description
-            } else {
-                roadmap.skills.joinToString(" • ")
-            }
-            if (summaryText.isNotBlank()) {
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 18.sp
-                )
-            }
+            Text(
+                text = roadmap.skills.joinToString(" • "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2162,172 +2028,68 @@ private fun StandardRoadmapCard(
 
 @Composable
 private fun RoadmapDetailDialog(
-    roadmap: RoadmapDetail,
-    isLoading: Boolean,
-    errorMessage: String?,
+    roadmap: RoadmapOption,
     roadmapPrimary: Color,
     onDismiss: () -> Unit,
     isSaved: Boolean = false,
     onToggleSave: (() -> Unit)? = null,
-    onRetry: () -> Unit = {}
+    onStartAssessment: (String) -> Unit = {}
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = roadmap.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                EduNovaBadge(
-                    text = roadmap.category,
-                    containerColor = roadmapPrimary.copy(alpha = 0.1f),
-                    contentColor = roadmapPrimary
-                )
-            }
+            Text(
+                text = roadmap.title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
         },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = roadmap.description,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Text(
+                    text = "Difficulty: ${roadmap.level}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Duration: ${roadmap.duration}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Stages: ${roadmap.stages}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "Skills covered:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    EduNovaBadge("Level: ${roadmap.level}")
-                    EduNovaBadge("Duration: ${roadmap.duration}")
-                    EduNovaBadge("${roadmap.stages} Stages")
-                }
-
-                if (isLoading) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            color = roadmapPrimary,
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
+                    roadmap.skills.forEach { skill ->
+                        EduNovaBadge(
+                            text = skill,
+                            containerColor = roadmapPrimary.copy(alpha = 0.08f),
+                            contentColor = roadmapPrimary
                         )
-                        Text(
-                            text = "Loading roadmap stages...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else if (errorMessage != null && roadmap.items.isEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onRetry) {
-                                Text("Retry")
-                            }
-                        }
-                    }
-                }
-
-                if (roadmap.items.isNotEmpty()) {
-                    Text(
-                        text = "Learning Stages (${roadmap.items.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    roadmap.items.forEachIndexed { idx, stage ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .background(roadmapPrimary.copy(alpha = 0.14f), CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "${idx + 1}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = roadmapPrimary
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = stage.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (!stage.duration.isNullOrBlank()) {
-                                        Text(
-                                            text = stage.duration,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                if (!stage.description.isNullOrBlank()) {
-                                    Text(
-                                        text = stage.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (stage.skills.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        stage.skills.forEach { skill ->
-                                            EduNovaBadge(
-                                                text = skill,
-                                                containerColor = roadmapPrimary.copy(alpha = 0.08f),
-                                                contentColor = roadmapPrimary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = onDismiss,
+                onClick = {
+                    onStartAssessment(roadmap.title)
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = roadmapPrimary)
             ) {
                 Text("Close")

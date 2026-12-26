@@ -3,7 +3,6 @@ package com.offline_First.ui.screens.roadmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.offline_First.data.AppContainer
-import com.offline_First.data.local.WebDevRoadmapDataProvider
 import com.offline_First.data.repository.RoadmapRepository
 import com.offline_First.domain.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,18 +12,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class WebDevRoadmapUiState(
-    val nodes: List<WebDevNode> = WebDevRoadmapDataProvider.getNodes(),
+    val nodes: List<WebDevNode> = emptyList(),
     val completedNodeIds: Set<String> = emptySet(),
     val inProgressNodeIds: Set<String> = emptySet(),
     val selectedNode: WebDevNode? = null,
     val celebrationMessage: String? = null,
-    val isLoading: Boolean = false
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
 ) {
-    val totalNodes: Int = nodes.size
-    val completedCount: Int = completedNodeIds.size
-    val inProgressCount: Int = inProgressNodeIds.size
+    val totalNodes: Int get() = nodes.size
+    val completedCount: Int get() = completedNodeIds.size
+    val inProgressCount: Int get() = inProgressNodeIds.size
 
-    val progressPercentage: Int = if (totalNodes > 0) {
+    val progressPercentage: Int get() = if (totalNodes > 0) {
         ((completedCount.toFloat() / totalNodes.toFloat()) * 100).toInt().coerceIn(0, 100)
     } else 0
 
@@ -41,7 +41,33 @@ class WebDevRoadmapViewModel(
     val uiState: StateFlow<WebDevRoadmapUiState> = _uiState.asStateFlow()
 
     init {
+        loadContent()
         loadProgress()
+    }
+
+    fun loadContent() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            repository.getStaticRoadmap("web-development").fold(
+                onSuccess = { track ->
+                    _uiState.update {
+                        it.copy(
+                            nodes = track.webdevNodes,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.localizedMessage ?: "Failed to load Web Development roadmap"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun loadProgress() {

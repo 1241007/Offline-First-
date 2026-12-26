@@ -34,7 +34,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.offline_First.data.staging.JavaRoadmapStagingData
 import com.offline_First.data.staging.VisualRoadmapNode
 import com.offline_First.ui.theme.*
 
@@ -290,11 +289,15 @@ fun JavaRoadmapNodeBox(
  */
 @Composable
 fun JavaVisualRoadmapDiagram(
+    nodes: List<VisualRoadmapNode>,
     selectedNodeId: String?,
     completedTopicIds: Set<String>,
     onSelectNode: (VisualRoadmapNode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val nodesById = remember(nodes) { nodes.associateBy { it.id } }
+    fun node(id: String): VisualRoadmapNode =
+        nodesById[id] ?: VisualRoadmapNode(id = id, title = id, section = "")
     val primaryConnector = PrimaryConnectorColor
     val secondaryConnector = SecondaryConnectorColor
     val secondaryDashEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
@@ -384,7 +387,7 @@ fun JavaVisualRoadmapDiagram(
             }
 
             // --- A. Top Incoming Guide to Java ---
-            getBounds(JavaRoadmapStagingData.NODE_JAVA.id)?.let { rJava ->
+            getBounds(node("java_root").id)?.let { rJava ->
                 drawStraightLine(
                     start = Offset(rJava.center.x, rJava.top - 18.dp.toPx()),
                     end = Offset(rJava.center.x, rJava.top),
@@ -393,8 +396,8 @@ fun JavaVisualRoadmapDiagram(
             }
 
             // --- B. Java -> Learn the Basics (Straight Vertical) ---
-            val rJava = getBounds(JavaRoadmapStagingData.NODE_JAVA.id)
-            val rBasics = getBounds(JavaRoadmapStagingData.NODE_LEARN_BASICS.id)
+            val rJava = getBounds(node("java_root").id)
+            val rBasics = getBounds(node("java_learn_basics").id)
             if (rJava != null && rBasics != null) {
                 drawStraightLine(
                     start = Offset(rJava.center.x, rJava.bottom),
@@ -406,11 +409,11 @@ fun JavaVisualRoadmapDiagram(
             if (rBasics != null) {
                 val leftStart = Offset(rBasics.left, rBasics.center.y)
                 listOf(
-                    JavaRoadmapStagingData.NODE_BASIC_SYNTAX.id,
-                    JavaRoadmapStagingData.NODE_LIFECYCLE.id,
-                    JavaRoadmapStagingData.NODE_DATA_TYPES.id,
-                    JavaRoadmapStagingData.NODE_VARIABLES_SCOPES.id,
-                    JavaRoadmapStagingData.NODE_TYPE_CASTING.id
+                    node("java_basic_syntax").id,
+                    node("java_lifecycle").id,
+                    node("java_data_types").id,
+                    node("java_variables_scopes").id,
+                    node("java_type_casting").id
                 ).forEach { id ->
                     getBounds(id)?.let { rNode ->
                         drawFanningDottedCurve(start = leftStart, end = Offset(rNode.right, rNode.center.y), isLeft = true)
@@ -420,12 +423,12 @@ fun JavaVisualRoadmapDiagram(
                 // --- D. Learn the Basics -> Right Fundamentals Wing ---
                 val rightStart = Offset(rBasics.right, rBasics.center.y)
                 listOf(
-                    JavaRoadmapStagingData.NODE_STRINGS_METHODS.id,
-                    JavaRoadmapStagingData.NODE_MATH_OPERATIONS.id,
-                    JavaRoadmapStagingData.NODE_ARRAYS.id,
-                    JavaRoadmapStagingData.NODE_CONDITIONALS.id,
-                    JavaRoadmapStagingData.NODE_LOOPS.id,
-                    JavaRoadmapStagingData.NODE_BASICS_OF_OOP_START.id
+                    node("java_strings_methods").id,
+                    node("java_math_operations").id,
+                    node("java_arrays").id,
+                    node("java_conditionals").id,
+                    node("java_loops").id,
+                    node("java_basics_oop_start").id
                 ).forEach { id ->
                     getBounds(id)?.let { rNode ->
                         drawFanningDottedCurve(start = rightStart, end = Offset(rNode.left, rNode.center.y), isLeft = false)
@@ -434,7 +437,7 @@ fun JavaVisualRoadmapDiagram(
             }
 
             // --- E. Learn the Basics -> Object Oriented Programming (Straight Vertical) ---
-            val rOop = getBounds(JavaRoadmapStagingData.NODE_OOP.id)
+            val rOop = getBounds(node("java_oop").id)
             if (rBasics != null && rOop != null) {
                 drawStraightLine(
                     start = Offset(rBasics.center.x, rBasics.bottom),
@@ -445,7 +448,7 @@ fun JavaVisualRoadmapDiagram(
             // --- F. Object Oriented Programming Bus Bar (Rectilinear) ---
             val rBasicsOopContainer = getBounds("container_basics_of_oop")
             val rMoreOopContainer = getBounds("container_more_about_oop")
-            val rExceptionHandling = getBounds(JavaRoadmapStagingData.NODE_EXCEPTION_HANDLING.id)
+            val rExceptionHandling = getBounds(node("java_exception_handling").id)
             if (rOop != null && rBasicsOopContainer != null && rMoreOopContainer != null && rExceptionHandling != null) {
                 val busY = (rOop.bottom + minOf(rBasicsOopContainer.top, rMoreOopContainer.top, rExceptionHandling.top)) / 2f
                 val leftX = rBasicsOopContainer.center.x
@@ -464,16 +467,16 @@ fun JavaVisualRoadmapDiagram(
 
             // --- G. Right Spine: Straight Vertical Language Features Progression ---
             val rightProgression = listOf(
-                JavaRoadmapStagingData.NODE_EXCEPTION_HANDLING.id,
-                JavaRoadmapStagingData.NODE_LAMBDAS.id,
-                JavaRoadmapStagingData.NODE_ANNOTATIONS.id,
-                JavaRoadmapStagingData.NODE_MODULES.id,
-                JavaRoadmapStagingData.NODE_OPTIONALS.id,
-                JavaRoadmapStagingData.NODE_GENERICS.id,
-                JavaRoadmapStagingData.NODE_REFLECTION.id,
-                JavaRoadmapStagingData.NODE_DEPENDENCY_INJECTION.id,
-                JavaRoadmapStagingData.NODE_IO_OPERATIONS.id,
-                JavaRoadmapStagingData.NODE_FILE_OPERATIONS.id
+                node("java_exception_handling").id,
+                node("java_lambdas").id,
+                node("java_annotations").id,
+                node("java_modules").id,
+                node("java_optionals").id,
+                node("java_generics").id,
+                node("java_reflection").id,
+                node("java_dependency_injection").id,
+                node("java_io_operations").id,
+                node("java_file_operations").id
             )
             for (i in 0 until rightProgression.lastIndex) {
                 val rA = getBounds(rightProgression[i])
@@ -484,7 +487,7 @@ fun JavaVisualRoadmapDiagram(
             }
 
             // --- H. Left Spine: Straight Vertical Cryptography -> Regex ---
-            val rCrypto = getBounds(JavaRoadmapStagingData.NODE_CRYPTOGRAPHY.id)
+            val rCrypto = getBounds(node("java_cryptography").id)
             if (rBasicsOopContainer != null && rCrypto != null) {
                 drawStraightLine(
                     Offset(rBasicsOopContainer.center.x, rBasicsOopContainer.bottom),
@@ -492,10 +495,10 @@ fun JavaVisualRoadmapDiagram(
                 )
             }
             val leftProgression = listOf(
-                JavaRoadmapStagingData.NODE_CRYPTOGRAPHY.id,
-                JavaRoadmapStagingData.NODE_DATE_TIME.id,
-                JavaRoadmapStagingData.NODE_NETWORKING.id,
-                JavaRoadmapStagingData.NODE_REGEX.id
+                node("java_cryptography").id,
+                node("java_date_time").id,
+                node("java_networking").id,
+                node("java_regex").id
             )
             for (i in 0 until leftProgression.lastIndex) {
                 val rA = getBounds(leftProgression[i])
@@ -504,7 +507,7 @@ fun JavaVisualRoadmapDiagram(
                     drawStraightLine(Offset(rA.center.x, rA.bottom), Offset(rA.center.x, rB.top))
                 }
             }
-            val rRegex = getBounds(JavaRoadmapStagingData.NODE_REGEX.id)
+            val rRegex = getBounds(node("java_regex").id)
             val rFunctionalContainer = getBounds("container_functional_programming")
             if (rRegex != null && rFunctionalContainer != null) {
                 drawStraightLine(
@@ -514,10 +517,10 @@ fun JavaVisualRoadmapDiagram(
             }
 
             // --- I. Concurrency & Collections (Orthogonal Connections) ---
-            val rThreadPools = getBounds(JavaRoadmapStagingData.NODE_THREAD_POOLS.id)
-            val rConcurrency = getBounds(JavaRoadmapStagingData.NODE_CONCURRENCY.id)
+            val rThreadPools = getBounds(node("java_thread_pools").id)
+            val rConcurrency = getBounds(node("java_concurrency").id)
             val rCollectionsContainer = getBounds("container_collections")
-            val rDi = getBounds(JavaRoadmapStagingData.NODE_DEPENDENCY_INJECTION.id)
+            val rDi = getBounds(node("java_dependency_injection").id)
 
             if (rThreadPools != null && rConcurrency != null) {
                 drawStraightLine(
@@ -552,9 +555,9 @@ fun JavaVisualRoadmapDiagram(
             }
 
             // --- J. Build Tools, Web Frameworks, Database Access (Horizontal Bus) ---
-            val rBuildTools = getBounds(JavaRoadmapStagingData.NODE_BUILD_TOOLS.id)
-            val rWebFrameworks = getBounds(JavaRoadmapStagingData.NODE_WEB_FRAMEWORKS.id)
-            val rDatabaseAccess = getBounds(JavaRoadmapStagingData.NODE_DATABASE_ACCESS.id)
+            val rBuildTools = getBounds(node("java_build_tools").id)
+            val rWebFrameworks = getBounds(node("java_web_frameworks").id)
+            val rDatabaseAccess = getBounds(node("java_database_access").id)
 
             if (rFunctionalContainer != null && rBuildTools != null) {
                 drawStraightLine(
@@ -578,27 +581,27 @@ fun JavaVisualRoadmapDiagram(
             }
 
             // Drops from stacks into milestones
-            val rBazel = getBounds(JavaRoadmapStagingData.NODE_BAZEL.id)
+            val rBazel = getBounds(node("java_bazel").id)
             if (rBazel != null && rBuildTools != null) {
                 drawStraightLine(Offset(rBuildTools.center.x, rBazel.bottom), Offset(rBuildTools.center.x, rBuildTools.top), isDashed = true)
             }
 
-            val rPlay = getBounds(JavaRoadmapStagingData.NODE_PLAY_FRAMEWORK.id)
+            val rPlay = getBounds(node("java_play_framework").id)
             if (rPlay != null && rWebFrameworks != null) {
                 drawStraightLine(Offset(rWebFrameworks.center.x, rPlay.bottom), Offset(rWebFrameworks.center.x, rWebFrameworks.top))
             }
 
-            val rSpringData = getBounds(JavaRoadmapStagingData.NODE_SPRING_DATA_JPA.id)
+            val rSpringData = getBounds(node("java_spring_data_jpa").id)
             if (rSpringData != null && rDatabaseAccess != null) {
                 drawStraightLine(Offset(rDatabaseAccess.center.x, rSpringData.bottom), Offset(rDatabaseAccess.center.x, rDatabaseAccess.top))
             }
 
             // --- K. Documentation, Logging, Testing & Backend Roadmap (Strictly Straight!) ---
-            val rJavadoc = getBounds(JavaRoadmapStagingData.NODE_JAVADOC.id)
-            val rDocumentation = getBounds(JavaRoadmapStagingData.NODE_DOCUMENTATION.id)
-            val rLogging = getBounds(JavaRoadmapStagingData.NODE_LOGGING_FRAMEWORKS.id)
-            val rLogback = getBounds(JavaRoadmapStagingData.NODE_LOGBACK.id)
-            val rTesting = getBounds(JavaRoadmapStagingData.NODE_TESTING.id)
+            val rJavadoc = getBounds(node("java_javadoc").id)
+            val rDocumentation = getBounds(node("java_documentation").id)
+            val rLogging = getBounds(node("java_logging_frameworks").id)
+            val rLogback = getBounds(node("java_logback").id)
+            val rTesting = getBounds(node("java_testing").id)
             val rTestingContainer = getBounds("container_testing")
             val rBackendCard = getBounds("container_backend_roadmap")
 
@@ -751,13 +754,13 @@ fun JavaVisualRoadmapDiagram(
 
             // --- JAVA ROOT NODE ---
             JavaRoadmapNodeBox(
-                node = JavaRoadmapStagingData.NODE_JAVA,
-                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_JAVA.id,
-                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_JAVA.id),
-                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_JAVA) },
+                node = node("java_root"),
+                isSelected = selectedNodeId == node("java_root").id,
+                isCompleted = completedTopicIds.contains(node("java_root").id),
+                onClick = { onSelectNode(node("java_root")) },
                 modifier = Modifier
                     .width(150.dp)
-                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_JAVA.id] = it }
+                    .onGloballyPositioned { nodeCoords[node("java_root").id] = it }
             )
 
             Spacer(modifier = Modifier.height(30.dp))
@@ -775,11 +778,11 @@ fun JavaVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.End
                 ) {
                     val leftNodes = listOf(
-                        JavaRoadmapStagingData.NODE_BASIC_SYNTAX,
-                        JavaRoadmapStagingData.NODE_LIFECYCLE,
-                        JavaRoadmapStagingData.NODE_DATA_TYPES,
-                        JavaRoadmapStagingData.NODE_VARIABLES_SCOPES,
-                        JavaRoadmapStagingData.NODE_TYPE_CASTING
+                        node("java_basic_syntax"),
+                        node("java_lifecycle"),
+                        node("java_data_types"),
+                        node("java_variables_scopes"),
+                        node("java_type_casting")
                     )
                     leftNodes.forEach { node ->
                         JavaRoadmapNodeBox(
@@ -799,13 +802,13 @@ fun JavaVisualRoadmapDiagram(
 
                 // Center Milestone: Learn the Basics
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_LEARN_BASICS,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_LEARN_BASICS.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_LEARN_BASICS.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_LEARN_BASICS) },
+                    node = node("java_learn_basics"),
+                    isSelected = selectedNodeId == node("java_learn_basics").id,
+                    isCompleted = completedTopicIds.contains(node("java_learn_basics").id),
+                    onClick = { onSelectNode(node("java_learn_basics")) },
                     modifier = Modifier
                         .width(155.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_LEARN_BASICS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("java_learn_basics").id] = it }
                 )
 
                 Spacer(modifier = Modifier.width(48.dp))
@@ -817,12 +820,12 @@ fun JavaVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.Start
                 ) {
                     val rightNodes = listOf(
-                        JavaRoadmapStagingData.NODE_STRINGS_METHODS,
-                        JavaRoadmapStagingData.NODE_MATH_OPERATIONS,
-                        JavaRoadmapStagingData.NODE_ARRAYS,
-                        JavaRoadmapStagingData.NODE_CONDITIONALS,
-                        JavaRoadmapStagingData.NODE_LOOPS,
-                        JavaRoadmapStagingData.NODE_BASICS_OF_OOP_START
+                        node("java_strings_methods"),
+                        node("java_math_operations"),
+                        node("java_arrays"),
+                        node("java_conditionals"),
+                        node("java_loops"),
+                        node("java_basics_oop_start")
                     )
                     rightNodes.forEach { node ->
                         JavaRoadmapNodeBox(
@@ -843,13 +846,13 @@ fun JavaVisualRoadmapDiagram(
 
             // --- OBJECT ORIENTED PROGRAMMING MILESTONE ---
             JavaRoadmapNodeBox(
-                node = JavaRoadmapStagingData.NODE_OOP,
-                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_OOP.id,
-                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_OOP.id),
-                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_OOP) },
+                node = node("java_oop"),
+                isSelected = selectedNodeId == node("java_oop").id,
+                isCompleted = completedTopicIds.contains(node("java_oop").id),
+                onClick = { onSelectNode(node("java_oop")) },
                 modifier = Modifier
                     .width(240.dp)
-                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_OOP.id] = it }
+                    .onGloballyPositioned { nodeCoords[node("java_oop").id] = it }
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -882,13 +885,13 @@ fun JavaVisualRoadmapDiagram(
                             modifier = Modifier.fillMaxWidth()
                         )
                         val oopLeft = listOf(
-                            JavaRoadmapStagingData.NODE_CLASSES_OBJECTS,
-                            JavaRoadmapStagingData.NODE_ATTRIBUTES_METHODS,
-                            JavaRoadmapStagingData.NODE_ACCESS_SPECIFIERS,
-                            JavaRoadmapStagingData.NODE_STATIC_KEYWORD,
-                            JavaRoadmapStagingData.NODE_FINAL_KEYWORD,
-                            JavaRoadmapStagingData.NODE_NESTED_CLASSES,
-                            JavaRoadmapStagingData.NODE_PACKAGES
+                            node("java_classes_objects"),
+                            node("java_attributes_methods"),
+                            node("java_access_specifiers"),
+                            node("java_static_keyword"),
+                            node("java_final_keyword"),
+                            node("java_nested_classes"),
+                            node("java_packages")
                         )
                         oopLeft.forEach { n ->
                             JavaRoadmapNodeBox(
@@ -928,9 +931,9 @@ fun JavaVisualRoadmapDiagram(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
-                                JavaRoadmapStagingData.NODE_OBJECT_LIFECYCLE,
-                                JavaRoadmapStagingData.NODE_INHERITANCE,
-                                JavaRoadmapStagingData.NODE_ABSTRACTION
+                                node("java_object_lifecycle"),
+                                node("java_inheritance"),
+                                node("java_abstraction")
                             ).forEach { n ->
                                 JavaRoadmapNodeBox(
                                     node = n,
@@ -946,9 +949,9 @@ fun JavaVisualRoadmapDiagram(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
-                                JavaRoadmapStagingData.NODE_METHOD_CHAINING,
-                                JavaRoadmapStagingData.NODE_ENCAPSULATION,
-                                JavaRoadmapStagingData.NODE_INTERFACES
+                                node("java_method_chaining"),
+                                node("java_encapsulation"),
+                                node("java_interfaces")
                             ).forEach { n ->
                                 JavaRoadmapNodeBox(
                                     node = n,
@@ -964,9 +967,9 @@ fun JavaVisualRoadmapDiagram(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
-                                JavaRoadmapStagingData.NODE_ENUMS,
-                                JavaRoadmapStagingData.NODE_RECORD,
-                                JavaRoadmapStagingData.NODE_METHOD_OVERLOAD_OVERRIDE
+                                node("java_enums"),
+                                node("java_record"),
+                                node("java_method_overload_override")
                             ).forEach { n ->
                                 JavaRoadmapNodeBox(
                                     node = n,
@@ -982,8 +985,8 @@ fun JavaVisualRoadmapDiagram(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(
-                                JavaRoadmapStagingData.NODE_INITIALIZER_BLOCK,
-                                JavaRoadmapStagingData.NODE_STATIC_DYNAMIC_BINDING
+                                node("java_initializer_block"),
+                                node("java_static_dynamic_binding")
                             ).forEach { n ->
                                 JavaRoadmapNodeBox(
                                     node = n,
@@ -998,13 +1001,13 @@ fun JavaVisualRoadmapDiagram(
                             }
                         }
                         JavaRoadmapNodeBox(
-                            node = JavaRoadmapStagingData.NODE_PASS_VALUE_REFERENCE,
-                            isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_PASS_VALUE_REFERENCE.id,
-                            isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_PASS_VALUE_REFERENCE.id),
-                            onClick = { onSelectNode(JavaRoadmapStagingData.NODE_PASS_VALUE_REFERENCE) },
+                            node = node("java_pass_value_reference"),
+                            isSelected = selectedNodeId == node("java_pass_value_reference").id,
+                            isCompleted = completedTopicIds.contains(node("java_pass_value_reference").id),
+                            onClick = { onSelectNode(node("java_pass_value_reference")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_PASS_VALUE_REFERENCE.id] = it },
+                                .onGloballyPositioned { nodeCoords[node("java_pass_value_reference").id] = it },
                             compact = true
                         )
                     }
@@ -1016,13 +1019,13 @@ fun JavaVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        JavaRoadmapStagingData.NODE_EXCEPTION_HANDLING,
-                        JavaRoadmapStagingData.NODE_LAMBDAS,
-                        JavaRoadmapStagingData.NODE_ANNOTATIONS,
-                        JavaRoadmapStagingData.NODE_MODULES,
-                        JavaRoadmapStagingData.NODE_OPTIONALS,
-                        JavaRoadmapStagingData.NODE_GENERICS,
-                        JavaRoadmapStagingData.NODE_REFLECTION
+                        node("java_exception_handling"),
+                        node("java_lambdas"),
+                        node("java_annotations"),
+                        node("java_modules"),
+                        node("java_optionals"),
+                        node("java_generics"),
+                        node("java_reflection")
                     ).forEach { n ->
                         JavaRoadmapNodeBox(
                             node = n,
@@ -1052,10 +1055,10 @@ fun JavaVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        JavaRoadmapStagingData.NODE_CRYPTOGRAPHY,
-                        JavaRoadmapStagingData.NODE_DATE_TIME,
-                        JavaRoadmapStagingData.NODE_NETWORKING,
-                        JavaRoadmapStagingData.NODE_REGEX
+                        node("java_cryptography"),
+                        node("java_date_time"),
+                        node("java_networking"),
+                        node("java_regex")
                     ).forEach { n ->
                         JavaRoadmapNodeBox(
                             node = n,
@@ -1077,13 +1080,13 @@ fun JavaVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     listOf(
-                        JavaRoadmapStagingData.NODE_VOLATILE,
-                        JavaRoadmapStagingData.NODE_JVM_MEMORY,
-                        JavaRoadmapStagingData.NODE_VIRTUAL_THREADS,
-                        JavaRoadmapStagingData.NODE_THREADS,
-                        JavaRoadmapStagingData.NODE_SYNCHRONIZATION,
-                        JavaRoadmapStagingData.NODE_EXECUTORS,
-                        JavaRoadmapStagingData.NODE_THREAD_POOLS
+                        node("java_volatile"),
+                        node("java_jvm_memory"),
+                        node("java_virtual_threads"),
+                        node("java_threads"),
+                        node("java_synchronization"),
+                        node("java_executors"),
+                        node("java_thread_pools")
                     ).forEach { n ->
                         JavaRoadmapNodeBox(
                             node = n,
@@ -1100,13 +1103,13 @@ fun JavaVisualRoadmapDiagram(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     JavaRoadmapNodeBox(
-                        node = JavaRoadmapStagingData.NODE_CONCURRENCY,
-                        isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_CONCURRENCY.id,
-                        isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_CONCURRENCY.id),
-                        onClick = { onSelectNode(JavaRoadmapStagingData.NODE_CONCURRENCY) },
+                        node = node("java_concurrency"),
+                        isSelected = selectedNodeId == node("java_concurrency").id,
+                        isCompleted = completedTopicIds.contains(node("java_concurrency").id),
+                        onClick = { onSelectNode(node("java_concurrency")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_CONCURRENCY.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("java_concurrency").id] = it }
                     )
                 }
 
@@ -1132,37 +1135,37 @@ fun JavaVisualRoadmapDiagram(
                             modifier = Modifier.fillMaxWidth()
                         )
                         JavaRoadmapNodeBox(
-                            node = JavaRoadmapStagingData.NODE_COLLECTIONS_FRAMEWORK,
-                            isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_COLLECTIONS_FRAMEWORK.id,
-                            isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_COLLECTIONS_FRAMEWORK.id),
-                            onClick = { onSelectNode(JavaRoadmapStagingData.NODE_COLLECTIONS_FRAMEWORK) },
+                            node = node("java_collections_framework"),
+                            isSelected = selectedNodeId == node("java_collections_framework").id,
+                            isCompleted = completedTopicIds.contains(node("java_collections_framework").id),
+                            onClick = { onSelectNode(node("java_collections_framework")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_COLLECTIONS_FRAMEWORK.id] = it },
+                                .onGloballyPositioned { nodeCoords[node("java_collections_framework").id] = it },
                             compact = true
                         )
                         JavaRoadmapNodeBox(
-                            node = JavaRoadmapStagingData.NODE_ARRAY_VS_ARRAYLIST,
-                            isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_ARRAY_VS_ARRAYLIST.id,
-                            isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_ARRAY_VS_ARRAYLIST.id),
-                            onClick = { onSelectNode(JavaRoadmapStagingData.NODE_ARRAY_VS_ARRAYLIST) },
+                            node = node("java_array_vs_arraylist"),
+                            isSelected = selectedNodeId == node("java_array_vs_arraylist").id,
+                            isCompleted = completedTopicIds.contains(node("java_array_vs_arraylist").id),
+                            onClick = { onSelectNode(node("java_array_vs_arraylist")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_ARRAY_VS_ARRAYLIST.id] = it },
+                                .onGloballyPositioned { nodeCoords[node("java_array_vs_arraylist").id] = it },
                             compact = true
                         )
                         JavaRoadmapNodeBox(
-                            node = JavaRoadmapStagingData.NODE_LINKED_LIST,
-                            isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_LINKED_LIST.id,
-                            isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_LINKED_LIST.id),
-                            onClick = { onSelectNode(JavaRoadmapStagingData.NODE_LINKED_LIST) },
+                            node = node("java_linked_list"),
+                            isSelected = selectedNodeId == node("java_linked_list").id,
+                            isCompleted = completedTopicIds.contains(node("java_linked_list").id),
+                            onClick = { onSelectNode(node("java_linked_list")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_LINKED_LIST.id] = it },
+                                .onGloballyPositioned { nodeCoords[node("java_linked_list").id] = it },
                             compact = true
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(JavaRoadmapStagingData.NODE_SET, JavaRoadmapStagingData.NODE_MAP).forEach { n ->
+                            listOf(node("java_set"), node("java_map")).forEach { n ->
                                 JavaRoadmapNodeBox(
                                     node = n,
                                     isSelected = selectedNodeId == n.id,
@@ -1176,7 +1179,7 @@ fun JavaVisualRoadmapDiagram(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(JavaRoadmapStagingData.NODE_QUEUE, JavaRoadmapStagingData.NODE_DEQUE).forEach { n ->
+                            listOf(node("java_queue"), node("java_deque")).forEach { n ->
                                 JavaRoadmapNodeBox(
                                     node = n,
                                     isSelected = selectedNodeId == n.id,
@@ -1190,7 +1193,7 @@ fun JavaVisualRoadmapDiagram(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(JavaRoadmapStagingData.NODE_STACK, JavaRoadmapStagingData.NODE_ITERATOR).forEach { n ->
+                            listOf(node("java_stack"), node("java_iterator")).forEach { n ->
                                 JavaRoadmapNodeBox(
                                     node = n,
                                     isSelected = selectedNodeId == n.id,
@@ -1204,13 +1207,13 @@ fun JavaVisualRoadmapDiagram(
                             }
                         }
                         JavaRoadmapNodeBox(
-                            node = JavaRoadmapStagingData.NODE_GENERIC_COLLECTIONS,
-                            isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_GENERIC_COLLECTIONS.id,
-                            isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_GENERIC_COLLECTIONS.id),
-                            onClick = { onSelectNode(JavaRoadmapStagingData.NODE_GENERIC_COLLECTIONS) },
+                            node = node("java_generic_collections"),
+                            isSelected = selectedNodeId == node("java_generic_collections").id,
+                            isCompleted = completedTopicIds.contains(node("java_generic_collections").id),
+                            onClick = { onSelectNode(node("java_generic_collections")) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_GENERIC_COLLECTIONS.id] = it },
+                                .onGloballyPositioned { nodeCoords[node("java_generic_collections").id] = it },
                             compact = true
                         )
                     }
@@ -1222,9 +1225,9 @@ fun JavaVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        JavaRoadmapStagingData.NODE_DEPENDENCY_INJECTION,
-                        JavaRoadmapStagingData.NODE_IO_OPERATIONS,
-                        JavaRoadmapStagingData.NODE_FILE_OPERATIONS
+                        node("java_dependency_injection"),
+                        node("java_io_operations"),
+                        node("java_file_operations")
                     ).forEach { n ->
                         JavaRoadmapNodeBox(
                             node = n,
@@ -1268,10 +1271,10 @@ fun JavaVisualRoadmapDiagram(
                             modifier = Modifier.fillMaxWidth()
                         )
                         listOf(
-                            JavaRoadmapStagingData.NODE_HIGH_ORDER_FUNCTIONS,
-                            JavaRoadmapStagingData.NODE_FUNCTIONAL_INTERFACES,
-                            JavaRoadmapStagingData.NODE_FUNCTIONAL_COMPOSITION,
-                            JavaRoadmapStagingData.NODE_STREAM_API
+                            node("java_high_order_functions"),
+                            node("java_functional_interfaces"),
+                            node("java_functional_composition"),
+                            node("java_stream_api")
                         ).forEach { n ->
                             JavaRoadmapNodeBox(
                                 node = n,
@@ -1294,9 +1297,9 @@ fun JavaVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     listOf(
-                        JavaRoadmapStagingData.NODE_MAVEN,
-                        JavaRoadmapStagingData.NODE_GRADLE,
-                        JavaRoadmapStagingData.NODE_BAZEL
+                        node("java_maven"),
+                        node("java_gradle"),
+                        node("java_bazel")
                     ).forEach { n ->
                         JavaRoadmapNodeBox(
                             node = n,
@@ -1325,18 +1328,18 @@ fun JavaVisualRoadmapDiagram(
                     )
 
                     JavaRoadmapNodeBox(
-                        node = JavaRoadmapStagingData.NODE_SPRING_BOOT,
-                        isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_SPRING_BOOT.id,
-                        isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_SPRING_BOOT.id),
-                        onClick = { onSelectNode(JavaRoadmapStagingData.NODE_SPRING_BOOT) },
+                        node = node("java_spring_boot"),
+                        isSelected = selectedNodeId == node("java_spring_boot").id,
+                        isCompleted = completedTopicIds.contains(node("java_spring_boot").id),
+                        onClick = { onSelectNode(node("java_spring_boot")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_SPRING_BOOT.id] = it },
+                            .onGloballyPositioned { nodeCoords[node("java_spring_boot").id] = it },
                         compact = true
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(JavaRoadmapStagingData.NODE_QUARKUS, JavaRoadmapStagingData.NODE_JAVALIN).forEach { n ->
+                        listOf(node("java_quarkus"), node("java_javalin")).forEach { n ->
                             JavaRoadmapNodeBox(
                                 node = n,
                                 isSelected = selectedNodeId == n.id,
@@ -1351,13 +1354,13 @@ fun JavaVisualRoadmapDiagram(
                     }
 
                     JavaRoadmapNodeBox(
-                        node = JavaRoadmapStagingData.NODE_PLAY_FRAMEWORK,
-                        isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_PLAY_FRAMEWORK.id,
-                        isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_PLAY_FRAMEWORK.id),
-                        onClick = { onSelectNode(JavaRoadmapStagingData.NODE_PLAY_FRAMEWORK) },
+                        node = node("java_play_framework"),
+                        isSelected = selectedNodeId == node("java_play_framework").id,
+                        isCompleted = completedTopicIds.contains(node("java_play_framework").id),
+                        onClick = { onSelectNode(node("java_play_framework")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_PLAY_FRAMEWORK.id] = it },
+                            .onGloballyPositioned { nodeCoords[node("java_play_framework").id] = it },
                         compact = true
                     )
                 }
@@ -1369,11 +1372,11 @@ fun JavaVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     listOf(
-                        JavaRoadmapStagingData.NODE_JDBC,
-                        JavaRoadmapStagingData.NODE_JPA,
-                        JavaRoadmapStagingData.NODE_EBEAN,
-                        JavaRoadmapStagingData.NODE_HIBERNATE,
-                        JavaRoadmapStagingData.NODE_SPRING_DATA_JPA
+                        node("java_jdbc"),
+                        node("java_jpa"),
+                        node("java_ebean"),
+                        node("java_hibernate"),
+                        node("java_spring_data_jpa")
                     ).forEach { n ->
                         JavaRoadmapNodeBox(
                             node = n,
@@ -1400,33 +1403,33 @@ fun JavaVisualRoadmapDiagram(
                 Spacer(modifier = Modifier.width(155.dp)) // Aligns under Functional Programming
 
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_BUILD_TOOLS,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_BUILD_TOOLS.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_BUILD_TOOLS.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_BUILD_TOOLS) },
+                    node = node("java_build_tools"),
+                    isSelected = selectedNodeId == node("java_build_tools").id,
+                    isCompleted = completedTopicIds.contains(node("java_build_tools").id),
+                    onClick = { onSelectNode(node("java_build_tools")) },
                     modifier = Modifier
                         .width(140.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_BUILD_TOOLS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("java_build_tools").id] = it }
                 )
 
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_WEB_FRAMEWORKS,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_WEB_FRAMEWORKS.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_WEB_FRAMEWORKS.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_WEB_FRAMEWORKS) },
+                    node = node("java_web_frameworks"),
+                    isSelected = selectedNodeId == node("java_web_frameworks").id,
+                    isCompleted = completedTopicIds.contains(node("java_web_frameworks").id),
+                    onClick = { onSelectNode(node("java_web_frameworks")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_WEB_FRAMEWORKS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("java_web_frameworks").id] = it }
                 )
 
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_DATABASE_ACCESS,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_DATABASE_ACCESS.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_DATABASE_ACCESS.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_DATABASE_ACCESS) },
+                    node = node("java_database_access"),
+                    isSelected = selectedNodeId == node("java_database_access").id,
+                    isCompleted = completedTopicIds.contains(node("java_database_access").id),
+                    onClick = { onSelectNode(node("java_database_access")) },
                     modifier = Modifier
                         .width(155.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_DATABASE_ACCESS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("java_database_access").id] = it }
                 )
             }
 
@@ -1440,13 +1443,13 @@ fun JavaVisualRoadmapDiagram(
             ) {
                 // Javadoc (on the left)
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_JAVADOC,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_JAVADOC.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_JAVADOC.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_JAVADOC) },
+                    node = node("java_javadoc"),
+                    isSelected = selectedNodeId == node("java_javadoc").id,
+                    isCompleted = completedTopicIds.contains(node("java_javadoc").id),
+                    onClick = { onSelectNode(node("java_javadoc")) },
                     modifier = Modifier
                         .width(85.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_JAVADOC.id] = it },
+                        .onGloballyPositioned { nodeCoords[node("java_javadoc").id] = it },
                     compact = true
                 )
 
@@ -1454,26 +1457,26 @@ fun JavaVisualRoadmapDiagram(
 
                 // Documentation Milestone (Centered directly beneath Web Frameworks!)
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_DOCUMENTATION,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_DOCUMENTATION.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_DOCUMENTATION.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_DOCUMENTATION) },
+                    node = node("java_documentation"),
+                    isSelected = selectedNodeId == node("java_documentation").id,
+                    isCompleted = completedTopicIds.contains(node("java_documentation").id),
+                    onClick = { onSelectNode(node("java_documentation")) },
                     modifier = Modifier
                         .width(150.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_DOCUMENTATION.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("java_documentation").id] = it }
                 )
 
                 Spacer(modifier = Modifier.width(36.dp))
 
                 // Logging Frameworks Milestone (on the right)
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_LOGGING_FRAMEWORKS,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_LOGGING_FRAMEWORKS.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_LOGGING_FRAMEWORKS.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_LOGGING_FRAMEWORKS) },
+                    node = node("java_logging_frameworks"),
+                    isSelected = selectedNodeId == node("java_logging_frameworks").id,
+                    isCompleted = completedTopicIds.contains(node("java_logging_frameworks").id),
+                    onClick = { onSelectNode(node("java_logging_frameworks")) },
                     modifier = Modifier
                         .width(155.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_LOGGING_FRAMEWORKS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("java_logging_frameworks").id] = it }
                 )
             }
 
@@ -1488,7 +1491,7 @@ fun JavaVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(JavaRoadmapStagingData.NODE_LOGBACK, JavaRoadmapStagingData.NODE_LOG4J2).forEach { n ->
+                        listOf(node("java_logback"), node("java_log4j2")).forEach { n ->
                             JavaRoadmapNodeBox(
                                 node = n,
                                 isSelected = selectedNodeId == n.id,
@@ -1502,7 +1505,7 @@ fun JavaVisualRoadmapDiagram(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(JavaRoadmapStagingData.NODE_SLF4J, JavaRoadmapStagingData.NODE_TINYLOG).forEach { n ->
+                        listOf(node("java_slf4j"), node("java_tinylog")).forEach { n ->
                             JavaRoadmapNodeBox(
                                 node = n,
                                 isSelected = selectedNodeId == n.id,
@@ -1546,23 +1549,23 @@ fun JavaVisualRoadmapDiagram(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             JavaRoadmapNodeBox(
-                                node = JavaRoadmapStagingData.NODE_JUNIT,
-                                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_JUNIT.id,
-                                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_JUNIT.id),
-                                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_JUNIT) },
+                                node = node("java_junit"),
+                                isSelected = selectedNodeId == node("java_junit").id,
+                                isCompleted = completedTopicIds.contains(node("java_junit").id),
+                                onClick = { onSelectNode(node("java_junit")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_JUNIT.id] = it },
+                                    .onGloballyPositioned { nodeCoords[node("java_junit").id] = it },
                                 compact = true
                             )
                             JavaRoadmapNodeBox(
-                                node = JavaRoadmapStagingData.NODE_TESTNG,
-                                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_TESTNG.id,
-                                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_TESTNG.id),
-                                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_TESTNG) },
+                                node = node("java_testng"),
+                                isSelected = selectedNodeId == node("java_testng").id,
+                                isCompleted = completedTopicIds.contains(node("java_testng").id),
+                                onClick = { onSelectNode(node("java_testng")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_TESTNG.id] = it },
+                                    .onGloballyPositioned { nodeCoords[node("java_testng").id] = it },
                                 compact = true
                             )
                             Text(
@@ -1579,23 +1582,23 @@ fun JavaVisualRoadmapDiagram(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             JavaRoadmapNodeBox(
-                                node = JavaRoadmapStagingData.NODE_REST_ASSURED,
-                                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_REST_ASSURED.id,
-                                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_REST_ASSURED.id),
-                                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_REST_ASSURED) },
+                                node = node("java_rest_assured"),
+                                isSelected = selectedNodeId == node("java_rest_assured").id,
+                                isCompleted = completedTopicIds.contains(node("java_rest_assured").id),
+                                onClick = { onSelectNode(node("java_rest_assured")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_REST_ASSURED.id] = it },
+                                    .onGloballyPositioned { nodeCoords[node("java_rest_assured").id] = it },
                                 compact = true
                             )
                             JavaRoadmapNodeBox(
-                                node = JavaRoadmapStagingData.NODE_JMETER,
-                                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_JMETER.id,
-                                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_JMETER.id),
-                                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_JMETER) },
+                                node = node("java_jmeter"),
+                                isSelected = selectedNodeId == node("java_jmeter").id,
+                                isCompleted = completedTopicIds.contains(node("java_jmeter").id),
+                                onClick = { onSelectNode(node("java_jmeter")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_JMETER.id] = it },
+                                    .onGloballyPositioned { nodeCoords[node("java_jmeter").id] = it },
                                 compact = true
                             )
                             Text(
@@ -1612,13 +1615,13 @@ fun JavaVisualRoadmapDiagram(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             JavaRoadmapNodeBox(
-                                node = JavaRoadmapStagingData.NODE_BEHAVIOR_TESTING,
-                                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_BEHAVIOR_TESTING.id,
-                                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_BEHAVIOR_TESTING.id),
-                                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_BEHAVIOR_TESTING) },
+                                node = node("java_behavior_testing"),
+                                isSelected = selectedNodeId == node("java_behavior_testing").id,
+                                isCompleted = completedTopicIds.contains(node("java_behavior_testing").id),
+                                onClick = { onSelectNode(node("java_behavior_testing")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_BEHAVIOR_TESTING.id] = it },
+                                    .onGloballyPositioned { nodeCoords[node("java_behavior_testing").id] = it },
                                 compact = true
                             )
                             Text(
@@ -1628,13 +1631,13 @@ fun JavaVisualRoadmapDiagram(
                                 color = EduNovaTextSecondary
                             )
                             JavaRoadmapNodeBox(
-                                node = JavaRoadmapStagingData.NODE_MOCKING_MOCKITO,
-                                isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_MOCKING_MOCKITO.id,
-                                isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_MOCKING_MOCKITO.id),
-                                onClick = { onSelectNode(JavaRoadmapStagingData.NODE_MOCKING_MOCKITO) },
+                                node = node("java_mocking_mockito"),
+                                isSelected = selectedNodeId == node("java_mocking_mockito").id,
+                                isCompleted = completedTopicIds.contains(node("java_mocking_mockito").id),
+                                onClick = { onSelectNode(node("java_mocking_mockito")) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_MOCKING_MOCKITO.id] = it },
+                                    .onGloballyPositioned { nodeCoords[node("java_mocking_mockito").id] = it },
                                 compact = true
                             )
                         }
@@ -1645,13 +1648,13 @@ fun JavaVisualRoadmapDiagram(
 
                 // Major Milestone: Testing (Straight on the Center Spine!)
                 JavaRoadmapNodeBox(
-                    node = JavaRoadmapStagingData.NODE_TESTING,
-                    isSelected = selectedNodeId == JavaRoadmapStagingData.NODE_TESTING.id,
-                    isCompleted = completedTopicIds.contains(JavaRoadmapStagingData.NODE_TESTING.id),
-                    onClick = { onSelectNode(JavaRoadmapStagingData.NODE_TESTING) },
+                    node = node("java_testing"),
+                    isSelected = selectedNodeId == node("java_testing").id,
+                    isCompleted = completedTopicIds.contains(node("java_testing").id),
+                    onClick = { onSelectNode(node("java_testing")) },
                     modifier = Modifier
                         .width(150.dp)
-                        .onGloballyPositioned { nodeCoords[JavaRoadmapStagingData.NODE_TESTING.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("java_testing").id] = it }
                 )
             }
 

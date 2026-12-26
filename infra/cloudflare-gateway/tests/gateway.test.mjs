@@ -660,7 +660,7 @@ test("KV errors (429 / 1-write-per-sec) fail open cleanly without failing respon
   assert.deepEqual(await resp.json(), [{ id: "c-1" }]);
 });
 
-test("6-hr cron pre-warms all 9 public URLs into PUBLIC_CACHE_KV alongside domain sweeps while /internal/v1/* stays 403 externally", async () => {
+test("6-hr cron pre-warms all 15 public URLs into PUBLIC_CACHE_KV alongside domain sweeps while /internal/v1/* stays 403 externally", async () => {
   const kv = createMockKV();
   const calls = [];
 
@@ -685,7 +685,7 @@ test("6-hr cron pre-warms all 9 public URLs into PUBLIC_CACHE_KV alongside domai
   const summary = await gw.runScheduledSweeps({ ...ENV, PUBLIC_CACHE_KV: kv });
   assert.equal(summary.skipped, false);
   assert.equal(summary.results.length, 5);
-  assert.equal(summary.prewarmResults.length, 9);
+  assert.equal(summary.prewarmResults.length, 15);
   assert.ok(summary.prewarmResults.every((r) => r.ok && r.cached));
 
   const expectedPrewarmKeys = [
@@ -698,6 +698,12 @@ test("6-hr cron pre-warms all 9 public URLs into PUBLIC_CACHE_KV alongside domai
     "edge-cache:v1:/api/v1/roadmaps?limit=10",
     "edge-cache:v1:/api/v1/roadmaps?limit=100",
     "edge-cache:v1:/api/v1/roadmaps/categories",
+    "edge-cache:v1:/api/v1/roadmaps/static-catalog",
+    "edge-cache:v1:/api/v1/roadmaps/static/python",
+    "edge-cache:v1:/api/v1/roadmaps/static/java",
+    "edge-cache:v1:/api/v1/roadmaps/static/machine-learning",
+    "edge-cache:v1:/api/v1/roadmaps/static/sql",
+    "edge-cache:v1:/api/v1/roadmaps/static/web-development",
   ];
   for (const key of expectedPrewarmKeys) {
     assert.ok(kv.store.has(key), `Expected pre-warmed KV key: ${key}`);
@@ -730,4 +736,79 @@ test("6-hr cron pre-warms all 9 public URLs into PUBLIC_CACHE_KV alongside domai
   );
   assert.deepEqual(purged, ["edge-cache:v1:/api/v1/courses?featured=true"]);
   assert.equal(kv.store.has("edge-cache:v1:/api/v1/courses?featured=true"), false);
+});
+
+test("static-catalog and static/{slug} edge-cache with s-maxage=600 while personalized/saved/extra-query always BYPASS", async () => {
+  const kv = createMockKV();
+  let upstreamCalls = 0;
+
+  const gw = createGatewayHandler({
+    edgeCache: null,
+    fetchImpl: async (url) => {
+      upstreamCalls += 1;
+      return new Response(JSON.stringify({ url, calls: upstreamCalls }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": url.includes("/personalized") || url.includes("/saved")
+            ? "private, no-store"
+            : CATALOG_CACHE_CONTROL,
+        },
+      });
+    },
+  });
+
+  // 1. static-catalog: MISS -> HIT-FRESH ignoring Authorization
+  const missCat = await gw.fetch(
+    new Request("https://api.edunova.app/api/v1/roadmaps/static-catalog/", {
+      headers: { Authorization: "Bearer user-1" },
+    }),
+    { ...ENV, PUBLIC_CACHE_KV: kv },
+    {}
+  );
+  assert.equal(missCat.status, 200);
+  assert.equal(missCat.headers.get("x-edge-cache"), "MISS");
+  assert.equal(missCat.headers.get("cache-control"), CATALOG_CACHE_CONTROL);
+
+  const hitCat = await gw.fetch(
+    new Request("https://api.edunova.app/api/v1/roadmaps/static-catalog", {
+      headers: { Authorization: "Bearer user-2" },
+    }),
+    { ...ENV, PUBLIC_CACHE_KV: kv },
+    {}
+  );
+  assert.equal(hitCat.status, 200);
+  assert.equal(hitCat.headers.get("x-edge-cache"), "HIT-FRESH");
+
+  // 2. static/{slug}: MISS -> HIT-FRESH
+  const missPy = await gw.fetch(
+    new Request("https://api.edunova.app/api/v1/roadmaps/static/python"),
+    { ...ENV, PUBLIC_CACHE_KV: kv },
+    {}
+  );
+  assert.equal(missPy.headers.get("x-edge-cache"), "MISS");
+
+  const hitPy = await gw.fetch(
+    new Request("https://api.edunova.app/api/v1/roadmaps/static/python"),
+    { ...ENV, PUBLIC_CACHE_KV: kv },
+    {}
+  );
+  assert.equal(hitPy.headers.get("x-edge-cache"), "HIT-FRESH");
+  assert.equal(upstreamCalls, 2);
+
+  // 3. Query params, extra path segments, bare /static, /personalized*, /saved* always BYPASS
+  const bypassUrls = [
+    "https://api.edunova.app/api/v1/roadmaps/static-catalog?foo=bar",
+    "https://api.edunova.app/api/v1/roadmaps/static/python?v=2",
+    "https://api.edunova.app/api/v1/roadmaps/static/python/extra",
+    "https://api.edunova.app/api/v1/roadmaps/static",
+    "https://api.edunova.app/api/v1/roadmaps/personalized",
+    "https://api.edunova.app/api/v1/roadmaps/personalized/mine",
+    "https://api.edunova.app/api/v1/roadmaps/saved",
+  ];
+  for (const bypassUrl of bypassUrls) {
+    const resp = await gw.fetch(new Request(bypassUrl), { ...ENV, PUBLIC_CACHE_KV: kv }, {});
+    assert.equal(resp.headers.get("x-edge-cache"), "BYPASS", `Expected BYPASS for ${bypassUrl}`);
+  }
+  assert.equal(kv.store.size, 2);
 });

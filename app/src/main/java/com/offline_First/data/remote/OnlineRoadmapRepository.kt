@@ -142,6 +142,67 @@ class OnlineRoadmapRepository(
             .getOrElse { emptyList() }
     }
 
+    private fun resolveStaticSlug(slugOrId: String): String? {
+        return when (slugOrId.trim().lowercase()) {
+            "python", "python-developer", "python-programming", "python_programming" -> "python"
+            "java", "java-developer", "java-programming" -> "java"
+            "machine-learning", "machine_learning", "ml", "machine-learning-engineer" -> "machine-learning"
+            "sql", "sql-databases", "sql-roadmap" -> "sql"
+            "web-development", "web-dev", "frontend-development", "frontend" -> "web-development"
+            else -> null
+        }
+    }
+
+    private fun resolveStaticBookmarkId(slugOrId: String): String {
+        return when (resolveStaticSlug(slugOrId)) {
+            "python" -> "python-developer"
+            "java" -> "java-developer"
+            "machine-learning" -> "machine-learning"
+            "sql" -> "sql-databases"
+            "web-development" -> "web-development"
+            else -> slugOrId.trim().lowercase()
+        }
+    }
+
+    override suspend fun getStaticCatalog(): Result<StaticRoadmapCatalog> {
+        if (!isOnline) {
+            return Result.failure(IllegalStateException("Connect to the internet to browse static roadmaps."))
+        }
+        return ChatApiClient.getStaticRoadmapCatalog().map { it.toDomain() }
+    }
+
+    override suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrack> {
+        val canonicalSlug = resolveStaticSlug(slug) ?: slug.trim().lowercase()
+        val bookmarkId = resolveStaticBookmarkId(canonicalSlug)
+        val uId = currentUserId
+
+        if (!isOnline) {
+            val savedTrack = if (cacheDb?.isRoadmapSaved(uId, bookmarkId) == true) {
+                cacheDb.getSavedStaticRoadmapPayload(uId, canonicalSlug)
+            } else {
+                null
+            }
+            return if (savedTrack != null) {
+                Result.success(savedTrack)
+            } else {
+                Result.failure(
+                    IllegalStateException("This roadmap isn't saved for offline viewing. Connect to the internet or bookmark it first.")
+                )
+            }
+        }
+
+        return ChatApiClient.getStaticRoadmap(canonicalSlug)
+            .map { it.toDomain() }
+            .recoverCatching { err ->
+                val savedTrack = if (cacheDb?.isRoadmapSaved(uId, bookmarkId) == true) {
+                    cacheDb.getSavedStaticRoadmapPayload(uId, canonicalSlug)
+                } else {
+                    null
+                }
+                savedTrack ?: throw err
+            }
+    }
+
     override suspend fun getRoadmapDetail(roadmapId: String): Result<RoadmapDetail> {
         val uId = currentUserId
         if (!isOnline) {
@@ -995,6 +1056,12 @@ class OnlineRoadmapRepository(
                     )
                 }
                 cacheDb.upsertSystemRoadmaps(listOf(option), uId)
+            }
+            val staticSlug = resolveStaticSlug(roadmapId)
+            if (staticSlug != null && isOnline) {
+                ChatApiClient.getStaticRoadmap(staticSlug).getOrNull()?.toDomain()?.let { track ->
+                    cacheDb.saveStaticRoadmapPayload(uId, roadmapId, track)
+                }
             }
         }
 

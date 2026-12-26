@@ -234,7 +234,38 @@ fun PythonRoadmapScreen(
             }
         }
     ) { paddingValues ->
-        if (viewMode == PythonViewMode.ROADMAP_VIEW) {
+        if (uiState.isLoading && uiState.modules.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
+        } else if (uiState.errorMessage != null && uiState.modules.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = uiState.errorMessage ?: "Failed to load Python roadmap",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { viewModel.loadContent() }) {
+                        Text("Retry")
+                    }
+                }
+            }
+        } else if (viewMode == PythonViewMode.ROADMAP_VIEW) {
             ConnectedPythonRoadmapMobileView(
                 uiState = uiState,
                 paddingValues = paddingValues,

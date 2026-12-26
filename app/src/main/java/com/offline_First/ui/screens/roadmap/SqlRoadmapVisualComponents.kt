@@ -19,7 +19,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.offline_First.data.staging.SqlRoadmapStagingData
 import com.offline_First.data.staging.VisualRoadmapNode
 
 /**
@@ -29,11 +28,15 @@ import com.offline_First.data.staging.VisualRoadmapNode
  */
 @Composable
 fun SqlVisualRoadmapDiagram(
+    nodes: List<VisualRoadmapNode>,
     selectedNodeId: String?,
     completedTopicIds: Set<String>,
     onSelectNode: (VisualRoadmapNode) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val nodesById = remember(nodes) { nodes.associateBy { it.id } }
+    fun node(id: String): VisualRoadmapNode =
+        nodesById[id] ?: VisualRoadmapNode(id = id, title = id, section = "")
     val canvasWidth = 640.dp
     var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val nodeCoords = remember { mutableStateMapOf<String, LayoutCoordinates>() }
@@ -120,8 +123,8 @@ fun SqlVisualRoadmapDiagram(
             }
 
             // Top root -> Learn the Basics
-            val rootB = getBounds(SqlRoadmapStagingData.NODE_ROOT.id)
-            val basicsB = getBounds(SqlRoadmapStagingData.NODE_BASICS.id)
+            val rootB = getBounds(node("sql_root").id)
+            val basicsB = getBounds(node("sql_basics").id)
             if (rootB != null && basicsB != null) {
                 drawStraightLine(Offset(rootB.center.x, rootB.bottom), Offset(basicsB.center.x, basicsB.top))
             }
@@ -130,9 +133,9 @@ fun SqlVisualRoadmapDiagram(
             basicsB?.let { b ->
                 val rightAnchor = Offset(b.right, b.center.y)
                 listOf(
-                    SqlRoadmapStagingData.NODE_WHAT_ARE_RDBMS.id,
-                    SqlRoadmapStagingData.NODE_RDBMS_BENEFITS.id,
-                    SqlRoadmapStagingData.NODE_SQL_VS_NOSQL.id
+                    node("sql_what_are_rdbms").id,
+                    node("sql_rdbms_benefits").id,
+                    node("sql_vs_nosql").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(rightAnchor, Offset(targetB.left, targetB.center.y), isLeft = false)
@@ -141,7 +144,7 @@ fun SqlVisualRoadmapDiagram(
             }
 
             // Basics -> Basic SQL Syntax
-            val syntaxB = getBounds(SqlRoadmapStagingData.NODE_BASIC_SYNTAX.id)
+            val syntaxB = getBounds(node("sql_basic_syntax").id)
             if (basicsB != null && syntaxB != null) {
                 drawStraightLine(Offset(basicsB.center.x, basicsB.bottom), Offset(syntaxB.center.x, syntaxB.top))
             }
@@ -150,9 +153,9 @@ fun SqlVisualRoadmapDiagram(
             syntaxB?.let { b ->
                 val leftAnchor = Offset(b.left, b.center.y)
                 listOf(
-                    SqlRoadmapStagingData.NODE_KEYWORDS.id,
-                    SqlRoadmapStagingData.NODE_DATA_TYPES.id,
-                    SqlRoadmapStagingData.NODE_OPERATORS.id
+                    node("sql_keywords").id,
+                    node("sql_data_types").id,
+                    node("sql_operators").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(leftAnchor, Offset(targetB.right, targetB.center.y), isLeft = true)
@@ -161,26 +164,26 @@ fun SqlVisualRoadmapDiagram(
             }
 
             // Syntax -> DDL
-            val ddlB = getBounds(SqlRoadmapStagingData.NODE_DDL.id)
+            val ddlB = getBounds(node("sql_ddl").id)
             if (syntaxB != null && ddlB != null) {
                 drawStraightLine(Offset(syntaxB.right, syntaxB.center.y), Offset(ddlB.left, ddlB.center.y))
             }
 
             // DDL -> Right branch (Truncate, Alter, Create, Drop)
             ddlB?.let { b ->
-                getBounds(SqlRoadmapStagingData.NODE_CREATE_TABLE.id)?.let { targetB ->
+                getBounds(node("sql_create_table").id)?.let { targetB ->
                     drawStraightLine(Offset(b.center.x, b.bottom), Offset(targetB.center.x, targetB.top), isDashed = true)
                 }
             }
 
             // Syntax / DDL -> DML
-            val dmlB = getBounds(SqlRoadmapStagingData.NODE_DML.id)
+            val dmlB = getBounds(node("sql_dml").id)
             if (syntaxB != null && dmlB != null) {
                 drawStraightLine(Offset(syntaxB.center.x, syntaxB.bottom), Offset(dmlB.center.x, dmlB.top))
             }
 
             // DML -> Aggregate Queries (Left)
-            val aggB = getBounds(SqlRoadmapStagingData.NODE_AGGREGATES.id)
+            val aggB = getBounds(node("sql_aggregates").id)
             if (dmlB != null && aggB != null) {
                 drawOrthogonalPath(Offset(dmlB.left, dmlB.center.y), Offset(aggB.right, aggB.center.y))
             }
@@ -189,12 +192,12 @@ fun SqlVisualRoadmapDiagram(
             aggB?.let { b ->
                 val leftAnchor = Offset(b.left, b.center.y)
                 listOf(
-                    SqlRoadmapStagingData.NODE_SUM.id,
-                    SqlRoadmapStagingData.NODE_COUNT.id,
-                    SqlRoadmapStagingData.NODE_AVG.id,
-                    SqlRoadmapStagingData.NODE_MIN_MAX.id,
-                    SqlRoadmapStagingData.NODE_GROUP_BY.id,
-                    SqlRoadmapStagingData.NODE_HAVING.id
+                    node("sql_sum").id,
+                    node("sql_count").id,
+                    node("sql_avg").id,
+                    node("sql_min_max").id,
+                    node("sql_group_by").id,
+                    node("sql_having").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(leftAnchor, Offset(targetB.right, targetB.center.y), isLeft = true)
@@ -203,14 +206,14 @@ fun SqlVisualRoadmapDiagram(
             }
 
             // DML -> Data Constraints (Right)
-            val constrB = getBounds(SqlRoadmapStagingData.NODE_CONSTRAINTS.id)
+            val constrB = getBounds(node("sql_constraints").id)
             if (dmlB != null && constrB != null) {
                 drawStraightLine(Offset(dmlB.center.x, dmlB.bottom), Offset(constrB.center.x, constrB.top))
             }
 
             // Constraints -> Subqueries (Left) and JOINs (Right)
-            val subqB = getBounds(SqlRoadmapStagingData.NODE_SUBQUERIES.id)
-            val joinsB = getBounds(SqlRoadmapStagingData.NODE_JOINS.id)
+            val subqB = getBounds(node("sql_subqueries").id)
+            val joinsB = getBounds(node("sql_joins").id)
             if (constrB != null && subqB != null) {
                 drawOrthogonalPath(Offset(constrB.left, constrB.center.y), Offset(subqB.right, subqB.center.y))
             }
@@ -219,8 +222,8 @@ fun SqlVisualRoadmapDiagram(
             }
 
             // Subqueries & JOINs -> Advanced Functions & Views
-            val advFuncB = getBounds(SqlRoadmapStagingData.NODE_ADV_FUNCTIONS.id)
-            val viewsB = getBounds(SqlRoadmapStagingData.NODE_VIEWS.id)
+            val advFuncB = getBounds(node("sql_adv_functions").id)
+            val viewsB = getBounds(node("sql_views").id)
             if (subqB != null && advFuncB != null) {
                 drawStraightLine(Offset(subqB.center.x, subqB.bottom), Offset(advFuncB.center.x, advFuncB.top))
             }
@@ -229,10 +232,10 @@ fun SqlVisualRoadmapDiagram(
             }
 
             // Views -> Indexes & Transactions & Stored Procedures
-            val idxB = getBounds(SqlRoadmapStagingData.NODE_INDEXES.id)
-            val transB = getBounds(SqlRoadmapStagingData.NODE_TRANSACTIONS.id)
-            val secB = getBounds(SqlRoadmapStagingData.NODE_DATA_INTEGRITY_SECURITY.id)
-            val spB = getBounds(SqlRoadmapStagingData.NODE_STORED_PROCS.id)
+            val idxB = getBounds(node("sql_indexes").id)
+            val transB = getBounds(node("sql_transactions").id)
+            val secB = getBounds(node("sql_data_integrity_sec").id)
+            val spB = getBounds(node("sql_stored_procs").id)
             if (viewsB != null && secB != null) {
                 drawStraightLine(Offset(viewsB.center.x, viewsB.bottom), Offset(secB.center.x, secB.top))
             }
@@ -247,13 +250,13 @@ fun SqlVisualRoadmapDiagram(
             }
 
             // Stored Procs -> Performance Optimization
-            val perfB = getBounds(SqlRoadmapStagingData.NODE_PERFORMANCE_OPT.id)
+            val perfB = getBounds(node("sql_performance_opt").id)
             if (spB != null && perfB != null) {
                 drawStraightLine(Offset(spB.center.x, spB.bottom), Offset(perfB.center.x, perfB.top))
             }
 
             // Performance Opt & Sec -> Advanced SQL
-            val advSqlB = getBounds(SqlRoadmapStagingData.NODE_ADVANCED_SQL.id)
+            val advSqlB = getBounds(node("sql_advanced").id)
             if (perfB != null && advSqlB != null) {
                 drawOrthogonalPath(Offset(perfB.right, perfB.bottom), Offset(advSqlB.left, advSqlB.center.y))
             }
@@ -262,10 +265,10 @@ fun SqlVisualRoadmapDiagram(
             advSqlB?.let { b ->
                 val rightAnchor = Offset(b.right, b.center.y)
                 listOf(
-                    SqlRoadmapStagingData.NODE_WINDOW_FUNCTIONS.id,
-                    SqlRoadmapStagingData.NODE_RECURSIVE_QUERIES.id,
-                    SqlRoadmapStagingData.NODE_PIVOT_UNPIVOT.id,
-                    SqlRoadmapStagingData.NODE_CTES.id
+                    node("sql_window_funcs").id,
+                    node("sql_recursive_queries").id,
+                    node("sql_pivot_unpivot").id,
+                    node("sql_ctes").id
                 ).forEach { id ->
                     getBounds(id)?.let { targetB ->
                         drawFanningDottedCurve(rightAnchor, Offset(targetB.left, targetB.center.y), isLeft = false)
@@ -286,7 +289,7 @@ fun SqlVisualRoadmapDiagram(
                 color = EduNovaMilestoneBoxBg,
                 modifier = Modifier
                     .padding(top = 16.dp)
-                    .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_ROOT.id] = it }
+                    .onGloballyPositioned { nodeCoords[node("sql_root").id] = it }
             ) {
                 Text(
                     text = "SQL",
@@ -308,13 +311,13 @@ fun SqlVisualRoadmapDiagram(
                 Spacer(modifier = Modifier.width(160.dp))
 
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_BASICS,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_BASICS.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_BASICS.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_BASICS) },
+                    node = node("sql_basics"),
+                    isSelected = selectedNodeId == node("sql_basics").id,
+                    isCompleted = completedTopicIds.contains(node("sql_basics").id),
+                    onClick = { onSelectNode(node("sql_basics")) },
                     modifier = Modifier
                         .width(170.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_BASICS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_basics").id] = it }
                 )
 
                 // Right Wing: Relational DB Concepts
@@ -323,9 +326,9 @@ fun SqlVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
-                        SqlRoadmapStagingData.NODE_WHAT_ARE_RDBMS,
-                        SqlRoadmapStagingData.NODE_RDBMS_BENEFITS,
-                        SqlRoadmapStagingData.NODE_SQL_VS_NOSQL
+                        node("sql_what_are_rdbms"),
+                        node("sql_rdbms_benefits"),
+                        node("sql_vs_nosql")
                     ).forEach { node ->
                         EduNovaRoadmapNodeBox(
                             node = node,
@@ -355,9 +358,9 @@ fun SqlVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
-                        SqlRoadmapStagingData.NODE_KEYWORDS,
-                        SqlRoadmapStagingData.NODE_DATA_TYPES,
-                        SqlRoadmapStagingData.NODE_OPERATORS
+                        node("sql_keywords"),
+                        node("sql_data_types"),
+                        node("sql_operators")
                     ).forEach { node ->
                         EduNovaRoadmapNodeBox(
                             node = node,
@@ -374,24 +377,24 @@ fun SqlVisualRoadmapDiagram(
 
                 // Center: Basic SQL Syntax
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_BASIC_SYNTAX,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_BASIC_SYNTAX.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_BASIC_SYNTAX.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_BASIC_SYNTAX) },
+                    node = node("sql_basic_syntax"),
+                    isSelected = selectedNodeId == node("sql_basic_syntax").id,
+                    isCompleted = completedTopicIds.contains(node("sql_basic_syntax").id),
+                    onClick = { onSelectNode(node("sql_basic_syntax")) },
                     modifier = Modifier
                         .width(170.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_BASIC_SYNTAX.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_basic_syntax").id] = it }
                 )
 
                 // Right: DDL
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_DDL,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_DDL.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_DDL.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_DDL) },
+                    node = node("sql_ddl"),
+                    isSelected = selectedNodeId == node("sql_ddl").id,
+                    isCompleted = completedTopicIds.contains(node("sql_ddl").id),
+                    onClick = { onSelectNode(node("sql_ddl")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_DDL.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_ddl").id] = it }
                 )
             }
 
@@ -410,7 +413,7 @@ fun SqlVisualRoadmapDiagram(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf(SqlRoadmapStagingData.NODE_SELECT, SqlRoadmapStagingData.NODE_INSERT).forEach { node ->
+                        listOf(node("sql_select"), node("sql_insert")).forEach { node ->
                             EduNovaRoadmapNodeBox(
                                 node = node,
                                 isSelected = selectedNodeId == node.id,
@@ -425,7 +428,7 @@ fun SqlVisualRoadmapDiagram(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf(SqlRoadmapStagingData.NODE_UPDATE, SqlRoadmapStagingData.NODE_DELETE).forEach { node ->
+                        listOf(node("sql_update"), node("sql_delete")).forEach { node ->
                             EduNovaRoadmapNodeBox(
                                 node = node,
                                 isSelected = selectedNodeId == node.id,
@@ -440,13 +443,13 @@ fun SqlVisualRoadmapDiagram(
 
                 // DML (Center)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_DML,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_DML.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_DML.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_DML) },
+                    node = node("sql_dml"),
+                    isSelected = selectedNodeId == node("sql_dml").id,
+                    isCompleted = completedTopicIds.contains(node("sql_dml").id),
+                    onClick = { onSelectNode(node("sql_dml")) },
                     modifier = Modifier
                         .width(170.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_DML.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_dml").id] = it }
                 )
 
                 // DDL Subtopics (Right)
@@ -455,10 +458,10 @@ fun SqlVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
-                        SqlRoadmapStagingData.NODE_CREATE_TABLE,
-                        SqlRoadmapStagingData.NODE_ALTER_TABLE,
-                        SqlRoadmapStagingData.NODE_DROP_TABLE,
-                        SqlRoadmapStagingData.NODE_TRUNCATE_TABLE
+                        node("sql_create_table"),
+                        node("sql_alter_table"),
+                        node("sql_drop_table"),
+                        node("sql_truncate_table")
                     ).forEach { node ->
                         EduNovaRoadmapNodeBox(
                             node = node,
@@ -486,13 +489,13 @@ fun SqlVisualRoadmapDiagram(
             ) {
                 // Aggregate Queries (Left)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_AGGREGATES,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_AGGREGATES.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_AGGREGATES.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_AGGREGATES) },
+                    node = node("sql_aggregates"),
+                    isSelected = selectedNodeId == node("sql_aggregates").id,
+                    isCompleted = completedTopicIds.contains(node("sql_aggregates").id),
+                    onClick = { onSelectNode(node("sql_aggregates")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_AGGREGATES.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_aggregates").id] = it }
                 )
 
                 // Center Spacer
@@ -500,13 +503,13 @@ fun SqlVisualRoadmapDiagram(
 
                 // Data Constraints (Right)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_CONSTRAINTS,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_CONSTRAINTS.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_CONSTRAINTS.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_CONSTRAINTS) },
+                    node = node("sql_constraints"),
+                    isSelected = selectedNodeId == node("sql_constraints").id,
+                    isCompleted = completedTopicIds.contains(node("sql_constraints").id),
+                    onClick = { onSelectNode(node("sql_constraints")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_CONSTRAINTS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_constraints").id] = it }
                 )
             }
 
@@ -525,7 +528,7 @@ fun SqlVisualRoadmapDiagram(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf(SqlRoadmapStagingData.NODE_SUM, SqlRoadmapStagingData.NODE_COUNT).forEach { node ->
+                        listOf(node("sql_sum"), node("sql_count")).forEach { node ->
                             EduNovaRoadmapNodeBox(
                                 node = node,
                                 isSelected = selectedNodeId == node.id,
@@ -540,7 +543,7 @@ fun SqlVisualRoadmapDiagram(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf(SqlRoadmapStagingData.NODE_AVG, SqlRoadmapStagingData.NODE_MIN_MAX).forEach { node ->
+                        listOf(node("sql_avg"), node("sql_min_max")).forEach { node ->
                             EduNovaRoadmapNodeBox(
                                 node = node,
                                 isSelected = selectedNodeId == node.id,
@@ -555,7 +558,7 @@ fun SqlVisualRoadmapDiagram(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf(SqlRoadmapStagingData.NODE_GROUP_BY, SqlRoadmapStagingData.NODE_HAVING).forEach { node ->
+                        listOf(node("sql_group_by"), node("sql_having")).forEach { node ->
                             EduNovaRoadmapNodeBox(
                                 node = node,
                                 isSelected = selectedNodeId == node.id,
@@ -570,13 +573,13 @@ fun SqlVisualRoadmapDiagram(
 
                 // Subqueries (Center) & JOINs (Right)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_SUBQUERIES,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_SUBQUERIES.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_SUBQUERIES.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_SUBQUERIES) },
+                    node = node("sql_subqueries"),
+                    isSelected = selectedNodeId == node("sql_subqueries").id,
+                    isCompleted = completedTopicIds.contains(node("sql_subqueries").id),
+                    onClick = { onSelectNode(node("sql_subqueries")) },
                     modifier = Modifier
                         .width(170.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_SUBQUERIES.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_subqueries").id] = it }
                 )
 
                 // Constraints list (Right)
@@ -585,11 +588,11 @@ fun SqlVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
-                        SqlRoadmapStagingData.NODE_PRIMARY_KEY,
-                        SqlRoadmapStagingData.NODE_FOREIGN_KEY,
-                        SqlRoadmapStagingData.NODE_UNIQUE,
-                        SqlRoadmapStagingData.NODE_NOT_NULL,
-                        SqlRoadmapStagingData.NODE_CHECK
+                        node("sql_primary_key"),
+                        node("sql_foreign_key"),
+                        node("sql_unique"),
+                        node("sql_not_null"),
+                        node("sql_check")
                     ).forEach { node ->
                         EduNovaRoadmapNodeBox(
                             node = node,
@@ -621,19 +624,19 @@ fun SqlVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = SqlRoadmapStagingData.NODE_ADV_FUNCTIONS,
-                        isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_ADV_FUNCTIONS.id,
-                        isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_ADV_FUNCTIONS.id),
-                        onClick = { onSelectNode(SqlRoadmapStagingData.NODE_ADV_FUNCTIONS) },
+                        node = node("sql_adv_functions"),
+                        isSelected = selectedNodeId == node("sql_adv_functions").id,
+                        isCompleted = completedTopicIds.contains(node("sql_adv_functions").id),
+                        onClick = { onSelectNode(node("sql_adv_functions")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_ADV_FUNCTIONS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("sql_adv_functions").id] = it }
                     )
                     listOf(
-                        SqlRoadmapStagingData.NODE_STRING_FUNCS,
-                        SqlRoadmapStagingData.NODE_DATETIME_FUNCS,
-                        SqlRoadmapStagingData.NODE_NUMERIC_FUNCS,
-                        SqlRoadmapStagingData.NODE_COALESCE
+                        node("sql_string_funcs"),
+                        node("sql_datetime_funcs"),
+                        node("sql_numeric_funcs"),
+                        node("sql_coalesce")
                     ).forEach { node ->
                         EduNovaRoadmapNodeBox(
                             node = node,
@@ -655,13 +658,13 @@ fun SqlVisualRoadmapDiagram(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = SqlRoadmapStagingData.NODE_VIEWS,
-                        isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_VIEWS.id,
-                        isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_VIEWS.id),
-                        onClick = { onSelectNode(SqlRoadmapStagingData.NODE_VIEWS) },
+                        node = node("sql_views"),
+                        isSelected = selectedNodeId == node("sql_views").id,
+                        isCompleted = completedTopicIds.contains(node("sql_views").id),
+                        onClick = { onSelectNode(node("sql_views")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_VIEWS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("sql_views").id] = it }
                     )
                 }
 
@@ -671,20 +674,20 @@ fun SqlVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     EduNovaRoadmapNodeBox(
-                        node = SqlRoadmapStagingData.NODE_JOINS,
-                        isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_JOINS.id,
-                        isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_JOINS.id),
-                        onClick = { onSelectNode(SqlRoadmapStagingData.NODE_JOINS) },
+                        node = node("sql_joins"),
+                        isSelected = selectedNodeId == node("sql_joins").id,
+                        isCompleted = completedTopicIds.contains(node("sql_joins").id),
+                        onClick = { onSelectNode(node("sql_joins")) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_JOINS.id] = it }
+                            .onGloballyPositioned { nodeCoords[node("sql_joins").id] = it }
                     )
                     listOf(
-                        SqlRoadmapStagingData.NODE_INNER_JOIN,
-                        SqlRoadmapStagingData.NODE_LEFT_JOIN,
-                        SqlRoadmapStagingData.NODE_RIGHT_JOIN,
-                        SqlRoadmapStagingData.NODE_FULL_OUTER_JOIN,
-                        SqlRoadmapStagingData.NODE_SELF_JOIN
+                        node("sql_inner_join"),
+                        node("sql_left_join"),
+                        node("sql_right_join"),
+                        node("sql_full_outer_join"),
+                        node("sql_self_join")
                     ).forEach { node ->
                         EduNovaRoadmapNodeBox(
                             node = node,
@@ -712,35 +715,35 @@ fun SqlVisualRoadmapDiagram(
             ) {
                 // Stored Procedures (Left)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_STORED_PROCS,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_STORED_PROCS.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_STORED_PROCS.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_STORED_PROCS) },
+                    node = node("sql_stored_procs"),
+                    isSelected = selectedNodeId == node("sql_stored_procs").id,
+                    isCompleted = completedTopicIds.contains(node("sql_stored_procs").id),
+                    onClick = { onSelectNode(node("sql_stored_procs")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_STORED_PROCS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_stored_procs").id] = it }
                 )
 
                 // Data Integrity & Security (Center)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_DATA_INTEGRITY_SECURITY,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_DATA_INTEGRITY_SECURITY.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_DATA_INTEGRITY_SECURITY.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_DATA_INTEGRITY_SECURITY) },
+                    node = node("sql_data_integrity_sec"),
+                    isSelected = selectedNodeId == node("sql_data_integrity_sec").id,
+                    isCompleted = completedTopicIds.contains(node("sql_data_integrity_sec").id),
+                    onClick = { onSelectNode(node("sql_data_integrity_sec")) },
                     modifier = Modifier
                         .width(170.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_DATA_INTEGRITY_SECURITY.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_data_integrity_sec").id] = it }
                 )
 
                 // Transactions (Right)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_TRANSACTIONS,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_TRANSACTIONS.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_TRANSACTIONS.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_TRANSACTIONS) },
+                    node = node("sql_transactions"),
+                    isSelected = selectedNodeId == node("sql_transactions").id,
+                    isCompleted = completedTopicIds.contains(node("sql_transactions").id),
+                    onClick = { onSelectNode(node("sql_transactions")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_TRANSACTIONS.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_transactions").id] = it }
                 )
             }
 
@@ -750,13 +753,13 @@ fun SqlVisualRoadmapDiagram(
                 horizontalArrangement = Arrangement.End
             ) {
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_INDEXES,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_INDEXES.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_INDEXES.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_INDEXES) },
+                    node = node("sql_indexes"),
+                    isSelected = selectedNodeId == node("sql_indexes").id,
+                    isCompleted = completedTopicIds.contains(node("sql_indexes").id),
+                    onClick = { onSelectNode(node("sql_indexes")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_INDEXES.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_indexes").id] = it }
                 )
             }
 
@@ -772,24 +775,24 @@ fun SqlVisualRoadmapDiagram(
             ) {
                 // Performance Optimization (Left)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_PERFORMANCE_OPT,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_PERFORMANCE_OPT.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_PERFORMANCE_OPT.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_PERFORMANCE_OPT) },
+                    node = node("sql_performance_opt"),
+                    isSelected = selectedNodeId == node("sql_performance_opt").id,
+                    isCompleted = completedTopicIds.contains(node("sql_performance_opt").id),
+                    onClick = { onSelectNode(node("sql_performance_opt")) },
                     modifier = Modifier
                         .width(160.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_PERFORMANCE_OPT.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_performance_opt").id] = it }
                 )
 
                 // Advanced SQL (Center)
                 EduNovaRoadmapNodeBox(
-                    node = SqlRoadmapStagingData.NODE_ADVANCED_SQL,
-                    isSelected = selectedNodeId == SqlRoadmapStagingData.NODE_ADVANCED_SQL.id,
-                    isCompleted = completedTopicIds.contains(SqlRoadmapStagingData.NODE_ADVANCED_SQL.id),
-                    onClick = { onSelectNode(SqlRoadmapStagingData.NODE_ADVANCED_SQL) },
+                    node = node("sql_advanced"),
+                    isSelected = selectedNodeId == node("sql_advanced").id,
+                    isCompleted = completedTopicIds.contains(node("sql_advanced").id),
+                    onClick = { onSelectNode(node("sql_advanced")) },
                     modifier = Modifier
                         .width(170.dp)
-                        .onGloballyPositioned { nodeCoords[SqlRoadmapStagingData.NODE_ADVANCED_SQL.id] = it }
+                        .onGloballyPositioned { nodeCoords[node("sql_advanced").id] = it }
                 )
 
                 // Window Functions & CTEs (Right)
@@ -798,10 +801,10 @@ fun SqlVisualRoadmapDiagram(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(
-                        SqlRoadmapStagingData.NODE_WINDOW_FUNCTIONS,
-                        SqlRoadmapStagingData.NODE_RECURSIVE_QUERIES,
-                        SqlRoadmapStagingData.NODE_PIVOT_UNPIVOT,
-                        SqlRoadmapStagingData.NODE_CTES
+                        node("sql_window_funcs"),
+                        node("sql_recursive_queries"),
+                        node("sql_pivot_unpivot"),
+                        node("sql_ctes")
                     ).forEach { node ->
                         EduNovaRoadmapNodeBox(
                             node = node,

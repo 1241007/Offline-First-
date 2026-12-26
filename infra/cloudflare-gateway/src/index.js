@@ -52,6 +52,12 @@ const PREWARM_TARGETS = [
   { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps?limit=10" },
   { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps?limit=100" },
   { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps/categories" },
+  { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps/static-catalog" },
+  { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps/static/python" },
+  { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps/static/java" },
+  { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps/static/machine-learning" },
+  { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps/static/sql" },
+  { originEnvKey: "ROADMAP_ORIGIN", pathAndQuery: "/api/v1/roadmaps/static/web-development" },
 ];
 
 const KV_TTL_SECONDS = 86400;
@@ -170,6 +176,14 @@ export function resolveCacheTarget(method, rawPathname, searchParams) {
     allowedQueryParams = ROADMAPS_ALLOWED_QUERY;
   } else if (canonicalPath === "/api/v1/roadmaps/categories") {
     allowedQueryParams = EMPTY_ALLOWED_QUERY;
+  } else if (canonicalPath === "/api/v1/roadmaps/static-catalog") {
+    allowedQueryParams = EMPTY_ALLOWED_QUERY;
+  } else if (canonicalPath.startsWith("/api/v1/roadmaps/static/")) {
+    const slug = canonicalPath.slice("/api/v1/roadmaps/static/".length);
+    if (!slug || slug.includes("/")) {
+      return null;
+    }
+    allowedQueryParams = EMPTY_ALLOWED_QUERY;
   } else if (canonicalPath.startsWith("/api/v1/courses/")) {
     const rest = canonicalPath.slice("/api/v1/courses/".length);
     if (!rest || rest.includes("/") || rest.toLowerCase() === "saved") {
@@ -179,7 +193,13 @@ export function resolveCacheTarget(method, rawPathname, searchParams) {
   } else if (canonicalPath.startsWith("/api/v1/roadmaps/")) {
     const rest = canonicalPath.slice("/api/v1/roadmaps/".length);
     const lowerRest = rest.toLowerCase();
-    if (!rest || rest.includes("/") || lowerRest === "saved" || lowerRest === "personalized") {
+    if (
+      !rest ||
+      rest.includes("/") ||
+      lowerRest === "saved" ||
+      lowerRest === "personalized" ||
+      lowerRest === "static"
+    ) {
       return null;
     }
     allowedQueryParams = EMPTY_ALLOWED_QUERY;

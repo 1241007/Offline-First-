@@ -10,6 +10,7 @@ import com.offline_First.domain.model.LessonItem
 import com.offline_First.domain.model.PersonalizedRoadmapDetail
 import com.offline_First.domain.model.RoadmapAccentTheme
 import com.offline_First.domain.model.RoadmapOption
+import com.offline_First.domain.model.StaticRoadmapTrack
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -290,6 +291,28 @@ class InMemoryChatCacheDatabase : ChatCacheDatabase(android.content.ContextWrapp
 
     val savedRoadmaps = mutableMapOf<Pair<String, String>, LocalSavedRoadmap>()
     val systemRoadmaps = mutableMapOf<String, RoadmapOption>()
+    val savedStaticPayloads = mutableMapOf<Pair<String, String>, StaticRoadmapTrack>()
+
+    override fun saveStaticRoadmapPayload(
+        userId: String,
+        roadmapId: String,
+        track: StaticRoadmapTrack
+    ): Boolean {
+        savedStaticPayloads[userId to roadmapId] = track
+        return true
+    }
+
+    override fun getSavedStaticRoadmapPayload(userId: String, slugOrId: String): StaticRoadmapTrack? {
+        return savedStaticPayloads[userId to slugOrId]
+            ?: savedStaticPayloads.entries.firstOrNull { (key, track) ->
+                (key.first == userId || userId == "default_user" || key.first == "default_user") &&
+                    (key.second == slugOrId || track.slug == slugOrId)
+            }?.value
+    }
+
+    override fun deleteSavedStaticRoadmapPayload(userId: String, roadmapId: String): Boolean {
+        return savedStaticPayloads.remove(userId to roadmapId) != null
+    }
 
     override fun saveRoadmap(
         userId: String,
@@ -312,6 +335,7 @@ class InMemoryChatCacheDatabase : ChatCacheDatabase(android.content.ContextWrapp
     }
 
     override fun unsaveRoadmap(userId: String, roadmapId: String): Boolean {
+        deleteSavedStaticRoadmapPayload(userId, roadmapId)
         return savedRoadmaps.remove(userId to roadmapId) != null
     }
 
@@ -390,9 +414,32 @@ class InMemoryChatCacheDatabase : ChatCacheDatabase(android.content.ContextWrapp
     }
 
     val personalizedRoadmaps = mutableMapOf<Pair<String, String>, PersonalizedRoadmapDetail>()
+    val completedMilestonesStore = mutableMapOf<Pair<String, String>, MutableSet<String>>()
 
     override fun getPersonalizedRoadmapById(roadmapId: String, userId: String): PersonalizedRoadmapDetail? {
         return personalizedRoadmaps[userId to roadmapId]
+    }
+
+    override fun getPersonalizedRoadmaps(userId: String): List<PersonalizedRoadmapDetail> {
+        return personalizedRoadmaps.entries
+            .filter { (k, _) -> k.first == userId || k.first == "default_user" }
+            .map { it.value }
+    }
+
+    override fun saveMilestoneProgress(
+        roadmapId: String,
+        userId: String,
+        milestoneKey: String,
+        isCompleted: Boolean,
+        syncStatus: String
+    ) {
+        val key = userId to roadmapId
+        val set = completedMilestonesStore.getOrPut(key) { mutableSetOf() }
+        if (isCompleted) set.add(milestoneKey) else set.remove(milestoneKey)
+    }
+
+    override fun getCompletedMilestones(roadmapId: String, userId: String): Set<String> {
+        return completedMilestonesStore[userId to roadmapId]?.toSet() ?: emptySet()
     }
 }
 
@@ -677,8 +724,8 @@ class CourseCachePersistenceTest {
 
     @Test
     fun testDatabaseUpgradeLogicPreservesExistingData() {
-        // 1. Verify database version constant has been upgraded to 7
-        assertEquals("ChatCacheDatabase version must be upgraded to 7", 7, ChatCacheDatabase.DATABASE_VERSION)
+        // 1. Verify database version constant has been upgraded to 8
+        assertEquals("ChatCacheDatabase version must be upgraded to 8", 8, ChatCacheDatabase.DATABASE_VERSION)
         assertEquals("edunova_chat_cache.db", ChatCacheDatabase.DATABASE_NAME)
 
         // 2. Simulate upgrade migration:

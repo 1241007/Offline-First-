@@ -11,6 +11,7 @@ import com.offline_First.domain.model.ChatSession
 import com.offline_First.domain.model.UserMemoryItem
 import com.offline_First.domain.model.RoadmapOption
 import com.offline_First.domain.model.RoadmapAccentTheme
+import com.offline_First.domain.model.StaticRoadmapTrack
 import com.offline_First.domain.model.PersonalizedRoadmapDetail
 import com.offline_First.domain.model.PersonalizedPhase
 import com.offline_First.domain.model.PersonalizedTask
@@ -46,7 +47,7 @@ import kotlinx.serialization.decodeFromString
 
 private const val TAG = "ChatCacheDatabase"
 private const val DB_NAME = "edunova_chat_cache.db"
-private const val DB_VERSION = 7
+private const val DB_VERSION = 8
 
 private const val PERSONALIZED_ROADMAP_SELECT_COLUMNS = """
     id, title, goal, category, level, duration, stages, icon, accent_theme,
@@ -334,6 +335,18 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                 PRIMARY KEY (user_id, roadmap_id)
             )
         """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS local_saved_static_roadmaps (
+                user_id TEXT NOT NULL,
+                roadmap_id TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                saved_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, roadmap_id)
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_saved_static_roadmaps_slug ON local_saved_static_roadmaps(user_id, slug)")
 
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_conv_user ON local_conversations(user_id, is_archived, updated_at DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_conv_id ON local_messages(user_id, conversation_id, created_at ASC)")
@@ -625,6 +638,19 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                 Log.e("ChatCacheDatabase", "Failed to migrate personalized roadmaps to v7: ${e.message}", e)
                 throw e
             }
+        }
+        if (oldVersion < 8) {
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS local_saved_static_roadmaps (
+                    user_id TEXT NOT NULL,
+                    roadmap_id TEXT NOT NULL,
+                    slug TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    saved_at INTEGER NOT NULL,
+                    PRIMARY KEY (user_id, roadmap_id)
+                )
+            """.trimIndent())
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_saved_static_roadmaps_slug ON local_saved_static_roadmaps(user_id, slug)")
         }
     }
 
@@ -1251,7 +1277,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         upsertPersonalizedRoadmaps(listOf(roadmap), userId, syncStatus = syncStatus)
     }
 
-    fun getPersonalizedRoadmaps(userId: String): List<PersonalizedRoadmapDetail> {
+    open fun getPersonalizedRoadmaps(userId: String): List<PersonalizedRoadmapDetail> {
         val result = mutableListOf<PersonalizedRoadmapDetail>()
         val cursor = readableDatabase.rawQuery(
             """
@@ -1562,7 +1588,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
 
     // --- Milestone Progress & Sync Queue ---
 
-    fun saveMilestoneProgress(
+    open fun saveMilestoneProgress(
         roadmapId: String,
         userId: String,
         milestoneKey: String,
@@ -1581,7 +1607,7 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         writableDatabase.insertWithOnConflict("local_milestone_progress", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun getCompletedMilestones(roadmapId: String, userId: String): Set<String> {
+    open fun getCompletedMilestones(roadmapId: String, userId: String): Set<String> {
         val result = mutableSetOf<String>()
         val cursor = readableDatabase.rawQuery(
             "SELECT milestone_key FROM local_milestone_progress WHERE roadmap_id = ? AND (user_id = ? OR user_id = 'default_user') AND is_completed = 1",
@@ -2205,7 +2231,65 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
                 "user_id = ? AND roadmap_id = ?",
                 arrayOf(userId, roadmapId)
             )
+            deleteSavedStaticRoadmapPayload(userId, roadmapId)
             rows > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    open fun saveStaticRoadmapPayload(
+        userId: String,
+        roadmapId: String,
+        track: StaticRoadmapTrack
+    ): Boolean {
+        return try {
+            val values = ContentValues().apply {
+                put("user_id", userId)
+                put("roadmap_id", roadmapId)
+                put("slug", track.slug)
+                put("payload_json", json.encodeToString(track))
+                put("saved_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict(
+                "local_saved_static_roadmaps",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE
+            ) != -1L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    open fun getSavedStaticRoadmapPayload(
+        userId: String,
+        slugOrId: String
+    ): StaticRoadmapTrack? {
+        return try {
+            val cursor = readableDatabase.rawQuery(
+                "SELECT payload_json FROM local_saved_static_roadmaps WHERE (user_id = ? OR ? = 'default_user' OR user_id = 'default_user') AND (slug = ? OR roadmap_id = ?) LIMIT 1",
+                arrayOf(userId, userId, slugOrId, slugOrId)
+            )
+            cursor.use {
+                if (it.moveToFirst()) {
+                    json.decodeFromString<StaticRoadmapTrack>(it.getString(0))
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    open fun deleteSavedStaticRoadmapPayload(userId: String, roadmapId: String): Boolean {
+        return try {
+            writableDatabase.delete(
+                "local_saved_static_roadmaps",
+                "(user_id = ? OR ? = 'default_user' OR user_id = 'default_user') AND roadmap_id = ?",
+                arrayOf(userId, userId, roadmapId)
+            ) > 0
         } catch (_: Exception) {
             false
         }
@@ -2257,7 +2341,11 @@ open class ChatCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NA
         } else {
             "(user_id = ? OR ? = 'default_user' OR user_id = 'default_user') AND roadmap_id = ?"
         }
-        return writableDatabase.delete("local_saved_roadmaps", whereClause, arrayOf(userId, userId, roadmapId)) > 0
+        val deleted = writableDatabase.delete("local_saved_roadmaps", whereClause, arrayOf(userId, userId, roadmapId)) > 0
+        if (deleted) {
+            deleteSavedStaticRoadmapPayload(userId, roadmapId)
+        }
+        return deleted
     }
 
     open fun getPendingUnsavedRoadmaps(userId: String): List<LocalSavedRoadmap> {
