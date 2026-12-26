@@ -21,6 +21,28 @@ data class RoadmapOption(
     val isPersonalized: Boolean = false
 )
 
+data class RoadmapStageItem(
+    val id: String,
+    val title: String,
+    val description: String? = null,
+    val courseId: String? = null,
+    val skills: List<String> = emptyList(),
+    val duration: String? = null
+)
+
+data class RoadmapDetail(
+    val id: String,
+    val title: String,
+    val category: String,
+    val description: String,
+    val level: String,
+    val duration: String,
+    val stages: Int,
+    val icon: String,
+    val accentTheme: RoadmapAccentTheme = RoadmapAccentTheme.PRIMARY,
+    val items: List<RoadmapStageItem> = emptyList()
+)
+
 enum class AssessmentSpeaker {
     MENTOR,
     LEARNER

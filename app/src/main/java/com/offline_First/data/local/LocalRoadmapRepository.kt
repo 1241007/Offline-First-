@@ -5,6 +5,7 @@ import com.offline_First.domain.model.AssessmentSessionState
 import com.offline_First.domain.model.GeneratedRoadmapPreview
 import com.offline_First.domain.model.PersonalizedRoadmapDetail
 import com.offline_First.domain.model.RoadmapAccentTheme
+import com.offline_First.domain.model.RoadmapDetail
 import com.offline_First.domain.model.RoadmapOption
 import com.offline_First.domain.model.TopicLearningContent
 import com.offline_First.domain.model.TopicReviewResult
@@ -172,6 +173,25 @@ class LocalRoadmapRepository(
 
     override suspend fun getCategories(): List<String> {
         return categories
+    }
+
+    override suspend fun getRoadmapDetail(roadmapId: String): Result<RoadmapDetail> {
+        val match = roadmaps.find { it.id == roadmapId }
+            ?: return Result.failure(NoSuchElementException("Roadmap not found locally"))
+        return Result.success(
+            RoadmapDetail(
+                id = match.id,
+                title = match.title,
+                category = match.category,
+                description = match.description,
+                level = match.level,
+                duration = match.duration,
+                stages = match.stages,
+                icon = match.icon,
+                accentTheme = match.accentTheme,
+                items = emptyList()
+            )
+        )
     }
 
     override suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>> =

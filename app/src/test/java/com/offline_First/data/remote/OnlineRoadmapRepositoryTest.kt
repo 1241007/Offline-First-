@@ -755,5 +755,100 @@ class OnlineRoadmapRepositoryTest {
         val categories = repoWithDb.getCategories()
         assertEquals(listOf("Systems", "AI"), categories)
     }
+
+    @Test
+    fun getRoadmapDetail_fetchesFromServerAndMapsItems() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""
+                    {
+                        "id": "8bb87bae-552e-5e9e-9475-d65022e62554",
+                        "title": "Mobile App Developer Roadmap",
+                        "category": "Mobile Development",
+                        "description": "Build Android applications with Kotlin",
+                        "level": "Intermediate",
+                        "duration": "6-8 months",
+                        "stages": 2,
+                        "icon": "mobile_development",
+                        "accentTheme": "green",
+                        "items": [
+                            {
+                                "id": "item-1",
+                                "title": "Kotlin Foundations",
+                                "description": "Master Kotlin syntax",
+                                "courseId": null,
+                                "skills": ["Kotlin", "OOP"],
+                                "duration": "2 months"
+                            },
+                            {
+                                "id": "item-2",
+                                "title": "Jetpack Compose",
+                                "description": "Modern Android UI",
+                                "courseId": "fe8ccf7f-ed5a-50ec-946c-9aaf8ccdfe55",
+                                "skills": ["Compose", "Material3"],
+                                "duration": "2 months"
+                            }
+                        ]
+                    }
+                """.trimIndent())
+        )
+
+        val result = repository.getRoadmapDetail("8bb87bae-552e-5e9e-9475-d65022e62554")
+        assertTrue(result.isSuccess)
+        val detail = result.getOrThrow()
+        assertEquals("8bb87bae-552e-5e9e-9475-d65022e62554", detail.id)
+        assertEquals("Mobile App Developer Roadmap", detail.title)
+        assertEquals(RoadmapAccentTheme.SUCCESS, detail.accentTheme)
+        assertEquals(2, detail.items.size)
+        assertEquals("Kotlin Foundations", detail.items[0].title)
+        assertEquals(listOf("Kotlin", "OOP"), detail.items[0].skills)
+        assertEquals("fe8ccf7f-ed5a-50ec-946c-9aaf8ccdfe55", detail.items[1].courseId)
+
+        val req = server.takeRequest()
+        assertEquals("GET", req.method)
+        assertEquals("/api/v1/roadmaps/8bb87bae-552e-5e9e-9475-d65022e62554", req.path)
+    }
+
+    @Test
+    fun getRoadmapDetail_offlineRespectsSavedOnly() = runBlocking {
+        val testDb = com.offline_First.data.local.InMemoryChatCacheDatabase()
+        val offlineRepo = OnlineRoadmapRepository(
+            context = null,
+            userIdProvider = { "test-user-123" },
+            cacheDb = testDb,
+            isOnlineProvider = { false }
+        )
+
+        val unsavedRes = offlineRepo.getRoadmapDetail("unsaved-rm-id")
+        assertTrue(unsavedRes.isFailure)
+
+        val savedOption = RoadmapOption(
+            id = "saved-rm-id",
+            title = "Cloud Engineer Roadmap",
+            category = "Cloud Computing",
+            description = "Learn cloud architecture",
+            skills = listOf("Containers", "Linux"),
+            level = "Intermediate",
+            duration = "7-9 months",
+            stages = 5,
+            icon = "cloud_computing",
+            accentTheme = RoadmapAccentTheme.PRIMARY
+        )
+        testDb.upsertSystemRoadmaps(listOf(savedOption), "test-user-123")
+        testDb.saveRoadmap(
+            userId = "test-user-123",
+            roadmapId = "saved-rm-id",
+            roadmapType = "system",
+            downloadStatus = "completed",
+            isOfflineReady = true,
+            syncStatus = "synced"
+        )
+
+        val savedRes = offlineRepo.getRoadmapDetail("saved-rm-id")
+        assertTrue(savedRes.isSuccess)
+        assertEquals("Cloud Engineer Roadmap", savedRes.getOrThrow().title)
+        assertEquals(0, server.requestCount)
+    }
 }
 

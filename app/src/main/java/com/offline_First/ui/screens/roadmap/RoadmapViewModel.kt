@@ -38,6 +38,10 @@ data class RoadmapUiState(
     // Personalized Roadmaps
     val myPersonalizedRoadmaps: List<PersonalizedRoadmapDetail> = emptyList(),
     val selectedPersonalizedRoadmap: PersonalizedRoadmapDetail? = null,
+    // System Roadmap Detail Dialog
+    val selectedRoadmapDetail: RoadmapDetail? = null,
+    val isRoadmapDetailLoading: Boolean = false,
+    val roadmapDetailError: String? = null,
     // Assessment State Machine
     val isAssessmentLoading: Boolean = false,
     val isSendingAssessmentMessage: Boolean = false,
@@ -112,13 +116,17 @@ class RoadmapViewModel(
         }
     }
 
-    fun loadData() {
+    fun loadData(refreshCategories: Boolean = true) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 roadmaps = UiState.Loading,
                 errorMessage = null
             )
-            val categories = repository.getCategories()
+            val categories = if (refreshCategories || _uiState.value.categories.isEmpty()) {
+                repository.getCategories()
+            } else {
+                _uiState.value.categories
+            }
             val categoryFilter = if (_uiState.value.selectedCategory == "All") null else _uiState.value.selectedCategory
             val result = repository.getRoadmaps(limit = 10, offset = 0, category = categoryFilter)
             result.fold(
@@ -335,7 +343,70 @@ class RoadmapViewModel(
     fun selectCategory(category: String) {
         if (_uiState.value.selectedCategory == category) return
         _uiState.value = _uiState.value.copy(selectedCategory = category)
-        loadData()
+        loadData(refreshCategories = false)
+    }
+
+    fun openRoadmapDetail(roadmap: RoadmapOption) {
+        val previewDetail = RoadmapDetail(
+            id = roadmap.id,
+            title = roadmap.title,
+            category = roadmap.category,
+            description = roadmap.description,
+            level = roadmap.level,
+            duration = roadmap.duration,
+            stages = roadmap.stages,
+            icon = roadmap.icon,
+            accentTheme = roadmap.accentTheme,
+            items = emptyList()
+        )
+        _uiState.value = _uiState.value.copy(
+            selectedRoadmapDetail = previewDetail,
+            isRoadmapDetailLoading = true,
+            roadmapDetailError = null
+        )
+        viewModelScope.launch {
+            repository.getRoadmapDetail(roadmap.id).fold(
+                onSuccess = { detail ->
+                    _uiState.value = _uiState.value.copy(
+                        selectedRoadmapDetail = detail,
+                        isRoadmapDetailLoading = false,
+                        roadmapDetailError = null
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.value = _uiState.value.copy(
+                        isRoadmapDetailLoading = false,
+                        roadmapDetailError = err.localizedMessage ?: "Failed to load roadmap details."
+                    )
+                }
+            )
+        }
+    }
+
+    fun retrySelectedRoadmapDetail() {
+        val current = _uiState.value.selectedRoadmapDetail ?: return
+        openRoadmapDetail(
+            RoadmapOption(
+                id = current.id,
+                title = current.title,
+                category = current.category,
+                description = current.description,
+                skills = emptyList(),
+                level = current.level,
+                duration = current.duration,
+                stages = current.stages,
+                icon = current.icon,
+                accentTheme = current.accentTheme
+            )
+        )
+    }
+
+    fun dismissRoadmapDetail() {
+        _uiState.value = _uiState.value.copy(
+            selectedRoadmapDetail = null,
+            isRoadmapDetailLoading = false,
+            roadmapDetailError = null
+        )
     }
 
     // --- Interactive Assessment Advisor Actions ---

@@ -4,6 +4,7 @@ import com.offline_First.domain.model.AssessmentSessionState
 import com.offline_First.domain.model.GeneratedRoadmapPreview
 import com.offline_First.domain.model.GenerationJobState
 import com.offline_First.domain.model.PersonalizedRoadmapDetail
+import com.offline_First.domain.model.RoadmapDetail
 import com.offline_First.domain.model.RoadmapOption
 import com.offline_First.domain.model.RoadmapRecommendations
 import com.offline_First.domain.model.TopicLearningContent
@@ -22,6 +23,9 @@ interface RoadmapRepository {
     ): Result<List<RoadmapOption>>
 
     suspend fun getCategories(): List<String>
+
+    suspend fun getRoadmapDetail(roadmapId: String): Result<RoadmapDetail> =
+        Result.failure(UnsupportedOperationException("Roadmap detail not supported"))
 
     // --- Diagnostic Assessment ---
 

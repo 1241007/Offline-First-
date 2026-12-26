@@ -64,6 +64,47 @@ class OnlineRoadmapRepository(
         )
     }
 
+    private fun RoadmapDetailDto.toDetailDomain(): RoadmapDetail {
+        return RoadmapDetail(
+            id = id,
+            title = title,
+            category = category,
+            description = description,
+            level = level,
+            duration = duration,
+            stages = stages,
+            icon = icon,
+            accentTheme = mapAccentTheme(accentTheme),
+            items = items.map { item ->
+                RoadmapStageItem(
+                    id = item.id,
+                    title = item.title,
+                    description = item.description,
+                    courseId = item.courseId,
+                    skills = item.skills.orEmpty(),
+                    duration = item.duration
+                )
+            }
+        )
+    }
+
+    private fun RoadmapDetailDto.toOptionDomain(): RoadmapOption {
+        val aggregatedSkills = items.flatMap { it.skills.orEmpty() }.distinct().take(10)
+        return RoadmapOption(
+            id = id,
+            title = title,
+            category = category,
+            description = description,
+            skills = aggregatedSkills,
+            level = level,
+            duration = duration,
+            stages = stages,
+            icon = icon,
+            accentTheme = mapAccentTheme(accentTheme),
+            isPersonalized = false
+        )
+    }
+
     override suspend fun getRoadmaps(
         limit: Int?,
         offset: Int,
@@ -99,6 +140,53 @@ class OnlineRoadmapRepository(
         }
         return ChatApiClient.getRoadmapCategories()
             .getOrElse { emptyList() }
+    }
+
+    override suspend fun getRoadmapDetail(roadmapId: String): Result<RoadmapDetail> {
+        val uId = currentUserId
+        if (!isOnline) {
+            val savedOption = cacheDb?.getSavedRoadmaps(uId)?.find { it.id == roadmapId }
+            return if (savedOption != null) {
+                Result.success(
+                    RoadmapDetail(
+                        id = savedOption.id,
+                        title = savedOption.title,
+                        category = savedOption.category,
+                        description = savedOption.description,
+                        level = savedOption.level,
+                        duration = savedOption.duration,
+                        stages = savedOption.stages,
+                        icon = savedOption.icon,
+                        accentTheme = savedOption.accentTheme,
+                        items = emptyList()
+                    )
+                )
+            } else {
+                Result.failure(IllegalStateException("This roadmap isn't available offline. Connect to the internet and save it first."))
+            }
+        }
+
+        return ChatApiClient.getRoadmapDetail(roadmapId)
+            .map { it.toDetailDomain() }
+            .recoverCatching { error ->
+                val savedOption = cacheDb?.getSavedRoadmaps(uId)?.find { it.id == roadmapId }
+                if (savedOption != null) {
+                    RoadmapDetail(
+                        id = savedOption.id,
+                        title = savedOption.title,
+                        category = savedOption.category,
+                        description = savedOption.description,
+                        level = savedOption.level,
+                        duration = savedOption.duration,
+                        stages = savedOption.stages,
+                        icon = savedOption.icon,
+                        accentTheme = savedOption.accentTheme,
+                        items = emptyList()
+                    )
+                } else {
+                    throw error
+                }
+            }
     }
 
     override suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>> {
@@ -879,27 +967,33 @@ class OnlineRoadmapRepository(
         val isPersonalized = _roadmapCache.any { it.id == roadmapId } || cacheDb?.getPersonalizedRoadmapById(roadmapId, uId) != null
         val type = if (isPersonalized) "personalized" else "system"
 
-        // Ensure local_system_roadmaps has metadata for system roadmaps
+        // Ensure local_system_roadmaps has metadata for explicitly saved system roadmaps
         if (type == "system" && cacheDb != null) {
             val existing = cacheDb.getSystemRoadmaps(uId).find { it.id == roadmapId }
             if (existing == null) {
-                val staging = com.offline_First.data.staging.PythonRoadmapStagingData.LEARNING_PATHS.find { it.id == roadmapId }
-                val title = staging?.title ?: roadmapId.split("-", "_").joinToString(" ") { part ->
-                    part.replaceFirstChar { c -> c.uppercase() }
+                val fetchedOption = if (isOnline) {
+                    ChatApiClient.getRoadmapDetail(roadmapId).getOrNull()?.toOptionDomain()
+                } else {
+                    null
                 }
-                val option = RoadmapOption(
-                    id = roadmapId,
-                    title = title,
-                    category = staging?.category ?: "Skill-based",
-                    description = staging?.description ?: "$title Learning Path",
-                    skills = listOf(title),
-                    level = staging?.level ?: "Beginner to Advanced",
-                    duration = staging?.duration ?: "8 weeks",
-                    stages = staging?.totalModules ?: 6,
-                    icon = staging?.iconKey ?: "school",
-                    accentTheme = RoadmapAccentTheme.PRIMARY,
-                    isPersonalized = false
-                )
+                val option = fetchedOption ?: run {
+                    val fallbackTitle = roadmapId.split("-", "_").joinToString(" ") { part ->
+                        part.replaceFirstChar { c -> c.uppercase() }
+                    }
+                    RoadmapOption(
+                        id = roadmapId,
+                        title = fallbackTitle,
+                        category = "System",
+                        description = "$fallbackTitle Learning Path",
+                        skills = emptyList(),
+                        level = "Intermediate",
+                        duration = "8 weeks",
+                        stages = 4,
+                        icon = "school",
+                        accentTheme = RoadmapAccentTheme.PRIMARY,
+                        isPersonalized = false
+                    )
+                }
                 cacheDb.upsertSystemRoadmaps(listOf(option), uId)
             }
         }
