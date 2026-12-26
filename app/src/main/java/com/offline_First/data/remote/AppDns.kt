@@ -36,11 +36,11 @@ object AppDns : Dns {
     private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
 
-    // Bootstrap Anycast IPs for Render backend and Hugging Face infrastructure
+    // Bootstrap Anycast IPs for Cloudflare API Gateway and Hugging Face infrastructure
     private val BOOTSTRAP_IPS = mapOf(
-        "edunova-backend-9waj.onrender.com" to listOf(
-            "216.24.57.16",
-            "216.24.57.18"
+        "edunova-api-gateway.edunova-api.workers.dev" to listOf(
+            "104.21.34.237",
+            "172.67.166.84"
         ),
         "huggingface.co" to listOf(
             "13.225.5.30",

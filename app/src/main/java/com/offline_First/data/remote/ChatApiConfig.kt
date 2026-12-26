@@ -6,7 +6,7 @@ import com.offline_First.BuildConfig
  * EduNova AI Chat backend base URL.
  *
  * CONFIGURATION (via gradle.properties):
- * - Production (Render):  backendBaseUrl=https://edunova-backend-9waj.onrender.com
+ * - Production (Gateway): backendBaseUrl=https://edunova-api-gateway.edunova-api.workers.dev
  * - Android Emulator:     backendBaseUrl=http://10.0.2.2:8000
  * - Physical device WiFi: backendBaseUrl=http://192.168.x.x:8000  (use `ipconfig` to find your LAN IP)
  *

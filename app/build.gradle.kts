@@ -38,7 +38,7 @@ val backendBaseUrl: String =
     (System.getenv("BACKEND_BASE_URL")
         ?: dotEnv["BACKEND_BASE_URL"]
         ?: providers.gradleProperty("backendBaseUrl").orNull
-        ?: "https://edunova-backend-9waj.onrender.com").trim()
+        ?: "https://edunova-api-gateway.edunova-api.workers.dev").trim()
 
 val supabaseUrl: String =
     (System.getenv("SUPABASE_URL")
@@ -95,7 +95,7 @@ android {
 
     buildTypes {
         release {
-            buildConfigField("String", "BACKEND_BASE_URL", quotedBuildConfigString("https://edunova-backend-9waj.onrender.com"))
+            buildConfigField("String", "BACKEND_BASE_URL", quotedBuildConfigString("https://edunova-api-gateway.edunova-api.workers.dev"))
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
