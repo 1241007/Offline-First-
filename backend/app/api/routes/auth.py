@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.cache_control import PUBLIC_JWKS_CACHE_CONTROL
 from app.core.config import settings
 from app.core.database import get_auth_db
 from app.core.deps import get_current_user
@@ -33,7 +34,7 @@ async def get_jwks():
     """Publish active and rotated public verification keys in RFC 7517 JWKS format."""
     return JSONResponse(
         content=get_jwks_document(),
-        headers={"Cache-Control": "public, max-age=300"},
+        headers={"Cache-Control": PUBLIC_JWKS_CACHE_CONTROL},
     )
 
 

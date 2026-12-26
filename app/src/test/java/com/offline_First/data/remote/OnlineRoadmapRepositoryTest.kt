@@ -709,5 +709,51 @@ class OnlineRoadmapRepositoryTest {
         assertEquals(4000L, repository.adaptivePollDelayMs(15))
         assertEquals(5000L, repository.adaptivePollDelayMs(30))
     }
+
+    @Test
+    fun getRoadmaps_and_getCategories_doNotCacheUnsavedCatalogInSqlite() = runBlocking {
+        val testDb = com.offline_First.data.local.InMemoryChatCacheDatabase()
+        val repoWithDb = OnlineRoadmapRepository(
+            context = null,
+            userIdProvider = { "test-user-123" },
+            cacheDb = testDb
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""
+                    [
+                        {
+                            "id": "sys-uncached-1",
+                            "title": "System Roadmap",
+                            "category": "Systems",
+                            "description": "CDN only",
+                            "skills": ["Linux"],
+                            "level": "Beginner",
+                            "duration": "4 weeks",
+                            "stages": 3,
+                            "icon": "code",
+                            "accentTheme": "primary"
+                        }
+                    ]
+                """.trimIndent())
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""["Systems", "AI"]""")
+        )
+
+        val roadmaps = repoWithDb.getRoadmaps().getOrThrow()
+        assertEquals(1, roadmaps.size)
+        assertTrue(
+            "getRoadmaps() must not persist unsaved system roadmaps into SQLite",
+            testDb.getSystemRoadmaps("test-user-123", null).isEmpty()
+        )
+
+        val categories = repoWithDb.getCategories()
+        assertEquals(listOf("Systems", "AI"), categories)
+    }
 }
 

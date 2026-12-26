@@ -80,19 +80,10 @@ class OnlineRoadmapRepository(
             return Result.success(if (offset == 0) filtered else emptyList())
         }
 
-        val db = cacheDb
-        val cached = db?.getSystemRoadmaps(currentUserId, category) ?: emptyList()
-
         return ChatApiClient.getRoadmaps(category = category, limit = limit, offset = offset)
-            .map { dtos ->
-                val list = dtos.map { it.toDomain() }
-                if (offset == 0 && category == null && db != null) {
-                    db.upsertSystemRoadmaps(list, currentUserId)
-                }
-                list
-            }
-            .recoverCatching { error ->
-                val offlineRoadmaps = db?.getSavedRoadmaps(uId).orEmpty()
+            .map { dtos -> dtos.map { it.toDomain() } }
+            .recoverCatching {
+                val offlineRoadmaps = cacheDb?.getSavedRoadmaps(uId).orEmpty()
                 val filtered = if (category != null) {
                     offlineRoadmaps.filter { it.category.equals(category, ignoreCase = true) }
                 } else {
@@ -103,19 +94,11 @@ class OnlineRoadmapRepository(
     }
 
     override suspend fun getCategories(): List<String> {
-        val db = cacheDb
-        val cached = db?.getRoadmapCategories() ?: emptyList()
-
+        if (!isOnline) {
+            return emptyList()
+        }
         return ChatApiClient.getRoadmapCategories()
-            .map { cats ->
-                if (cats.isNotEmpty() && db != null) {
-                    db.upsertRoadmapCategories(cats)
-                }
-                cats
-            }
-            .getOrElse {
-                if (cached.isNotEmpty()) cached else emptyList()
-            }
+            .getOrElse { emptyList() }
     }
 
     override suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>> {

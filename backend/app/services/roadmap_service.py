@@ -56,16 +56,10 @@ class RoadmapService:
         
         return result
     
-    async def get_roadmap_detail(self, roadmap_id: str) -> Optional[RoadmapDetailResponse]:
-        """Get roadmap with items"""
-        roadmap = await self.repo.get_roadmap_by_id(roadmap_id)
-        
-        if not roadmap:
-            return None
-        
-        # Calculate stages count
+    def _build_detail_response(self, roadmap) -> RoadmapDetailResponse:
+        """Map a Roadmap ORM instance with preloaded items to RoadmapDetailResponse."""
         stages_count = len(roadmap.items)
-        
+
         items = [
             RoadmapItemResponse(
                 id=item.id,
@@ -73,11 +67,11 @@ class RoadmapService:
                 description=item.description,
                 course_id=item.course_id,
                 skills=item.skills if item.skills else [],
-                duration=item.duration
+                duration=item.duration,
             )
             for item in roadmap.items
         ]
-        
+
         return RoadmapDetailResponse(
             id=roadmap.id,
             title=roadmap.title,
@@ -88,8 +82,28 @@ class RoadmapService:
             stages=stages_count,
             icon=roadmap.icon,
             accent_theme=roadmap.accent_theme,
-            items=items
+            items=items,
         )
+
+    async def get_roadmap_detail(self, roadmap_id: str) -> Optional[RoadmapDetailResponse]:
+        """Get roadmap with items"""
+        roadmap = await self.repo.get_roadmap_by_id(roadmap_id)
+
+        if not roadmap:
+            return None
+
+        return self._build_detail_response(roadmap)
+
+    async def get_roadmap_detail_with_visibility(
+        self, roadmap_id: str
+    ) -> Optional[tuple[RoadmapDetailResponse, bool]]:
+        """Get roadmap detail together with its `is_system` flag for edge-cache control."""
+        roadmap = await self.repo.get_roadmap_by_id(roadmap_id)
+
+        if not roadmap:
+            return None
+
+        return self._build_detail_response(roadmap), bool(roadmap.is_system)
     
     async def get_categories(self) -> List[str]:
         """Get all roadmap categories"""

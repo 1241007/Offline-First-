@@ -18,5 +18,9 @@ OUTBOX_SWEEP_LIMIT = "50"
 WORKER_SWEEP_LIMIT = "10"
 WORKER_STALE_WAITING_SECONDS = "45"
 
+[[kv_namespaces]]
+binding = "PUBLIC_CACHE_KV"
+id = "7d43dabdab6b4102bed5cf2276344a2d"
+
 [triggers]
 crons = ["0 */6 * * *"]

@@ -1,7 +1,6 @@
 package com.offline_First.data.remote
 
 import android.content.Context
-import android.content.SharedPreferences
 import com.offline_First.data.local.ChatCacheDatabase
 import com.offline_First.data.local.CourseIdNormalizer
 import com.offline_First.data.local.CourseProgressStore
@@ -13,16 +12,8 @@ import com.offline_First.domain.model.CourseDetail
 import com.offline_First.domain.model.CourseModule
 import com.offline_First.domain.model.LessonItem
 import com.offline_First.domain.model.RevisionItem
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Course repository backed by EduNova FastAPI backend and Supabase PostgreSQL.
@@ -46,13 +37,6 @@ class OnlineCourseRepository(
 
     private val currentUserId: String
         get() = userIdProvider().ifBlank { "default_user" }
-
-
-    private val prefs: SharedPreferences? = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val detailCache = ConcurrentHashMap<String, CourseDetail>()
-    private val activeDetailRefreshes = ConcurrentHashMap.newKeySet<String>()
 
     fun bindStorageFile(file: File) {
         progressStore.bindStorageFile(file)
@@ -132,46 +116,6 @@ class OnlineCourseRepository(
         )
     }
 
-    @Volatile
-    private var cachedCourses: List<Course> = loadPersistedCourses()
-
-    @Volatile
-    private var cachedFeatured: List<Course> = loadPersistedFeatured()
-
-    private fun loadPersistedCourses(): List<Course> {
-        val sp = prefs ?: return emptyList()
-        val raw = sp.getString(KEY_COURSES, null) ?: return emptyList()
-        return runCatching {
-            val dtos = json.decodeFromString<List<CourseDto>>(raw)
-            dtos.forEach { CourseIdNormalizer.registerRemoteCourse(it.id, it.slug, it.name) }
-            dtos.map { it.toDomain() }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun loadPersistedFeatured(): List<Course> {
-        val sp = prefs ?: return emptyList()
-        val raw = sp.getString(KEY_FEATURED, null) ?: return emptyList()
-        return runCatching {
-            val dtos = json.decodeFromString<List<CourseDto>>(raw)
-            dtos.forEach { CourseIdNormalizer.registerRemoteCourse(it.id, it.slug, it.name) }
-            dtos.map { it.toDomain() }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun savePersistedCourses(dtos: List<CourseDto>) {
-        val sp = prefs ?: return
-        runCatching {
-            sp.edit().putString(KEY_COURSES, json.encodeToString(dtos)).apply()
-        }
-    }
-
-    private fun savePersistedFeatured(dtos: List<CourseDto>) {
-        val sp = prefs ?: return
-        runCatching {
-            sp.edit().putString(KEY_FEATURED, json.encodeToString(dtos)).apply()
-        }
-    }
-
     override suspend fun getCourses(limit: Int?, offset: Int): Result<List<Course>> {
         val uId = currentUserId
         if (!isOnline) {
@@ -179,17 +123,8 @@ class OnlineCourseRepository(
             return Result.success(if (offset == 0) offlineCourses else emptyList())
         }
         return ChatApiClient.getCourses(featured = null, limit = limit, offset = offset)
-            .map { dtos ->
-                val list = dtos.map { it.toDomain() }
-                if (offset == 0) {
-                    cachedCourses = list
-                    savePersistedCourses(dtos)
-                } else {
-                    cachedCourses = (cachedCourses + list).distinctBy { it.id }
-                }
-                list
-            }
-            .recoverCatching { error ->
+            .map { dtos -> dtos.map { it.toDomain() } }
+            .recoverCatching {
                 // When network drops / unreachable: never display online catalogue or sample courses!
                 // Show ONLY the current user's locally saved, offline-ready courses.
                 val offlineCourses = cacheDb?.getSavedCourses(uId).orEmpty()
@@ -204,15 +139,9 @@ class OnlineCourseRepository(
             return Result.success(offlineFeatured)
         }
         return ChatApiClient.getCourses(featured = true)
-            .map { dtos ->
-                val list = dtos.map { it.toDomain() }
-                cachedFeatured = list
-                savePersistedFeatured(dtos)
-                list
-            }
-            .recoverCatching { error ->
-                val offlineFeatured = cacheDb?.getSavedCourses(uId).orEmpty()
-                offlineFeatured
+            .map { dtos -> dtos.map { it.toDomain() } }
+            .recoverCatching {
+                cacheDb?.getSavedCourses(uId).orEmpty()
             }
     }
 
@@ -252,39 +181,6 @@ class OnlineCourseRepository(
         )
     }
 
-    private fun loadPersistedCourseDetail(courseId: String): CourseDetail? {
-        val sp = prefs ?: return null
-        val raw = sp.getString(KEY_COURSE_DETAIL_PREFIX + courseId, null) ?: return null
-        return runCatching {
-            json.decodeFromString<CourseDetailDto>(raw).toDomain(courseId)
-        }.getOrNull()
-    }
-
-    private fun savePersistedCourseDetail(courseId: String, dto: CourseDetailDto) {
-        val sp = prefs ?: return
-        runCatching {
-            sp.edit().putString(KEY_COURSE_DETAIL_PREFIX + courseId, json.encodeToString(dto)).apply()
-        }
-    }
-
-    private fun refreshCourseDetailInBackground(courseId: String) {
-        if (!activeDetailRefreshes.add(courseId)) return
-        repositoryScope.launch {
-            try {
-                val remoteDto = ChatApiClient.getCourseDetail(courseId).getOrNull()
-                if (remoteDto != null) {
-                    val domain = remoteDto.toDomain(courseId)
-                    detailCache[courseId] = domain
-                    savePersistedCourseDetail(courseId, remoteDto)
-                }
-            } catch (_: Throwable) {
-                // Background refresh silently ignores network errors
-            } finally {
-                activeDetailRefreshes.remove(courseId)
-            }
-        }
-    }
-
     override suspend fun getCourseDetail(courseId: String): Result<CourseDetail?> {
         val aliases = CourseIdNormalizer.getAllAliases(courseId)
         val uId = currentUserId
@@ -310,39 +206,17 @@ class OnlineCourseRepository(
             return Result.failure(IllegalStateException("This course isn't available offline. Connect to the internet and save it first."))
         }
 
-        // When ONLINE:
-        // 1. Check in-memory cache
-        for (alias in aliases) {
-            val cached = detailCache[alias]
-            if (cached != null) {
-                refreshCourseDetailInBackground(courseId)
-                return Result.success(cached.withCurrentProgress())
-            }
-        }
-
-        // 2. Check persisted cache
-        for (alias in aliases) {
-            val persisted = loadPersistedCourseDetail(alias)
-            if (persisted != null) {
-                detailCache[courseId] = persisted
-                refreshCourseDetailInBackground(courseId)
-                return Result.success(persisted.withCurrentProgress())
-            }
-        }
-
-        // 3. Fetch remotely
+        // When ONLINE: fetch directly from backend DB via Cloudflare CDN (no local SharedPreferences/memory catalog cache).
         val remote = runCatching {
             ChatApiClient.getCourseDetail(courseId).getOrThrow()
         }
         val detail = remote.getOrNull()
         if (remote.isSuccess && detail != null) {
             val domain = detail.toDomain(courseId)
-            detailCache[courseId] = domain
-            savePersistedCourseDetail(courseId, detail)
             return Result.success(domain.withCurrentProgress())
         }
 
-        // 4. Remote call failed (e.g. network dropped):
+        // Remote call failed (e.g. network dropped):
         // Fall back to SQLite IF AND ONLY IF course is explicitly saved and offline-ready for current user
         val isReady = aliases.any { cacheDb?.isCourseOfflineReady(uId, it) == true }
         if (isReady) {
@@ -379,23 +253,6 @@ class OnlineCourseRepository(
                 if (res.isSuccess) {
                     cacheDb?.markUserLessonProgressSynced(uId, courseId, lessonId)
                 }
-            }
-        }
-        val aliases = CourseIdNormalizer.getAllAliases(courseId)
-        for (alias in aliases) {
-            val cached = detailCache[alias]
-            if (cached != null) {
-                val updated = cached.copy(
-                    modules = cached.modules.map { m ->
-                        m.copy(
-                            lessons = m.lessons.map { l ->
-                                if (l.id == lessonId) l.copy(isCompleted = completed)
-                                else l.copy(isCompleted = progressStore.isLessonCompleted(alias, l.id))
-                            }
-                        )
-                    }
-                )
-                detailCache[alias] = updated
             }
         }
         localFallback?.markLessonCompleted(courseId, lessonId, completed)
@@ -585,12 +442,5 @@ class OnlineCourseRepository(
             }
         }
         return Result.success(null)
-    }
-
-    companion object {
-        private const val PREFS_NAME = "edunova_courses_cache"
-        private const val KEY_COURSES = "persisted_courses"
-        private const val KEY_FEATURED = "persisted_featured"
-        private const val KEY_COURSE_DETAIL_PREFIX = "persisted_detail_"
     }
 }

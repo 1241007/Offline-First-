@@ -35,6 +35,7 @@ from app.core.rate_limit import limiter
 from app.core.security import validate_jwt_configuration
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
+from app.middleware.cache_guard import CacheControlSecurityMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware, correlation_id_var
 from app.middleware.origin_auth import CloudRunOriginAuthMiddleware
 from app.observability.langsmith_config import (
@@ -120,6 +121,7 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_middleware(SlowAPIMiddleware)
 app.add_middleware(CloudRunOriginAuthMiddleware)
+app.add_middleware(CacheControlSecurityMiddleware)
 app.add_middleware(CorrelationIdMiddleware)
 
 

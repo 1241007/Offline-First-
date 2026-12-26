@@ -339,4 +339,65 @@ class OnlineCourseRepositoryTest {
         assertEquals("JavaScript Essentials", detailByAlias?.name)
         assertEquals(15, detailByAlias?.totalLessonsCount)
     }
+
+    @Test
+    fun onlineCourseDetail_alwaysFetchesFreshFromServerWithoutInMemoryStaleCache() = runBlocking {
+        val mockServer = okhttp3.mockwebserver.MockWebServer()
+        mockServer.start()
+        try {
+            ChatApiClient.customBaseUrl = mockServer.url("").toString().removeSuffix("/")
+            val repo = OnlineCourseRepository(
+                cacheDb = InMemoryChatCacheDatabase(),
+                isOnlineProvider = { true },
+                userIdProvider = { "user-cdn-1" }
+            )
+
+            mockServer.enqueue(
+                okhttp3.mockwebserver.MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""
+                        {
+                            "id": "c-1",
+                            "name": "Course V1",
+                            "slug": "course-v1",
+                            "description": "First version",
+                            "icon": "code",
+                            "accentColor": "primary",
+                            "category": "Programming",
+                            "level": "Beginner",
+                            "durationHours": 5,
+                            "prerequisites": [],
+                            "modules": []
+                        }
+                    """.trimIndent())
+            )
+            mockServer.enqueue(
+                okhttp3.mockwebserver.MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""
+                        {
+                            "id": "c-1",
+                            "name": "Course V2",
+                            "slug": "course-v1",
+                            "description": "Updated version",
+                            "icon": "code",
+                            "accentColor": "primary",
+                            "category": "Programming",
+                            "level": "Beginner",
+                            "durationHours": 6,
+                            "prerequisites": [],
+                            "modules": []
+                        }
+                    """.trimIndent())
+            )
+
+            val first = repo.getCourseDetail("c-1").getOrThrow()
+            val second = repo.getCourseDetail("c-1").getOrThrow()
+            assertEquals("Course V1", first?.name)
+            assertEquals("Course V2", second?.name)
+            assertEquals(2, mockServer.requestCount)
+        } finally {
+            mockServer.shutdown()
+        }
+    }
 }
