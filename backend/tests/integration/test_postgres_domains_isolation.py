@@ -92,6 +92,8 @@ async def test_four_postgres_domains_migrations_isolation_rls_and_pooling():
             "roadmaps",
             "roadmap_items",
             "user_saved_roadmaps",
+            "static_roadmap_catalog",
+            "static_roadmap_tracks",
             "roadmap_assessment_sessions",
             "roadmap_generation_jobs",
             "outbox_events",

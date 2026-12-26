@@ -18,10 +18,12 @@ data class PythonRoadmapUiState(
     val expandedModuleIds: Set<String> = setOf("mod_1_fundamentals", "mod_2_control_flow"), // First two expanded by default
     val searchQuery: String = "",
     val statusFilter: TopicLearningStatus? = null,
-    val isLoading: Boolean = false,
+    val isContentLoading: Boolean = false,
+    val isProgressLoading: Boolean = false,
     val errorMessage: String? = null,
     val celebrationMessage: String? = null
 ) {
+    val isLoading: Boolean get() = isContentLoading || isProgressLoading
     val totalTopicsCount: Int get() = modules.sumOf { it.topics.size }
 
     val completedCount: Int get() = progress.totalCompleted
@@ -61,13 +63,13 @@ class PythonRoadmapViewModel(
 
     fun loadContent() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isContentLoading = true, errorMessage = null) }
             repository.getStaticRoadmap("python").fold(
                 onSuccess = { track ->
                     _uiState.update {
                         it.copy(
                             modules = track.studyModules,
-                            isLoading = false,
+                            isContentLoading = false,
                             errorMessage = null
                         )
                     }
@@ -75,7 +77,7 @@ class PythonRoadmapViewModel(
                 onFailure = { error ->
                     _uiState.update {
                         it.copy(
-                            isLoading = false,
+                            isContentLoading = false,
                             errorMessage = error.localizedMessage ?: "Failed to load Python roadmap"
                         )
                     }
@@ -86,7 +88,7 @@ class PythonRoadmapViewModel(
 
     fun loadProgress() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(isProgressLoading = true) }
             val rawKeys = repository.getCompletedMilestones(roadmapId)
 
             val completed = mutableSetOf<String>()
@@ -108,7 +110,7 @@ class PythonRoadmapViewModel(
                         inProgressTopicIds = inProgress,
                         skippedTopicIds = skipped
                     ),
-                    isLoading = false
+                    isProgressLoading = false
                 )
             }
         }

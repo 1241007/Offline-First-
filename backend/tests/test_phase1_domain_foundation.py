@@ -54,6 +54,8 @@ EXPECTED_DOMAIN_TABLES = {
         "roadmaps",
         "roadmap_items",
         "user_saved_roadmaps",
+        "static_roadmap_catalog",
+        "static_roadmap_tracks",
         "roadmap_assessment_sessions",
         "roadmap_generation_jobs",
         "outbox_events",

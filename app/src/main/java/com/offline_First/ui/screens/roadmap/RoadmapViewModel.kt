@@ -249,6 +249,15 @@ class RoadmapViewModel(
         }
     }
 
+    private fun aliasesForRoadmapId(roadmapId: String): Set<String> = when (roadmapId) {
+        "python-developer" -> setOf("Python", "Python Programming", "Python Developer")
+        "java-developer" -> setOf("Java", "Java Programming", "Java Developer")
+        "machine-learning" -> setOf("Machine Learning", "Machine Learning Engineer")
+        "sql-databases" -> setOf("SQL", "SQL & Database Management", "SQL Roadmap")
+        "web-development" -> setOf("Frontend Development", "Front-end Roadmap", "Web Development", "Web Dev")
+        else -> emptySet()
+    }
+
     fun loadSavedRoadmaps() {
         viewModelScope.launch {
             repository.getSavedRoadmaps().onSuccess { savedList ->
@@ -256,22 +265,7 @@ class RoadmapViewModel(
                 val bookmarked = _uiState.value.bookmarkedCourseNames.toMutableSet()
                 savedList.forEach { option ->
                     bookmarked.add(option.title)
-                    if (option.id == "python-developer") {
-                        bookmarked.add("Python")
-                        bookmarked.add("Python Programming")
-                        bookmarked.add("Python Developer")
-                    } else if (option.id == "java-developer") {
-                        bookmarked.add("Java")
-                        bookmarked.add("Java Programming")
-                        bookmarked.add("Java Developer")
-                    } else if (option.id == "machine-learning") {
-                        bookmarked.add("Machine Learning")
-                        bookmarked.add("Machine Learning Engineer")
-                    } else if (option.id == "sql-databases") {
-                        bookmarked.add("SQL")
-                        bookmarked.add("SQL & Database Management")
-                        bookmarked.add("SQL Roadmap")
-                    }
+                    bookmarked.addAll(aliasesForRoadmapId(option.id))
                 }
                 _uiState.value = _uiState.value.copy(
                     savedRoadmaps = savedList,
@@ -767,6 +761,7 @@ class RoadmapViewModel(
             "java", "java programming", "java developer" -> "java-developer"
             "machine learning", "machine learning engineer" -> "machine-learning"
             "sql", "sql roadmap", "sql & database management", "sql databases" -> "sql-databases"
+            "frontend", "frontend development", "front-end", "front-end roadmap", "web development", "web dev" -> "web-development"
             else -> courseName.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
         }
     }
@@ -774,17 +769,18 @@ class RoadmapViewModel(
     fun toggleBookmarkCourse(courseName: String) {
         val roadmapId = roadmapIdForCourseName(courseName)
         val isCurrentlySaved = _uiState.value.savedRoadmapIds.contains(roadmapId) || _uiState.value.bookmarkedCourseNames.contains(courseName)
+        val namesToToggle = aliasesForRoadmapId(roadmapId) + courseName
         viewModelScope.launch {
             if (isCurrentlySaved) {
                 repository.unsaveRoadmap(roadmapId)
                 _uiState.value = _uiState.value.copy(
-                    bookmarkedCourseNames = _uiState.value.bookmarkedCourseNames - courseName,
+                    bookmarkedCourseNames = _uiState.value.bookmarkedCourseNames - namesToToggle,
                     savedRoadmapIds = _uiState.value.savedRoadmapIds - roadmapId
                 )
             } else {
                 repository.saveRoadmap(roadmapId)
                 _uiState.value = _uiState.value.copy(
-                    bookmarkedCourseNames = _uiState.value.bookmarkedCourseNames + courseName,
+                    bookmarkedCourseNames = _uiState.value.bookmarkedCourseNames + namesToToggle,
                     savedRoadmapIds = _uiState.value.savedRoadmapIds + roadmapId
                 )
             }

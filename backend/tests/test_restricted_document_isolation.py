@@ -11,6 +11,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from httpx import AsyncClient, ASGITransport
 
+try:
+    from asyncpg.exceptions import (
+        InterfaceError as AsyncpgInterfaceError,
+        PostgresError as AsyncpgPostgresError,
+    )
+except ImportError:  # pragma: no cover - optional when asyncpg isn't installed
+    AsyncpgPostgresError = AsyncpgInterfaceError = ()  # type: ignore[misc,assignment]
+
 from app.main import app
 from app.core.config import settings
 from app.core.database import get_session_factory
@@ -70,7 +78,14 @@ async def test_online_rag_never_returns_restricted_ncert_documents():
                         assert "ncert.nic.in" not in doc_url, f"NCERT textbook chunk leaked into online RAG: {chunk.chunk_id}"
             finally:
                 settings.retrieval_timeout_seconds = orig_timeout
-    except (ConnectionError, OSError, asyncio.TimeoutError, SQLAlchemyError) as err:
+    except (
+        ConnectionError,
+        OSError,
+        asyncio.TimeoutError,
+        SQLAlchemyError,
+        AsyncpgPostgresError,
+        AsyncpgInterfaceError,
+    ) as err:
         pytest.skip(f"Live Supabase/Neon remote database unavailable or unseeded: {err}")
 
 

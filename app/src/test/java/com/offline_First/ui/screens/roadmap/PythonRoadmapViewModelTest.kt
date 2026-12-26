@@ -3,6 +3,7 @@ package com.offline_First.ui.screens.roadmap
 import com.offline_First.data.local.PythonRoadmapDataProvider
 import com.offline_First.data.repository.RoadmapRepository
 import com.offline_First.domain.model.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -19,7 +20,9 @@ class PythonRoadmapViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
 
-    private class FakeRoadmapRepository : RoadmapRepository {
+    private class FakeRoadmapRepository(
+        var staticTrackGate: CompletableDeferred<Unit>? = null
+    ) : RoadmapRepository {
         val completedMilestonesStore = mutableSetOf<String>()
 
         override suspend fun getCompletedMilestones(roadmapId: String): Set<String> {
@@ -40,14 +43,16 @@ class PythonRoadmapViewModelTest {
 
         override suspend fun getCategories(): List<String> = emptyList()
 
-        override suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrack> =
-            Result.success(
+        override suspend fun getStaticRoadmap(slug: String): Result<StaticRoadmapTrack> {
+            staticTrackGate?.await()
+            return Result.success(
                 StaticRoadmapTrack(
                     slug = "python",
                     title = "Python Programming",
                     studyModules = PythonRoadmapDataProvider.getModules()
                 )
             )
+        }
 
         override suspend fun validateSubject(subject: String): Result<Pair<Boolean, String>> =
             Result.success(Pair(true, subject))
@@ -222,5 +227,27 @@ class PythonRoadmapViewModelTest {
 
         viewModel.collapseAllModules()
         assertTrue(viewModel.uiState.value.expandedModuleIds.isEmpty())
+    }
+
+    @Test
+    fun testFastLoadProgressDoesNotClearContentLoadingWhileStaticRoadmapIsInFlight() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val slowContentRepo = FakeRoadmapRepository(staticTrackGate = gate).apply {
+            completedMilestonesStore.add("topic_py_vars")
+        }
+        val vm = PythonRoadmapViewModel(slowContentRepo)
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse("Progress loading should finish fast", vm.uiState.value.isProgressLoading)
+        assertTrue("Content loading must stay true while getStaticRoadmap awaits", vm.uiState.value.isContentLoading)
+        assertTrue("Overall isLoading must stay true", vm.uiState.value.isLoading)
+        assertEquals(1, vm.uiState.value.completedCount)
+
+        gate.complete(Unit)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isContentLoading)
+        assertFalse(vm.uiState.value.isLoading)
+        assertEquals(8, vm.uiState.value.modules.size)
     }
 }

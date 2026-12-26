@@ -234,7 +234,7 @@ fun PythonRoadmapScreen(
             }
         }
     ) { paddingValues ->
-        if (uiState.isLoading && uiState.modules.isEmpty()) {
+        if (uiState.isContentLoading && uiState.modules.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

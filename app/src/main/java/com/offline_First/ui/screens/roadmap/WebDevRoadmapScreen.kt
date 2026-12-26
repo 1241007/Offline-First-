@@ -147,7 +147,7 @@ fun WebDevRoadmapScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            if (uiState.isLoading && uiState.nodes.isEmpty()) {
+            if (uiState.isContentLoading && uiState.nodes.isEmpty()) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 return@BoxWithConstraints
             }

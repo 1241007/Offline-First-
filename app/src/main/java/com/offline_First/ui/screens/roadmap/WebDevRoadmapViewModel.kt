@@ -17,9 +17,11 @@ data class WebDevRoadmapUiState(
     val inProgressNodeIds: Set<String> = emptySet(),
     val selectedNode: WebDevNode? = null,
     val celebrationMessage: String? = null,
-    val isLoading: Boolean = false,
+    val isContentLoading: Boolean = false,
+    val isProgressLoading: Boolean = false,
     val errorMessage: String? = null
 ) {
+    val isLoading: Boolean get() = isContentLoading || isProgressLoading
     val totalNodes: Int get() = nodes.size
     val completedCount: Int get() = completedNodeIds.size
     val inProgressCount: Int get() = inProgressNodeIds.size
@@ -47,13 +49,13 @@ class WebDevRoadmapViewModel(
 
     fun loadContent() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isContentLoading = true, errorMessage = null) }
             repository.getStaticRoadmap("web-development").fold(
                 onSuccess = { track ->
                     _uiState.update {
                         it.copy(
                             nodes = track.webdevNodes,
-                            isLoading = false,
+                            isContentLoading = false,
                             errorMessage = null
                         )
                     }
@@ -61,7 +63,7 @@ class WebDevRoadmapViewModel(
                 onFailure = { error ->
                     _uiState.update {
                         it.copy(
-                            isLoading = false,
+                            isContentLoading = false,
                             errorMessage = error.localizedMessage ?: "Failed to load Web Development roadmap"
                         )
                     }
@@ -72,7 +74,7 @@ class WebDevRoadmapViewModel(
 
     fun loadProgress() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(isProgressLoading = true) }
             val rawKeys = repository.getCompletedMilestones(roadmapId)
 
             val completed = mutableSetOf<String>()
@@ -89,7 +91,7 @@ class WebDevRoadmapViewModel(
                 it.copy(
                     completedNodeIds = completed,
                     inProgressNodeIds = inProgress,
-                    isLoading = false
+                    isProgressLoading = false
                 )
             }
         }

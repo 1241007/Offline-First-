@@ -144,11 +144,11 @@ class OnlineRoadmapRepository(
 
     private fun resolveStaticSlug(slugOrId: String): String? {
         return when (slugOrId.trim().lowercase()) {
-            "python", "python-developer", "python-programming", "python_programming" -> "python"
-            "java", "java-developer", "java-programming" -> "java"
-            "machine-learning", "machine_learning", "ml", "machine-learning-engineer" -> "machine-learning"
-            "sql", "sql-databases", "sql-roadmap" -> "sql"
-            "web-development", "web-dev", "frontend-development", "frontend" -> "web-development"
+            "python", "python-developer", "python-programming", "python_programming", "python developer" -> "python"
+            "java", "java-developer", "java-programming", "java developer" -> "java"
+            "machine-learning", "machine_learning", "ml", "machine-learning-engineer", "machine learning", "machine learning engineer" -> "machine-learning"
+            "sql", "sql-databases", "sql-roadmap", "sql & database management", "sql databases" -> "sql"
+            "web-development", "web-dev", "frontend-development", "frontend", "frontend development", "front-end", "front-end roadmap", "web development", "web dev" -> "web-development"
             else -> null
         }
     }
@@ -160,7 +160,7 @@ class OnlineRoadmapRepository(
             "machine-learning" -> "machine-learning"
             "sql" -> "sql-databases"
             "web-development" -> "web-development"
-            else -> slugOrId.trim().lowercase()
+            else -> slugOrId.trim()
         }
     }
 
@@ -1024,25 +1024,26 @@ class OnlineRoadmapRepository(
     // -----------------------------------------------------------------------
 
     override suspend fun saveRoadmap(roadmapId: String): Result<Boolean> {
+        val targetId = if (resolveStaticSlug(roadmapId) != null) resolveStaticBookmarkId(roadmapId) else roadmapId
         val uId = currentUserId
-        val isPersonalized = _roadmapCache.any { it.id == roadmapId } || cacheDb?.getPersonalizedRoadmapById(roadmapId, uId) != null
+        val isPersonalized = _roadmapCache.any { it.id == targetId } || cacheDb?.getPersonalizedRoadmapById(targetId, uId) != null
         val type = if (isPersonalized) "personalized" else "system"
 
         // Ensure local_system_roadmaps has metadata for explicitly saved system roadmaps
         if (type == "system" && cacheDb != null) {
-            val existing = cacheDb.getSystemRoadmaps(uId).find { it.id == roadmapId }
+            val existing = cacheDb.getSystemRoadmaps(uId).find { it.id == targetId }
             if (existing == null) {
                 val fetchedOption = if (isOnline) {
-                    ChatApiClient.getRoadmapDetail(roadmapId).getOrNull()?.toOptionDomain()
+                    ChatApiClient.getRoadmapDetail(targetId).getOrNull()?.toOptionDomain()
                 } else {
                     null
                 }
                 val option = fetchedOption ?: run {
-                    val fallbackTitle = roadmapId.split("-", "_").joinToString(" ") { part ->
+                    val fallbackTitle = targetId.split("-", "_").joinToString(" ") { part ->
                         part.replaceFirstChar { c -> c.uppercase() }
                     }
                     RoadmapOption(
-                        id = roadmapId,
+                        id = targetId,
                         title = fallbackTitle,
                         category = "System",
                         description = "$fallbackTitle Learning Path",
@@ -1057,17 +1058,17 @@ class OnlineRoadmapRepository(
                 }
                 cacheDb.upsertSystemRoadmaps(listOf(option), uId)
             }
-            val staticSlug = resolveStaticSlug(roadmapId)
+            val staticSlug = resolveStaticSlug(targetId)
             if (staticSlug != null && isOnline) {
                 ChatApiClient.getStaticRoadmap(staticSlug).getOrNull()?.toDomain()?.let { track ->
-                    cacheDb.saveStaticRoadmapPayload(uId, roadmapId, track)
+                    cacheDb.saveStaticRoadmapPayload(uId, targetId, track)
                 }
             }
         }
 
         // 1. Send remote save request if online
         val remoteResult = if (isOnline) {
-            ChatApiClient.saveRoadmap(roadmapId)
+            ChatApiClient.saveRoadmap(targetId)
         } else {
             Result.failure(java.io.IOException("Offline"))
         }
@@ -1075,7 +1076,7 @@ class OnlineRoadmapRepository(
         // 2. Persist locally in SQLite
         cacheDb?.saveRoadmap(
             userId = uId,
-            roadmapId = roadmapId,
+            roadmapId = targetId,
             roadmapType = type,
             downloadStatus = "completed",
             isOfflineReady = true,
@@ -1086,23 +1087,26 @@ class OnlineRoadmapRepository(
     }
 
     override suspend fun unsaveRoadmap(roadmapId: String): Result<Boolean> {
+        val targetId = if (resolveStaticSlug(roadmapId) != null) resolveStaticBookmarkId(roadmapId) else roadmapId
         val uId = currentUserId
-        val remoteResult = if (isOnline) ChatApiClient.unsaveRoadmap(roadmapId) else Result.failure(java.io.IOException("Offline"))
+        val remoteResult = if (isOnline) ChatApiClient.unsaveRoadmap(targetId) else Result.failure(java.io.IOException("Offline"))
         if (remoteResult.isSuccess) {
-            cacheDb?.deleteSavedRoadmap(uId, roadmapId)
-            cacheDb?.unsaveRoadmap(uId, roadmapId)
+            cacheDb?.deleteSavedRoadmap(uId, targetId)
+            cacheDb?.unsaveRoadmap(uId, targetId)
         } else {
-            cacheDb?.queueUnsaveRoadmap(uId, roadmapId)
+            cacheDb?.queueUnsaveRoadmap(uId, targetId)
         }
         return Result.success(true)
     }
 
     override suspend fun isRoadmapSaved(roadmapId: String): Boolean {
-        return cacheDb?.isRoadmapSaved(currentUserId, roadmapId) ?: false
+        val targetId = if (resolveStaticSlug(roadmapId) != null) resolveStaticBookmarkId(roadmapId) else roadmapId
+        return cacheDb?.isRoadmapSaved(currentUserId, targetId) ?: false
     }
 
     override suspend fun isRoadmapOfflineReady(roadmapId: String): Boolean {
-        return cacheDb?.isRoadmapOfflineReady(currentUserId, roadmapId) ?: false
+        val targetId = if (resolveStaticSlug(roadmapId) != null) resolveStaticBookmarkId(roadmapId) else roadmapId
+        return cacheDb?.isRoadmapOfflineReady(currentUserId, targetId) ?: false
     }
 
     override suspend fun getSavedRoadmaps(): Result<List<RoadmapOption>> {

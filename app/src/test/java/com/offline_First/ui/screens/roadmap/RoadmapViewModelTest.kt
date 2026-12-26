@@ -322,6 +322,36 @@ class RoadmapViewModelTest {
     }
 
     @Test
+    fun frontendDevelopmentBookmarkMapsToWebDevelopmentIdAndRestoresSavedAliases() = runTest {
+        val repo = FakeCatalogRoadmapRepository()
+        repo.savedOptions.add(sampleOption("web-development", "Frontend Development", "Role-based"))
+
+        val vm = RoadmapViewModel(repository = repo, networkMonitor = null)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("web-development", vm.roadmapIdForCourseName("Frontend Development"))
+        assertEquals("web-development", vm.roadmapIdForCourseName("Web Development"))
+
+        vm.toggleBookmarkCourse("Frontend Development")
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(repo.savedIds.contains("web-development"))
+        assertTrue(vm.uiState.value.savedRoadmapIds.contains("web-development"))
+        assertTrue(vm.uiState.value.bookmarkedCourseNames.contains("Frontend Development"))
+        assertTrue(vm.uiState.value.bookmarkedCourseNames.contains("Web Development"))
+
+        // Fresh ViewModel loading saved roadmaps from backend populates Frontend Development alias
+        val reloadedVm = RoadmapViewModel(repository = repo, networkMonitor = null)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(reloadedVm.uiState.value.bookmarkedCourseNames.contains("Frontend Development"))
+
+        // Unbookmark removes both ID and alias names cleanly
+        reloadedVm.toggleBookmarkCourse("Frontend Development")
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse(repo.savedIds.contains("web-development"))
+        assertFalse(reloadedVm.uiState.value.bookmarkedCourseNames.contains("Frontend Development"))
+    }
+
+    @Test
     fun roadmapViewModel_withOnlineRoadmapRepository_fetchesStaticCatalogAndTracksFromMockServer() = runTest {
         val server = MockWebServer()
         val requestedPaths = mutableListOf<String>()

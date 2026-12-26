@@ -934,5 +934,53 @@ class OnlineRoadmapRepositoryTest {
         assertTrue(repo.unsaveRoadmap("python-developer").isSuccess)
         assertTrue(repo.getStaticRoadmap("python").isFailure)
     }
+
+    @Test
+    fun saveAndUnsaveFrontendDevelopment_hitsWebDevelopmentEndpointAndPersistsOffline() = runBlocking {
+        val testDb = com.offline_First.data.local.InMemoryChatCacheDatabase()
+        var isOnline = true
+        val repo = OnlineRoadmapRepository(
+            context = null,
+            userIdProvider = { "user-webdev" },
+            cacheDb = testDb,
+            isOnlineProvider = { isOnline }
+        )
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"id":"web-development","title":"Frontend Development","category":"Role-based","description":"Frontend","level":"All Levels","duration":"16 weeks","stages":1,"icon":"web","accentTheme":"primary","items":[]}""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"slug":"web-development","title":"Web Development","description":"Web","category":"Role-based","visualNodes":[],"stagingModules":[],"studyModules":[],"webdevNodes":[{"id":"core_internet","label":"Internet","nodeType":"CORE_MILESTONE"}],"faqs":[],"projects":[]}""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"id":"saved-web","userId":"user-webdev","roadmapId":"web-development","roadmapType":"system","savedAt":"2026-12-26T00:00:00Z","title":"Frontend Development","category":"Role-based","description":"Frontend","skills":[],"level":"All Levels","duration":"16 weeks","stages":1,"icon":"web","accentTheme":"primary"}""")
+        )
+
+        assertTrue(repo.saveRoadmap("Frontend Development").isSuccess)
+        val detailReq = server.takeRequest()
+        val staticReq = server.takeRequest()
+        val saveReq = server.takeRequest()
+        assertEquals("/api/v1/roadmaps/web-development", detailReq.path)
+        assertEquals("/api/v1/roadmaps/static/web-development", staticReq.path)
+        assertEquals("/api/v1/roadmaps/web-development/save", saveReq.path)
+
+        isOnline = false
+        assertTrue(repo.isRoadmapSaved("Frontend Development"))
+        val offlineTrack = repo.getStaticRoadmap("web-development")
+        assertTrue(offlineTrack.isSuccess)
+        assertEquals("core_internet", offlineTrack.getOrThrow().webdevNodes.first().id)
+
+        isOnline = true
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"success":true,"message":"unsaved","roadmapId":"web-development","isSaved":false}""")
+        )
+        assertTrue(repo.unsaveRoadmap("Frontend Development").isSuccess)
+        val unsaveReq = server.takeRequest()
+        assertEquals("DELETE", unsaveReq.method)
+        assertEquals("/api/v1/roadmaps/web-development/save", unsaveReq.path)
+
+        isOnline = false
+        assertTrue(repo.getStaticRoadmap("web-development").isFailure)
+    }
 }
 
