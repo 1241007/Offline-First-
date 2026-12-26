@@ -85,8 +85,10 @@ COPY --chown=appuser:appuser app ./app
 COPY --chown=appuser:appuser migrations_domains ./migrations_domains
 COPY --chown=appuser:appuser scripts ./scripts
 # Only ai-api bakes the ~135 MB quantized E5 ONNX model & tokenizer artifacts; no GGUF/llama.cpp.
-COPY --chown=appuser:appuser models/e5_small_quantized /app/models/e5_small_quantized
-RUN DATABASE_URL=sqlite+aiosqlite:///./build-check.db JWT_SECRET_KEY=build-check-only python -c "from app.services.local_e5_service import local_e5_service; ok = local_e5_service.ensure_quantized_model_cached(False); assert ok, 'E5 ONNX artifacts failed checksum verification'"
+# Download & SHA-256 verify at build time so Git-based builds (e.g. Render) work without tracking .onnx in Git.
+RUN mkdir -p /app/models/e5_small_quantized \
+    && DATABASE_URL=sqlite+aiosqlite:///./build-check.db JWT_SECRET_KEY=build-check-only python -c "from app.services.local_e5_service import local_e5_service; ok = local_e5_service.ensure_quantized_model_cached(True); assert ok, 'E5 ONNX artifacts failed checksum verification'" \
+    && chown -R appuser:appuser /app/models
 USER appuser
 EXPOSE 8080
 CMD ["/bin/sh", "-c", "exec uvicorn app.services_entrypoints.ai_api:app --host 0.0.0.0 --port ${PORT:-8080}"]

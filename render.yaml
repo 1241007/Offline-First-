@@ -11,7 +11,7 @@ services:
     plan: free
     rootDir: backend
     dockerfilePath: ./Dockerfile.auth
-    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.auth_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    dockerCommand: exec uvicorn app.services_entrypoints.auth_api:app --host 0.0.0.0 --port ${PORT:-8080}
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
     envVars:
@@ -70,7 +70,7 @@ services:
     plan: free
     rootDir: backend
     dockerfilePath: ./Dockerfile.learning
-    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.learning_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    dockerCommand: exec uvicorn app.services_entrypoints.learning_api:app --host 0.0.0.0 --port ${PORT:-8080}
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
     envVars:
@@ -127,7 +127,7 @@ services:
     plan: free
     rootDir: backend
     dockerfilePath: ./Dockerfile
-    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.ai_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    dockerCommand: exec uvicorn app.services_entrypoints.ai_api:app --host 0.0.0.0 --port ${PORT:-8080}
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
     envVars:
@@ -190,7 +190,7 @@ services:
     plan: free
     rootDir: backend
     dockerfilePath: ./Dockerfile.roadmap
-    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.roadmap_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    dockerCommand: exec uvicorn app.services_entrypoints.roadmap_api:app --host 0.0.0.0 --port ${PORT:-8080}
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
     envVars:
@@ -249,7 +249,7 @@ services:
     plan: free
     rootDir: backend
     dockerfilePath: ./Dockerfile.roadmap-worker
-    dockerCommand: /bin/sh -c "exec uvicorn app.services_entrypoints.roadmap_worker_api:app --host 0.0.0.0 --port ${PORT:-8080}"
+    dockerCommand: exec uvicorn app.services_entrypoints.roadmap_worker_api:app --host 0.0.0.0 --port ${PORT:-8080}
     healthCheckPath: /api/v1/health/ready
     autoDeploy: true
     envVars:
