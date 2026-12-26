@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -63,6 +64,16 @@ def _normalize_url(url: str) -> str:
     return Settings._normalize_async_database_url(url)
 
 
+def _pg_connect_args(norm_url: str) -> Dict[str, Any]:
+    if "asyncpg" in norm_url:
+        return {
+            "statement_cache_size": 0,
+            "prepared_statement_cache_size": 0,
+            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4().hex}__",
+        }
+    return {"statement_cache_size": 0} if "postgresql" in norm_url else {}
+
+
 async def _table_count(engine, table: str) -> int:
     async with engine.connect() as conn:
         res = await conn.execute(text(f"SELECT COUNT(*) FROM {table}"))
@@ -81,7 +92,7 @@ async def compare_databases(
         src_engine = create_async_engine(
             norm_src,
             pool_pre_ping=True,
-            connect_args={"statement_cache_size": 0} if "postgresql" in norm_src else {},
+            connect_args=_pg_connect_args(norm_src),
         )
     dst_engines = {}
     for domain, url in domain_urls.items():
@@ -89,7 +100,7 @@ async def compare_databases(
         dst_engines[domain] = create_async_engine(
             norm_dst,
             pool_pre_ping=True,
-            connect_args={"statement_cache_size": 0} if "postgresql" in norm_dst else {},
+            connect_args=_pg_connect_args(norm_dst),
         )
 
     report: Dict[str, Any] = {"domains": {}, "all_match": True}

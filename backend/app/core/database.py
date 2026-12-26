@@ -2,6 +2,7 @@ import contextlib
 import inspect
 import logging
 import time
+import uuid
 
 from fastapi import Request
 from sqlalchemy import event
@@ -94,6 +95,11 @@ def build_async_engine(url: str):
         connect_args = {}
         if settings.db_statement_cache_size >= 0:
             connect_args["statement_cache_size"] = settings.db_statement_cache_size
+            if settings.db_statement_cache_size == 0 and "asyncpg" in url:
+                connect_args["prepared_statement_cache_size"] = 0
+                connect_args["prepared_statement_name_func"] = (
+                    lambda: f"__asyncpg_{uuid.uuid4().hex}__"
+                )
         engine = create_async_engine(
             url,
             pool_pre_ping=True,
